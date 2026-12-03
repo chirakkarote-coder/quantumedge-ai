@@ -1,0 +1,161 @@
+"""Market board from the DhanHQ market-quote API, for when no live recording is followed.
+
+Same tables as the live board (qe.board.board), filled by POST /v2/marketfeed/quote:
+one request for the indices, stocks, ETFs and MCX futures, then one for the option
+windows (ATM +/- 5 around the spots just fetched). Outside market hours the values
+are the previous session's last prices (LAST CLOSE). Previous-day OI is not in the
+quote response, so OI change stays blank here. Display only; never a decision input.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from ..api import dhan_credentials as dc
+from ..context.dhan_quotes import IST, _latest_master, index_ids, market_open
+from .board import Board, read_option_stocks
+
+QUOTE_URL = "https://api.dhan.co/v2/marketfeed/quote"
+CACHE_OPEN_S = 60
+CACHE_CLOSED_S = 900
+MAX_PER_REQUEST = 1000
+
+
+def _tools(app_root: Path):  # noqa: ANN202
+    p = str(Path(app_root) / "tools")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import extra_segments  # type: ignore
+    return extra_segments
+
+
+class RestBoard(Board):
+    """A Board whose quotes come from one REST snapshot instead of the session file."""
+
+    def __init__(self) -> None:
+        super().__init__(Path("."))
+        self.source = "REST"
+
+    def advance(self, now_ms: int | None = None) -> None:  # the snapshot is fixed
+        return None
+
+
+class RestBoardService:
+    def __init__(self, env_path: Path, data_dir: Path, app_root: Path,
+                 post: Callable[..., tuple[int, bytes]] = dc._default_post, clock: Callable[[], float] = time.time,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.env_path, self.data_dir, self.app_root = env_path, data_dir, app_root
+        self.post, self.clock, self.sleep = post, clock, sleep
+        self.lock = threading.Lock()
+        self.board: RestBoard | None = None
+        self.status: dict[str, Any] = {}
+        self.t = 0.0
+        self._cat_key: tuple | None = None
+        self._cat = None
+
+    def get(self) -> tuple[RestBoard | None, dict[str, Any]]:
+        with self.lock:
+            ttl = CACHE_OPEN_S if market_open() else CACHE_CLOSED_S
+            if not self.status or self.clock() - self.t >= ttl or (self.status.get("status") != "OK" and self.clock() - self.t >= 30):
+                self.board, self.status = self._build()
+                self.t = self.clock()
+            return self.board, self.status
+
+    # ------------------------------------------------------------------ fetch
+    def _quote(self, body: dict[str, list[int]], headers: dict[str, str]) -> tuple[dict | None, str | None]:
+        try:
+            code, raw = self.post(QUOTE_URL, json.dumps(body).encode(), headers, 15.0)
+        except Exception as e:  # noqa: BLE001
+            return None, f"Could not reach api.dhan.co ({type(e).__name__})."
+        try:
+            j = json.loads(raw or b"{}")
+        except ValueError:
+            j = {}
+        if code != 200 or j.get("status") != "success":
+            return None, {401: "DhanHQ rejected the token (expired?). Generate a new one on web.dhan.co.",
+                          403: "DhanHQ refused market quotes. Check that the Data API subscription is active.",
+                          429: "DhanHQ rate limit; retrying shortly."}.get(code, f"DhanHQ refused the request (HTTP {code}).")
+        return j.get("data") or {}, None
+
+    def _build(self) -> tuple[RestBoard | None, dict[str, Any]]:
+        now = datetime.now(IST)
+        base = {"source_mode": "REST", "fetched_ms": int(self.clock() * 1000), "market_open": market_open(now)}
+        vals = dc.read_env(self.env_path)
+        cid, tok = vals.get("DHAN_CLIENT_ID", ""), vals.get("DHAN_ACCESS_TOKEN", "")
+        if not cid or not tok:
+            return None, {**base, "status": "NOT CONFIGURED",
+                          "message": "No live session, and no DhanHQ token in .env to fetch last prices. Add it in Administration › DhanHQ."}
+        master = _latest_master(self.data_dir)
+        if master is None:
+            return None, {**base, "status": "NO MASTER",
+                          "message": "No instrument master on disk. Run run.bat option 5 once (it downloads DhanHQ's instrument list)."}
+        X = _tools(self.app_root)
+        key = (str(master), master.stat().st_mtime, now.date())
+        if key != self._cat_key:
+            self._cat = X.scan_master(master.read_text(encoding="utf-8", errors="replace"), now.date())
+            self._cat_key = key
+        cat = self._cat
+        stocks = [s for s in read_option_stocks(self.data_dir) if s in cat.options]
+        ids, _ = index_ids(self.data_dir, self.app_root)
+        headers = {"Content-Type": "application/json", "Accept": "application/json", "client-id": cid, "access-token": tok}
+
+        contracts: dict[str, dict] = {}
+        for c in cat.eq.values():
+            if c["group"] in ("STOCK", "ETF") or c["underlying"] in stocks:
+                contracts[X.key(c)] = c
+        for c in cat.mcx.values():
+            contracts[X.key(c)] = c
+        body: dict[str, list[int]] = {"IDX_I": [int(x) for x in ids.values()]}
+        for c in contracts.values():
+            body.setdefault(c["seg"], []).append(int(c["sid"]))
+        data, err = self._quote(body, headers)
+        if err:
+            return None, {**base, "status": "REJECTED", "message": err}
+
+        b = RestBoard()
+        b.idx = {name: f"IDX_I:{sid}" for name, sid in ids.items()}
+        self._fill(b, data)
+        # option windows around the spots just fetched
+        opt_body: dict[str, list[int]] = {}
+        for und in list(X.INDEX_OPTIONS) + stocks:
+            cs = cat.options.get(und)
+            spot = b.spot(und) if und in b.idx else b._quote(f"NSE_EQ:{(cat.eq.get(und) or {}).get('sid')}").get("ltp")
+            if not cs or not spot:
+                continue
+            win, _atm, _step = X.window(cs, spot, X.STRIKES_SHOWN)
+            for c in win:
+                contracts[X.key(c)] = c
+                opt_body.setdefault(c["seg"], []).append(int(c["sid"]))
+        if opt_body and sum(len(v) for v in opt_body.values()) <= MAX_PER_REQUEST:
+            self.sleep(1.1)                       # DhanHQ allows one quote request per second
+            data2, err2 = self._quote(opt_body, headers)
+            if data2:
+                self._fill(b, data2)
+        b.meta = {"contracts": contracts, "strikes_shown": X.STRIKES_SHOWN, "option_stocks": stocks,
+                  "option_expiry": cat.expiry, "missing": cat.missing,
+                  "limits": {"per_request": MAX_PER_REQUEST, "per_connection": 5000, "per_message": 100}}
+        status = {**base, "status": "OK", "master": master.name,
+                  "message": ("Market open: DhanHQ quote snapshot, refreshed every minute. Start run.bat option 2 (LIVE) for streaming prices."
+                              if base["market_open"] else
+                              "Market closed: last prices of the previous session from the DhanHQ quote API (LAST CLOSE). OI change needs the live feed.")}
+        return b, status
+
+    @staticmethod
+    def _fill(b: RestBoard, data: dict) -> None:
+        t = int(time.time() * 1000)
+        for seg, items in (data or {}).items():
+            for sid, q in (items or {}).items():
+                if not isinstance(q, dict):
+                    continue
+                last = q.get("last_price")
+                ohlc = q.get("ohlc") or {}
+                nc = q.get("net_change")
+                prev = round(last - nc, 2) if last is not None and nc is not None else None
+                b.latest[f"{seg}:{sid}"] = {"ltp": last, "open": ohlc.get("open"), "high": ohlc.get("high"),
+                                             "low": ohlc.get("low"), "prev_close": prev, "volume": q.get("volume"),
+                                             "oi": q.get("oi"), "t": t}

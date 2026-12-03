@@ -173,12 +173,53 @@ def test_board_not_imported_by_pipeline():
         assert "qe.board" not in text and "..board" not in text and "from .board" not in text, f
 
 
-def test_board_api_without_recording():
+def test_board_api_without_recording(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+    from qe.api import main as M
     from qe.api.main import app, runner
+    from qe.board.rest_board import RestBoardService
+    monkeypatch.setattr(M, "rest_board", RestBoardService(tmp_path / ".env", tmp_path, APP))
     with TestClient(app) as c:
         runner.board = None
         r = c.get("/api/board/options/index").json()
         assert r["available"] is False and r["decision_use"] is False
         assert c.get("/api/board/markets").json()["breadth"]["advances"] == 0
         assert c.get("/api/board/options/other").status_code == 404
+
+    with TestClient(app) as c:
+        runner.board = None
+        assert "token" in c.get("/api/board/markets").json()["note"]
+
+
+def test_rest_board_fills_tables_from_quotes(tmp_path):
+    """No live session: one quote request for indices/stocks/ETFs/MCX, one for the option windows."""
+    from qe.board.rest_board import RestBoardService
+    (tmp_path / ".env").write_text("DHAN_CLIENT_ID=1\nDHAN_ACCESS_TOKEN=tok\n")
+    (tmp_path / "master").mkdir()
+    (tmp_path / "master" / "instruments_2026-12-03.csv").write_text(HDR + "\n".join(ROWS) + "\n")
+    calls = []
+
+    def post(url, body, headers, timeout):
+        b = json.loads(body)
+        calls.append(b)
+        data = {}
+        if "IDX_I" in b:
+            data = {"IDX_I": {"13": {"last_price": 26010.0}},
+                    "NSE_EQ": {"1333": {"last_price": 1010.0, "net_change": 10.0, "ohlc": {"open": 1000}},
+                               "2885": {"last_price": 1490.0, "net_change": -10.0}},
+                    "MCX_COMM": {"501": {"last_price": 131000.0, "net_change": 500.0, "oi": 9000}}}
+        else:
+            data = {"NSE_FNO": {"7002": {"last_price": 220.0, "net_change": 20.0, "oi": 1500, "volume": 900}}}
+        return 200, json.dumps({"status": "success", "data": data}).encode()
+
+    svc = RestBoardService(tmp_path / ".env", tmp_path, APP, post=post, sleep=lambda s: None)
+    b, st = svc.get()
+    assert st["status"] == "OK" and len(calls) == 2 and set(calls[1]) == {"NSE_FNO"}
+    v = B.options_view(b, "index")
+    nifty = next(x for x in v["blocks"] if x["underlying"] == "NIFTY")
+    row = next(r for r in nifty["rows"] if r["strike"] == 26000 and r["kind"] == "CE")
+    assert row["name"] == "NIFTY 29 DEC 26000 CALL" and row["ltp"] == 220.0 and row["change"] == 20.0 and row["oi_change"] is None
+    m = B.markets_view(b)
+    assert m["breadth"]["advances"] == 1 and m["breadth"]["declines"] == 1
+    assert next(r for r in m["mcx"] if r["symbol"] == "GOLD")["prev_close"] == 130500.0
+    assert svc.get()[0] is b                      # cached

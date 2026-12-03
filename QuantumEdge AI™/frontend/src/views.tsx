@@ -290,8 +290,8 @@ export function RegimeWs({ sub }: { sub: string }) {
               <div><span>Invalidation</span><b>{fmt(r.invalidation?.level)}</b> <span className="muted small">{r.invalidation?.rule}</span></div>
             </div>
             <div className="dims">{Object.entries(r.dimensions).map(([k, v]: any) => <div key={k}><span>{k.replace(/_/g, " ")}</span><b>{v}</b></div>)}</div>
-            <p><b>Supporting:</b> <Codes codes={r.supporting} /> <b>Conflicting:</b> <Codes codes={r.conflicting} /></p>
-            {r.exhaustion_signs?.length > 0 && <p><b>Exhaustion signs:</b> <Codes codes={r.exhaustion_signs} /></p>}
+            <p><b>Supporting:</b> <Codes raw codes={r.supporting} /> <b>Conflicting:</b> <Codes raw codes={r.conflicting} /></p>
+            {r.exhaustion_signs?.length > 0 && <p><b>Exhaustion signs:</b> <Codes raw codes={r.exhaustion_signs} /></p>}
             <ul className="explain">{r.explanation.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul>
             </>}
             {sub === "Evidence & scores" && <>
@@ -796,7 +796,7 @@ export function LearningWs({ sub }: { sub: string }) {
         <ol className="steps">{data.promotion_steps.map((s: string) => <li key={s}>{s.replace(/_/g, " ")}</li>)}</ol>
       </Card>
       <Card title="Never changed by the system itself">
-        <Codes codes={data.never_self_changed} />
+        <Codes raw codes={data.never_self_changed} />
       </Card>
     </div>
   );

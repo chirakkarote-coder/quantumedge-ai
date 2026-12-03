@@ -124,8 +124,8 @@ export function MarketBrainCard({ u, r, fc, sel, f }: { u: string; r: any; fc: a
         <div><span>Invalidation</span><b>{fmt(r.invalidation?.level, 1)}</b></div>
         <div><span>Evidence coverage</span><b>{f ? `${fmt(f.coverage * 100, 0)}%` : "—"}</b></div>
       </div>
-      <p className="small"><b>Supporting:</b> <Codes codes={r.supporting} /></p>
-      <p className="small"><b>Conflicting:</b> <Codes codes={r.conflicting} /></p>
+      <p className="small"><b>Supporting:</b> <Codes raw codes={r.supporting} /></p>
+      <p className="small"><b>Conflicting:</b> <Codes raw codes={r.conflicting} /></p>
     </Card>
   );
 }
@@ -161,8 +161,8 @@ export function MarketSnapshot() {
               <Tile label="Spot" value={fmt(q?.ltp ?? c.close, 1)} />
               <Tile label="Futures · basis" value={fmt(c.fut_close, 1)} sub={`basis ${fmt(c.basis, 1)}`} />
               <Tile label="VWAP" value={fmt(c.vwap, 1)} sub={c.close && c.vwap ? `${c.close >= c.vwap ? "above" : "below"} by ${fmt(Math.abs(c.close - c.vwap), 1)}` : undefined} />
-              <Tile label="Opening range" value={`${fmt(c.orl, 0)}–${fmt(c.orh, 0)}`} />
-              <Tile label="ATM IV · PCR" value={`${fmt(c.atm_iv, 1)}% · ${fmt(c.pcr, 2)}`} />
+              <Tile label="Opening range (low)" value={fmt(c.orl, 0)} sub={`high ${fmt(c.orh, 0)}`} />
+              <Tile label="ATM IV · PCR" value={`${fmt(c.atm_iv, 1)}%`} sub={`PCR (OI) ${c.pcr == null ? "—" : Number(c.pcr).toFixed(2)}`} />
               <Tile label="Regime" value={r ? r.regime_ref : "—"} sub={r?.regime_name} cls="regime" />
             </div>
           </Card>
@@ -490,7 +490,7 @@ export function Marketplace() {
         ]} rows={data.strategies} />
         <p className="small muted">{data.note}</p>
       </Card>
-      <Card title="Prohibited structures" className="span2"><Codes codes={data.prohibited} /> <span className="small muted">Undefined-risk structures are never traded, even on paper.</span></Card>
+      <Card title="Prohibited structures" className="span2"><Codes raw codes={data.prohibited} /> <span className="small muted">Undefined-risk structures are never traded, even on paper.</span></Card>
     </div>
   );
 }

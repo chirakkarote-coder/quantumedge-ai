@@ -34,6 +34,7 @@ from ..context.service import ContextService
 from ..context.dhan_quotes import DhanQuotes
 from ..board import board as board_mod
 from ..board.board import Board
+from ..board.rest_board import RestBoardService
 from ..analytics.chain_history import ChainHistory
 from . import dhan_credentials, views
 
@@ -541,29 +542,51 @@ def _board() -> Board | None:
     return b
 
 
+rest_board = RestBoardService(ENV_FILE, DATA_DIR, APP_ROOT)
+
+
+def _board_or_rest() -> tuple[Board | None, dict | None]:
+    """The live/replay board when its session has segment data; otherwise a DhanHQ quote snapshot."""
+    b = _board()
+    if b is not None and b.has_segments():
+        return b, None
+    return rest_board.get()
+
+
+def _no_board(st: dict | None, simulated: bool) -> str:
+    msg = (st or {}).get("message") or board_mod.UNAVAILABLE_NOTE
+    return ("Simulated session, and " + msg[0].lower() + msg[1:]) if simulated else msg
+
+
 @app.get("/api/board/options/{group}")
 def board_options(group: str) -> dict:
     """Monthly index options (group=index) or stock options (group=stock), ATM +/- 5, calls and puts."""
     if group not in ("index", "stock"):
         raise HTTPException(404, "group must be index or stock")
-    b = _board()
+    b, st = _board_or_rest()
     if b is None:
         return {"group": group, "blocks": [], "available": False, "decision_use": False,
-                "note": "Simulated session: no DhanHQ data. " + board_mod.UNAVAILABLE_NOTE}
+                "note": _no_board(st, runner.board is None), "rest": st}
     with b.lock:
-        return board_mod.options_view(b, group)
+        v = board_mod.options_view(b, group)
+    if st:
+        v.update(available=True, note=None, rest=st, source="DhanHQ Data API market quote (REST snapshot)")
+    return v
 
 
 @app.get("/api/board/markets")
 def board_markets() -> dict:
     """NIFTY 50 stocks with breadth, ETFs and MCX futures."""
-    b = _board()
+    b, st = _board_or_rest()
     if b is None:
         return {"stocks": [], "etfs": [], "mcx": [], "available": False, "decision_use": False,
                 "breadth": board_mod.breadth([]), "missing": {}, "limits": {},
-                "note": "Simulated session: no DhanHQ data. " + board_mod.UNAVAILABLE_NOTE}
+                "note": _no_board(st, runner.board is None), "rest": st}
     with b.lock:
-        return board_mod.markets_view(b)
+        v = board_mod.markets_view(b)
+    if st:
+        v.update(available=True, note=None, rest=st)
+    return v
 
 
 class OptionStocksIn(BaseModel):

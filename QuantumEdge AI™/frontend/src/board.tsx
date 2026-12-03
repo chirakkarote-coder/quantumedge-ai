@@ -52,6 +52,12 @@ export function SortTable({ cols, rows, initial, rowClass, caption }: { cols: Co
 
 const DisplayOnly = () => <Badge kind="info" title="Not used by the regime, strategy, risk or supervisor services">DhanHQ · DISPLAY ONLY</Badge>;
 
+/** Shown when the tables come from a DhanHQ quote snapshot rather than the live feed. */
+function RestNote({ rest }: { rest?: any }) {
+  if (!rest || rest.status !== "OK") return null;
+  return <p className="small"><Badge kind={rest.market_open ? "warn" : "muted"}>{rest.market_open ? "REST SNAPSHOT" : "LAST CLOSE"}</Badge> {rest.message} Fetched {istTime(rest.fetched_ms)} IST.</p>;
+}
+
 function NotAvailable({ note }: { note?: string }) {
   return <p className="small muted"><Badge kind="bad">UNAVAILABLE</Badge> {note}</p>;
 }
@@ -84,6 +90,7 @@ export function OptionBoard({ group }: { group: "index" | "stock" }) {
       <Card title={title} className="span2" right={<DisplayOnly />}>
         {!data ? <Empty>Loading…</Empty> : <>
           {!data.available && <NotAvailable note={data.note} />}
+          <RestNote rest={data.rest} />
           {blocks.length > 0 && <div className="board-blocks">
             {blocks.map((b) => (
               <span key={b.underlying} className="board-chip">
@@ -173,7 +180,7 @@ export function BreadthCard({ className = "span2", compact }: { className?: stri
           {!compact && <Tile label="Unchanged" value={b.unchanged} />}
           <Tile label="A/D ratio" value={b.ad_ratio == null ? "—" : fmt(b.ad_ratio, 2)} sub={`${fmt(b.pct_advancing, 1)}% advancing`} />
         </div>
-        <p className="small muted">{b.priced} of {b.members} stocks priced, against the previous close. 52-week highs/lows: <Badge kind="warn">{b.high_low_52w.status}</Badge>{!compact && ` ${b.high_low_52w.note}`}</p>
+        <p className="small muted">{b.priced} of {b.members} stocks priced, against the previous close{data.rest?.status === "OK" ? ` (${data.rest.market_open ? "REST snapshot" : "last close"}, DhanHQ quote API)` : ""}. 52-week highs/lows: <Badge kind="warn">{b.high_low_52w.status}</Badge>{!compact && ` ${b.high_low_52w.note}`}</p>
       </>}
     </Card>
   );
@@ -198,6 +205,7 @@ export function MarketsBoard() {
   return (
     <div className="stack">
       <BreadthCard />
+      {data?.rest?.status === "OK" && <RestNote rest={data.rest} />}
       <Card title="NIFTY 50 stocks" className="span2" right={<DisplayOnly />}>
         {!data ? <Empty>Loading…</Empty> : !data.available ? <NotAvailable note={data.note} /> : <SortTable cols={QUOTE_COLS(false)} rows={data.stocks} />}
       </Card>
