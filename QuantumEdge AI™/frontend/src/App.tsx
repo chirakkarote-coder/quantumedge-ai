@@ -11,6 +11,7 @@ import {
 } from "./pages";
 import { IndicatorStudio } from "./studio";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
+import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
@@ -64,9 +65,9 @@ const NAV: Section[] = [
     { name: "AI Strategy Selector", view: () => <StrategyWs sub="Decision" /> },
     { name: "Strategy Evaluation", view: () => <StrategyWs sub="Calculation" /> },
     { name: "Strategy Comparison", view: () => stack(<StrategyWs sub="Candidates" />, <StrategyWs sub="Contract selection" />) },
-    { name: "Strategy Builder", view: NA("Strategy builder", "A leg editor with its own pricing and validation, kept separate from the engines that trade.") },
-    { name: "Backtesting", view: NA("Backtesting", "A historical options dataset (bid/ask per strike) and a backtest runner over recorded sessions.", "Phase 2", "Recorded sessions can already be replayed from “Session…”.", "INSUFFICIENT HISTORY") },
-    { name: "Strategy Research", view: NA("Strategy research", "A research dataset and notebooks.", "Phase 3") },
+    { name: "Strategy Builder", view: (c) => <StrategyBuilder focus={c.focus} /> },
+    { name: "Backtesting", view: () => <BacktestPage /> },
+    { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Strategy Decision", view: () => <StrategyWs sub="Decision log" /> },
   ] },
   { id: "trading", n: "06", icon: "💹", name: "Trading", items: [
@@ -95,7 +96,7 @@ const NAV: Section[] = [
     { name: "Signal Fusion", view: () => <RegimeWs sub="Evidence & scores" /> },
     { name: "Indicator Scoring", view: () => <IndicatorScoring /> },
     { name: "Custom Indicator Builder", view: NA("Custom indicator builder", "A formula editor with validation and a sandbox so custom indicators cannot affect live scoring.", "Phase 3") },
-    { name: "Signal Validation", view: NA("Signal validation", "Labelled outcomes per signal over recorded sessions (hit rate, decay, stability).", "Phase 2", "ORACLE accuracy is already tracked in AI Analysis › Forecast Center.", "INSUFFICIENT HISTORY") },
+    { name: "Signal Validation", view: () => <SignalValidationPage /> },
   ] },
   { id: "charts", n: "09", icon: "📉", name: "Advanced Charts", items: [
     { name: "Chart Gallery (by category)", view: (c) => <ChartGallery {...c} /> },
@@ -110,18 +111,18 @@ const NAV: Section[] = [
     { name: "Corporate Events", view: NA("Corporate events", "A permitted corporate-actions source. NSE's website terms bar automated collection, so this needs NSE permission, a licensed vendor, or a file you download and import by hand.", "Phase 2", undefined, "NO PERMITTED SOURCE") },
     { name: "Economic Events", view: () => <EconomicCalendar upcomingOnly /> },
     { name: "Event Impact Engine", view: NA("Event impact engine", "Event history with measured index reactions.", "Phase 3", undefined, "NEEDS AI MODEL") },
-    { name: "Event Risk Dashboard", view: NA("Event risk dashboard", "The two feeds above, plus event-day risk rules.", "Phase 3") },
+    { name: "Event Risk Dashboard", view: () => <EventRisk /> },
   ] },
   { id: "alerts", n: "11", icon: "🔔", name: "Alerts & Automation", items: [
     { name: "Smart Alerts", view: () => <AlertsView /> },
-    { name: "Rule Engine", view: NA("User rule engine", "A user rule editor. The trading gates G04–G09 are fixed rules, shown in Strategy Center.", "Phase 2", undefined, "NOT BUILT") },
+    { name: "Rule Engine", view: () => <RulesPage /> },
     { name: "Automation Workflows", view: NA("Automation workflows", "A workflow runner with approval steps.", "Phase 3", "Automation stays off while the platform is paper only.", "DISABLED (PAPER MODE)") },
     { name: "Automation Monitoring", view: NA("Automation monitoring", "Automation workflows (above).", "Phase 3", undefined, "DISABLED (PAPER MODE)") },
   ] },
   { id: "learning", n: "12", icon: "🤖", name: "AI Learning", items: [
     { name: "Trading Journal", view: () => <AuditPage /> },
     { name: "Performance Analytics", view: () => <AnalyticsWs sub="Attribution" /> },
-    { name: "Mistake Analytics", view: NA("Mistake analytics", "At least 30 reconciled trades per strategy and regime, plus a labelling of avoidable losses.", "Phase 2", undefined, "INSUFFICIENT HISTORY") },
+    { name: "Mistake Analytics", view: () => <MistakePage /> },
     { name: "AI Trade Review", view: NA("AI trade review", "A review model trained on reconciled trades.", "Phase 3", undefined, "NEEDS AI MODEL") },
     { name: "Behaviour Analysis", view: () => <AnalyticsWs sub="NO TRADE analysis" /> },
     { name: "Recommendation Engine", view: NA("Recommendation engine", "Enough reconciled outcomes to propose parameter changes for human approval.", "Phase 3", undefined, "INSUFFICIENT HISTORY") },
@@ -130,10 +131,10 @@ const NAV: Section[] = [
     { name: "Learning Audit", view: () => <LearningWs sub="Learning" /> },
   ] },
   { id: "research", n: "13", icon: "🔬", name: "Research Lab", items: [
-    { name: "Quant Research", view: NA("Quant research", "A research dataset and notebook environment.", "Phase 3") },
+    { name: "Quant Research", view: () => <SignalValidationPage /> },
     { name: "AI Research", view: NA("AI research", "Model training infrastructure.", "Phase 3", undefined, "NEEDS AI MODEL") },
-    { name: "Strategy Research", view: NA("Strategy research", "Backtesting (Strategy Center).", "Phase 3") },
-    { name: "Trade Research", view: NA("Trade research", "A query tool over the event store (PostgreSQL).", "Phase 3") },
+    { name: "Strategy Research", view: () => <BacktestPage /> },
+    { name: "Trade Research", view: () => <div className="grid two"><TradeResearch /></div> },
     { name: "Research Governance", view: NA("Research governance", "The research lab above.", "Phase 3") },
   ] },
   { id: "admin", n: "14", icon: "⚙", name: "Administration", items: [
@@ -147,7 +148,7 @@ const NAV: Section[] = [
   { id: "system", n: "15", icon: "🖥", name: "System Health & Governance", items: [
     { name: "System Health", view: () => <SystemHealth /> },
     { name: "Data Governance", view: () => <MarketWs sub="Data quality" /> },
-    { name: "Operational Logs", view: NA("Operational logs", "A log store. Logs currently go to the run.bat console window.") },
+    { name: "Operational Logs", view: () => <LogsPage /> },
     { name: "Audit Trail", view: () => stack(<AuditPage />, <DecisionTrace />) },
     { name: "Security", view: () => <SecurityView /> },
     { name: "Release Management", view: () => <ReleaseView /> },

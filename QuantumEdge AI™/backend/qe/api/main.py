@@ -36,6 +36,9 @@ from ..board import board as board_mod
 from ..board.board import Board
 from ..board.rest_board import RestBoardService
 from ..analytics.chain_history import ChainHistory
+from ..research import backtest as bt
+from ..research import rules as user_rules
+from ..p07_strategy.payoff import payoff_profile
 from . import dhan_credentials, views
 
 log = logging.getLogger("qe.api")
@@ -439,6 +442,167 @@ def options_ep(underlying: str) -> dict:
 def options_history_ep(underlying: str, expiry: str | None = None) -> dict:
     """OI change and build-up by strike, unusual volume, PCR and ATM IV through this run (display only)."""
     return chain_history.view(underlying.upper(), expiry)
+
+
+# ---- Research Lab (paper only; separate Platform instances, never the running session) ----
+backtests = bt.BacktestJobs(DATA_DIR)
+
+
+class BacktestIn(BaseModel):
+    sessions: list[str] = []
+    sims: list[dict] = []
+
+
+@app.post("/api/backtest")
+def backtest_start(body: BacktestIn) -> dict:
+    try:
+        return backtests.start(body.sessions, body.sims)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@app.get("/api/backtest")
+def backtest_list() -> dict:
+    return {"jobs": backtests.list(), "scripts": sorted(SCRIPTS)}
+
+
+@app.get("/api/backtest/{jid}")
+def backtest_get(jid: str, full: bool = False) -> dict:
+    j = backtests.get(jid, full)
+    if j is None:
+        raise HTTPException(404, "no such backtest")
+    return j
+
+
+@app.post("/api/backtest/{jid}/stop")
+def backtest_stop(jid: str) -> dict:
+    backtests.stop(jid)
+    return {"ok": True}
+
+
+@app.get("/api/research/current")
+def research_current() -> dict:
+    """Signal validation and mistake analytics for the running session."""
+    with runner.lock:
+        p = runner.p()
+        trades = p.trade_records()
+        return {"signals": bt.signal_validation(p), "mistakes": bt.mistakes(trades), "decision_use": False}
+
+
+@app.get("/api/research/trades")
+def research_trades() -> dict:
+    """Every trade record from the running session and from backtests in this app session."""
+    cur = []
+    with runner.lock:
+        if runner.platform is not None:
+            cur = [{**t, "source": "Current session"} for t in runner.platform.trade_records()]
+    return {"trades": cur + backtests.trades(), "decision_use": False}
+
+
+class PayoffIn(BaseModel):
+    legs: list[dict]
+    qty: int = 1
+    spot: float
+    costs: float = 0.0
+
+
+@app.post("/api/research/payoff")
+def research_payoff(body: PayoffIn) -> dict:
+    """Strategy builder: payoff at expiry and now (Black-76) for hand-built legs. Display only."""
+    if not 1 <= len(body.legs) <= 6:
+        raise HTTPException(422, "between 1 and 6 legs")
+    legs = []
+    for l in body.legs:
+        try:
+            legs.append({"side": str(l["side"]).upper(), "kind": str(l["kind"]).upper(), "strike": float(l["strike"]),
+                         "expiry": str(l["expiry"]), "entry": float(l["entry"]),
+                         "iv": float(l["iv"]) if l.get("iv") not in (None, "") else None,
+                         "mid": float(l["entry"])})
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(422, "each leg needs side, kind, strike, expiry and entry premium") from None
+        if legs[-1]["side"] not in ("BUY", "SELL") or legs[-1]["kind"] not in ("CE", "PE"):
+            raise HTTPException(422, "side is BUY or SELL; kind is CE or PE")
+    with runner.lock:
+        now = runner.platform.now_ms if runner.platform is not None and runner.platform.now_ms else int(time.time() * 1000)
+    pf = payoff_profile(legs, body.qty, body.spot, now, costs=body.costs)
+    sells = sum(1 for l in legs if l["side"] == "SELL")
+    buys = len(legs) - sells
+    pf["undefined_risk"] = sells > 0 and not all(
+        any(b["side"] == "BUY" and b["kind"] == s["kind"] for b in legs) for s in legs if s["side"] == "SELL") or sells > buys
+    pf["decision_use"] = False
+    return pf
+
+
+class RulesIn(BaseModel):
+    rules: list[dict]
+
+
+@app.get("/api/rules")
+def rules_get() -> dict:
+    """User alert rules with their current state (display only: rules never act on orders)."""
+    rules = user_rules.load(DATA_DIR)
+    with runner.lock:
+        ev = user_rules.evaluate(runner.platform, rules)
+    return {"rules": ev, "metrics": user_rules.METRICS, "ops": list(user_rules.OPS), "max": user_rules.MAX_RULES,
+            "decision_use": False}
+
+
+@app.post("/api/rules")
+def rules_save(body: RulesIn) -> dict:
+    try:
+        user_rules.save(DATA_DIR, body.rules)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return rules_get()
+
+
+class _RingLog(logging.Handler):
+    """Keeps the last log records in memory for Operational Logs (the console still gets them)."""
+
+    def __init__(self, n: int = 2000) -> None:
+        super().__init__(level=logging.INFO)
+        from collections import deque
+        self.buf: Any = deque(maxlen=n)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.buf.append({"t": int(record.created * 1000), "level": record.levelname, "logger": record.name,
+                             "message": self.format(record)[:2000]})
+        except Exception:  # noqa: BLE001
+            pass
+
+
+ring_log = _RingLog()
+ring_log.setFormatter(logging.Formatter("%(message)s"))
+logging.getLogger().addHandler(ring_log)
+if logging.getLogger().level > logging.INFO or logging.getLogger().level == logging.NOTSET:
+    logging.getLogger().setLevel(logging.INFO)
+
+
+@app.get("/api/logs")
+def logs_ep(limit: int = 300) -> dict:
+    """Recent app log records and the recorder's events for the followed session."""
+    limit = max(1, min(limit, 2000))
+    app_logs = list(ring_log.buf)[-limit:][::-1]
+    rec_events: list[dict] = []
+    sdir = runner.session_dir
+    if sdir is not None and (sdir / "events.jsonl").exists():
+        try:
+            with open(sdir / "events.jsonl", "rb") as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                fh.seek(max(0, size - 200_000))
+                lines = fh.read().decode("utf-8", "replace").splitlines()[-limit:]
+            import json as _json
+            for ln in reversed(lines):
+                try:
+                    rec_events.append(_json.loads(ln))
+                except ValueError:
+                    continue
+        except OSError:
+            pass
+    return {"app": app_logs, "recorder": rec_events, "session": sdir.name if sdir else None,
+            "note": "Credentials are never logged. Older records are in the run.bat console window."}
 
 
 @app.get("/api/portfolio")
