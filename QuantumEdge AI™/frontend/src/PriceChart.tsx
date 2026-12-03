@@ -1,29 +1,60 @@
-import { useEffect, useRef } from "react";
-import { CandlestickSeries, ColorType, createChart, IChartApi, ISeriesApi, LineSeries, UTCTimestamp } from "lightweight-charts";
-import { get } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { CandlestickSeries, ColorType, createChart, HistogramSeries, IChartApi, ISeriesApi, LineSeries, LineStyle, UTCTimestamp } from "lightweight-charts";
+import { fmt, get } from "./api";
 
 const IST_OFFSET_S = 19800; // render exchange time (IST) on the axis
+const T = (ms: number) => (ms / 1000 + IST_OFFSET_S) as UTCTimestamp;
 
-/** Chart 1 (price action) with the ORACLE P10/P50/P90 for the nearest horizons drawn as forecast lines. */
+const C = {
+  ema20: "#d49a2a", ema50: "#3aa0b8", vwap: "#c2417a", bb: "rgba(128,128,128,0.55)",
+  rsi: "#7d6be0", macd: "#3c5bd6", sig: "#d49a2a", adx: "#7d6be0", dip: "#2e9e6a", dim: "#d4553f",
+};
+
+/**
+ * Chart 1 (price action) with overlays (EMA 20/50, VWAP, Bollinger 20,2), the
+ * ORACLE P10/P50/P90 forecast lines, and indicator panes: volume (futures),
+ * RSI 14, MACD 12/26/9 and ADX 14 with DI+/DI-.
+ */
 export default function PriceChart({ underlying, forecasts }: { underlying: string; forecasts?: any[] }) {
   const el = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
-  const candles = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const S = useRef<Record<string, ISeriesApi<any>>>({});
   const fc = useRef<ISeriesApi<"Line">[]>([]);
+  const [last, setLast] = useState<any>(null);
 
   useEffect(() => {
     if (!el.current) return;
     const css = getComputedStyle(document.documentElement);
     const c = createChart(el.current, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css.getPropertyValue("--muted").trim() || "#999" },
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css.getPropertyValue("--muted").trim() || "#999", panes: { separatorColor: "rgba(128,128,128,0.25)" } },
       grid: { vertLines: { color: "rgba(128,128,128,0.12)" }, horzLines: { color: "rgba(128,128,128,0.12)" } },
       timeScale: { timeVisible: true, secondsVisible: false },
       rightPriceScale: { borderVisible: false },
     });
-    candles.current = c.addSeries(CandlestickSeries, { upColor: "#2e9e6a", downColor: "#d4553f", borderVisible: false, wickUpColor: "#2e9e6a", wickDownColor: "#d4553f" });
+    const line = (color: string, pane = 0, extra: any = {}) =>
+      c.addSeries(LineSeries, { color, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, ...extra }, pane);
+    S.current.candles = c.addSeries(CandlestickSeries, { upColor: "#2e9e6a", downColor: "#d4553f", borderVisible: false, wickUpColor: "#2e9e6a", wickDownColor: "#d4553f" });
+    S.current.bbu = line(C.bb, 0, { lineStyle: LineStyle.Dotted });
+    S.current.bbl = line(C.bb, 0, { lineStyle: LineStyle.Dotted });
+    S.current.ema20 = line(C.ema20, 0, { lineWidth: 2 });
+    S.current.ema50 = line(C.ema50, 0, { lineWidth: 2 });
+    S.current.vwap = line(C.vwap, 0, { lineWidth: 2, lineStyle: LineStyle.Dashed });
     fc.current = ["P90", "P50", "P10"].map((t, i) =>
-      c.addSeries(LineSeries, { color: i === 1 ? "#7d6be0" : "rgba(125,107,224,0.55)", lineWidth: 2, lineStyle: i === 1 ? 0 : 2, title: `${t} forecast`, lastValueVisible: false, priceLineVisible: false }));
+      c.addSeries(LineSeries, { color: i === 1 ? "#7d6be0" : "rgba(125,107,224,0.55)", lineWidth: 2, lineStyle: i === 1 ? 0 : 2, title: `${t}`, lastValueVisible: false, priceLineVisible: false }));
+    S.current.vol = c.addSeries(HistogramSeries, { color: "rgba(60,91,214,0.5)", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false }, 1);
+    S.current.rsi = line(C.rsi, 2, { lineWidth: 2 });
+    S.current.rsi.createPriceLine({ price: 70, color: "rgba(212,85,63,0.6)", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "70" });
+    S.current.rsi.createPriceLine({ price: 30, color: "rgba(46,158,106,0.6)", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "30" });
+    S.current.mh = c.addSeries(HistogramSeries, { lastValueVisible: false, priceLineVisible: false }, 3);
+    S.current.macd = line(C.macd, 3, { lineWidth: 2 });
+    S.current.sig = line(C.sig, 3);
+    S.current.adx = line(C.adx, 4, { lineWidth: 2 });
+    S.current.dip = line(C.dip, 4);
+    S.current.dim = line(C.dim, 4);
+    S.current.adx.createPriceLine({ price: 25, color: "rgba(128,128,128,0.6)", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "25" });
+    const panes = c.panes();
+    [300, 70, 80, 80, 80].forEach((h, i) => panes[i]?.setHeight(h));
     chart.current = c;
     return () => c.remove();
   }, []);
@@ -32,11 +63,18 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
     let stop = false;
     const tick = async () => {
       try {
-        const d = await get(`/api/candles/${underlying}?tf=5`);
-        if (stop || !candles.current) return;
-        candles.current.setData(d.bars.map((b: any) => ({
-          time: (b.start_ms / 1000 + IST_OFFSET_S) as UTCTimestamp, open: b.open, high: b.high, low: b.low, close: b.close,
-        })));
+        const [d, ind] = await Promise.all([get(`/api/candles/${underlying}?tf=5`), get(`/api/indicators/${underlying}?tf=5`)]);
+        if (stop || !S.current.candles) return;
+        S.current.candles.setData(d.bars.map((b: any) => ({ time: T(b.start_ms), open: b.open, high: b.high, low: b.low, close: b.close })));
+        const ser = (k: string) => (ind.t ?? []).map((t: number, i: number) => ind[k]?.[i] == null ? { time: T(t) } : { time: T(t), value: ind[k][i] });
+        S.current.ema20.setData(ser("ema20")); S.current.ema50.setData(ser("ema50")); S.current.vwap.setData(ser("vwap"));
+        S.current.bbu.setData(ser("bb_up")); S.current.bbl.setData(ser("bb_lo"));
+        S.current.rsi.setData(ser("rsi")); S.current.macd.setData(ser("macd")); S.current.sig.setData(ser("macd_signal"));
+        S.current.adx.setData(ser("adx")); S.current.dip.setData(ser("di_plus")); S.current.dim.setData(ser("di_minus"));
+        S.current.vol.setData((ind.t ?? []).map((t: number, i: number) => ({ time: T(t), value: ind.volume?.[i] ?? 0 })));
+        S.current.mh.setData((ind.t ?? []).map((t: number, i: number) => ind.macd_hist?.[i] == null ? { time: T(t) } : { time: T(t), value: ind.macd_hist[i], color: ind.macd_hist[i] >= 0 ? "rgba(46,158,106,0.6)" : "rgba(212,85,63,0.6)" }));
+        const n = (ind.t ?? []).length - 1;
+        if (n >= 0) setLast({ ema20: ind.ema20[n], ema50: ind.ema50[n], vwap: ind.vwap[n], rsi: ind.rsi[n], macd: ind.macd[n], sig: ind.macd_signal[n], adx: ind.adx[n], dip: ind.di_plus[n], dim: ind.di_minus[n], atr: ind.atr[n], st: ind.supertrend[n], vs: ind.volume_source });
       } catch { /* not running yet */ }
       if (!stop) setTimeout(tick, 3000);
     };
@@ -47,15 +85,23 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
   useEffect(() => {
     if (!forecasts?.length || !fc.current.length) return;
     const pts = forecasts.filter((f) => f.horizon !== "close").sort((a, b) => a.horizon_min - b.horizon_min);
-    const t0 = pts[0].vintage_ms / 1000 + IST_OFFSET_S;
-    const keys = ["p90", "p50", "p10"];
-    keys.forEach((k, i) => {
-      fc.current[i].setData([
-        { time: t0 as UTCTimestamp, value: pts[0].spot },
-        ...pts.map((p) => ({ time: (p.valid_until_ms / 1000 + IST_OFFSET_S) as UTCTimestamp, value: p[k] })),
-      ]);
+    if (!pts.length) return;
+    ["p90", "p50", "p10"].forEach((k, i) => {
+      fc.current[i].setData([{ time: T(pts[0].vintage_ms), value: pts[0].spot }, ...pts.map((p) => ({ time: T(p.valid_until_ms), value: p[k] }))]);
     });
   }, [forecasts]);
 
-  return <div className="chart" ref={el} aria-label={`${underlying} 5-minute candles with ORACLE forecast`} />;
+  const sw = (c: string, dash = false) => <i className="sw" style={{ background: c, opacity: dash ? 0.7 : 1 }} />;
+  return (
+    <>
+      <div className="legend wrap">
+        <span>{sw("#2e9e6a")}candles</span><span>{sw(C.ema20)}EMA 20 {fmt(last?.ema20, 1)}</span><span>{sw(C.ema50)}EMA 50 {fmt(last?.ema50, 1)}</span>
+        <span>{sw(C.vwap)}VWAP {fmt(last?.vwap, 1)}</span><span>{sw(C.bb, true)}Bollinger 20,2</span><span>{sw("#7d6be0")}ORACLE P10/P50/P90 (UNCALIBRATED)</span>
+      </div>
+      <div className="chart tall" ref={el} aria-label={`${underlying} 5-minute candles, indicators and ORACLE forecast`} />
+      <div className="small muted panes-note">
+        <span>Panes below price: volume ({last?.vs ?? "futures"}) · RSI 14 <b>{fmt(last?.rsi, 1)}</b> · MACD 12/26/9 <b>{fmt(last?.macd, 2)}</b> / signal {fmt(last?.sig, 2)} · ADX 14 <b>{fmt(last?.adx, 1)}</b> (DI+ {fmt(last?.dip, 1)}, DI− {fmt(last?.dim, 1)}) · ATR 14 <b>{fmt(last?.atr, 1)}</b> · Supertrend 10,3 <b>{last?.st == null ? "—" : last.st > 0 ? "UP" : "DOWN"}</b></span>
+      </div>
+    </>
+  );
 }

@@ -23,6 +23,7 @@ from ..p05_regime.classifier import RegimeState
 from ..p06_oracle.oracle import ForecastVintage
 from .catalogue import CATALOGUE, StrategyDef
 from .costs import CostBreakdown, round_trip
+from .payoff import payoff_profile
 
 ENGINES = ("REGIME_COMMANDER", "ADAPTIVE_EDGE", "MARKET_MATRIX")
 SUB_SCORES = ("regime_suitability", "forecast_alignment", "market_structure", "momentum",
@@ -74,6 +75,7 @@ class Leg:
     ref_bid: float
     ref_ask: float
     delta: float | None = None
+    iv: float | None = None
 
 
 @dataclass
@@ -97,6 +99,8 @@ class Candidate:
     state: str = "DISCOVERED"
     reasons: list[str] = field(default_factory=list)
     design: dict[str, Any] = field(default_factory=dict)
+    payoff: dict[str, Any] = field(default_factory=dict)
+    calc: dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -434,7 +438,7 @@ class StrategyService:
         c.gate("G08", True)
 
         legs = [Leg(q_long.instrument_id, "BUY", kind, q_long.strike, expiry, q_long.lot_size,
-                    q_long.bid, q_long.ask, q_long.delta)]
+                    q_long.bid, q_long.ask, q_long.delta, q_long.iv)]
         if s.structure in ("BULL_CALL_SPREAD", "BEAR_PUT_SPREAD"):
             short_strike = q_long.strike + (2 * step if kind == "CE" else -2 * step)
             q_short = self.quote(ctx, expiry, short_strike, kind)
@@ -444,7 +448,7 @@ class StrategyService:
                 return c
             self._fill_greeks(q_short, ctx)
             legs.append(Leg(q_short.instrument_id, "SELL", kind, short_strike, expiry, q_short.lot_size,
-                            q_short.bid, q_short.ask, q_short.delta))
+                            q_short.bid, q_short.ask, q_short.delta, q_short.iv))
             eco = self._economics_spread(q_long, q_short, lots_hint, dS_t, dS_s, hold)
         else:
             eco = self._economics_long(q_long, lots_hint, dS_t, dS_s, hold)
@@ -453,6 +457,15 @@ class StrategyService:
                     "spot": spot, "atr": round(atr, 2), "sizing_basis_lots": lots_hint,
                     "fill_reference": "ask in, bid out", "provenance": q_long.provenance})
         c.legs, c.economics = legs, eco
+        slip = cfg.execution["slippage_ticks"] * q_long.tick_size
+        c.payoff = payoff_profile(
+            [{"side": l.side, "kind": l.kind, "strike": l.strike, "expiry": l.expiry, "iv": l.iv,
+              "mid": (l.ref_bid + l.ref_ask) / 2,
+              "entry": (l.ref_ask + slip) if l.side == "BUY" else (l.ref_bid - slip)} for l in legs],
+            eco["qty"], spot, now, costs=(eco.get("costs") or {}).get("total", 0.0),
+            marks={"spot": spot, "target": spot + c.direction * dS_t, "stop": spot - c.direction * dS_s,
+                   "invalidation": invalidation},
+            basis=(fs.ctx.get("fut_close") or spot) - spot)
 
         rr = eco.get("net_rr")
         cost_share = eco.get("cost_share")
@@ -502,6 +515,31 @@ class StrategyService:
         else:
             w = cfg.strategy["weights"]
             c.score = round(sum(w[k] * ss[k] for k in SUB_SCORES), 2)
+        w = cfg.strategy["weights"]
+        c.calc = {
+            "score_formula": "Score = sum(weight x sub-score), weights sum to 100",
+            "score_terms": [{"k": k, "weight": w[k], "value": ss[k],
+                             "points": None if ss[k] is None else round(w[k] * ss[k], 2)} for k in SUB_SCORES],
+            "geometry": {
+                "spot": spot, "atr": round(atr, 2), "hold_min": hold,
+                "forecast_expected_move": None if fc is None else round(exp_move, 2),
+                "remaining_points": round(rem_pts, 2),
+                "target_move": round(dS_t, 2), "stop_move": round(dS_s, 2),
+                "target_rule": "max(0.5 ATR, min(remaining, 2 x forecast move))",
+                "stop_rule": "distance to nearest opposing zone, clamped to 0.5-1.5 ATR",
+                "invalidation": round(invalidation, 2)},
+            "sub_score_rules": {
+                "regime_suitability": "1 if regime is in the strategy's eligible list, else 0",
+                "forecast_alignment": "share of the ORACLE P50 move in the trade direction",
+                "market_structure": "distance to the opposing zone / (3 x stop distance), capped at 1",
+                "momentum": "(direction x F_momentum + 10) / 20, halved on divergence",
+                "participation": "(direction x F_participation + 10) / 20",
+                "entry_quality": "1 (v1 trigger: bar close)",
+                "remaining_opportunity": "remaining points / target move, capped at 1",
+                "option_suitability": "contract score of the chosen strike",
+                "execution_feasibility": "1 if spread < 0.5% and depth >= 5 lots, else scaled down",
+                "net_risk_reward": "net R:R / 3, capped at 1"},
+        }
 
         c.design = {
             "trigger": "5-minute bar close at evaluation (v1)",

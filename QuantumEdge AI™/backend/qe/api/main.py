@@ -236,6 +236,37 @@ def candles(underlying: str, tf: int = 5) -> dict:
         return {"underlying": underlying, "tf": tf, "bars": bars}
 
 
+@app.get("/api/indicators/{underlying}")
+def indicators_ep(underlying: str, tf: int = 5) -> dict:
+    """Indicator series for the charts (computed from closed bars; display only)."""
+    from ..p04_features import indicators as ind
+    with runner.lock:
+        p = runner.p()
+        u = underlying.upper()
+        s = p.candles.get(f"NSE_IDX_{u}", tf)
+        bars = list(s.closed) if s else []
+        fid = p.fut_ids.get(u)
+        fs = p.candles.get(fid, tf) if fid else None
+        fut = {b.start_ms: b for b in (fs.closed if fs else [])}
+    if not bars:
+        return {"underlying": u, "tf": tf, "t": []}
+    t = [b.start_ms for b in bars]
+    h, l, c = [b.high for b in bars], [b.low for b in bars], [b.close for b in bars]
+    vol = [(fut[x].volume or 0) if x in fut else 0 for x in t]
+    macd_line, macd_sig, macd_hist = ind.macd(c)
+    adx_v, di_p, di_m = ind.adx(h, l, c)
+    bb_mid, bb_up, bb_lo, _bw = ind.bollinger(c)
+    r = lambda xs: [None if v is None else round(v, 3) for v in xs]  # noqa: E731
+    return {"underlying": u, "tf": tf, "t": t,
+            "ema20": r(ind.ema(c, 20)), "ema50": r(ind.ema(c, 50)),
+            "vwap": r(ind.vwap(h, l, c, vol)) if any(vol) else [None] * len(t),
+            "bb_up": r(bb_up), "bb_mid": r(bb_mid), "bb_lo": r(bb_lo),
+            "rsi": r(ind.rsi(c)), "macd": r(macd_line), "macd_signal": r(macd_sig), "macd_hist": r(macd_hist),
+            "adx": r(adx_v), "di_plus": r(di_p), "di_minus": r(di_m),
+            "atr": r(ind.atr(h, l, c)), "supertrend": ind.supertrend(h, l, c), "volume": vol,
+            "volume_source": "futures" if any(vol) else "unavailable"}
+
+
 @app.get("/api/regime")
 def regime() -> dict:
     """Workspace 2: regime and ORACLE."""
@@ -243,7 +274,9 @@ def regime() -> dict:
         p = runner.p()
         fc = {u: [v.to_dict() for v in p.oracle.latest(u)] for u in p.underlyings}
         hist = {u: [h for h in p.regime.history.get(u, []) if not h.get("same")][-30:] for u in p.underlyings}
-        return {"regime": p.latest_regime, "forecasts": fc, "transitions": hist,
+        full = {u: [{"ts_ms": h["ts_ms"], "code": h.get("code"), "D": h.get("D"), "confidence": h.get("confidence")}
+                    for h in p.regime.history.get(u, [])][-120:] for u in p.underlyings}
+        return {"regime": p.latest_regime, "forecasts": fc, "transitions": hist, "history": full,
                 "forecast_accuracy": p.oracle.tracker.summary()}
 
 
@@ -271,7 +304,8 @@ def execution() -> dict:
         ratchet = [e["payload"] for e in p.bus.latest("qe.ratchet.event.v1", 200)]
         exits = [e["payload"] for e in p.bus.latest("qe.exit.event.v1", 200)]
         return {"positions": p.positions(), "orders": orders[::-1], "fills": p.ledger.fills[-100:][::-1],
-                "ratchet_events": ratchet[::-1], "exits": exits[::-1], "decisions": p.decisions[-60:][::-1]}
+                "ratchet_events": ratchet[::-1], "exits": exits[::-1], "decisions": p.decisions[-60:][::-1],
+                "pnl_series": p.pnl_series}
 
 
 @app.get("/api/analytics")
@@ -279,7 +313,7 @@ def analytics_ep() -> dict:
     """Workspace 5: reconciliation and analytics."""
     with runner.lock:
         p = runner.p()
-        return {"trades": p.trade_records()[::-1], "analytics": p.analytics()}
+        return {"trades": p.trade_records()[::-1], "analytics": p.analytics(), "pnl_series": p.pnl_series}
 
 
 @app.get("/api/learning")

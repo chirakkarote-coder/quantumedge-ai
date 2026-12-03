@@ -85,6 +85,7 @@ class Position:
     mfe: float = 0.0
     mae: float = 0.0
     regime_code_at_entry: int | None = None
+    marks: list[dict[str, Any]] = field(default_factory=list)   # 15-second value/stop marks for charts
 
     def open_qty(self, ledger: "FillLedger") -> dict[str, int]:
         return ledger.open_qty(self.trade_id)

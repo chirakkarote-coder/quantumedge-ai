@@ -372,12 +372,12 @@ class RegimeClassifier:
         if prev is None or state.regime_code != prev.regime_code:
             self.history.setdefault(u, []).append(
                 {"code": state.regime_code, "from": prev.regime_code if prev else None,
-                 "ts_ms": fs.as_of_ms, "confidence": state.confidence})
+                 "ts_ms": fs.as_of_ms, "confidence": state.confidence, "D": fs.D})
             self.trigger_px[u] = c if c is not None else self.trigger_px.get(u)
         else:
             self.history.setdefault(u, []).append({"code": state.regime_code, "ts_ms": fs.as_of_ms,
                                                    "from": prev.regime_code, "confidence": state.confidence,
-                                                   "same": True})
+                                                   "D": fs.D, "same": True})
         self.current[u] = state
         return state
 

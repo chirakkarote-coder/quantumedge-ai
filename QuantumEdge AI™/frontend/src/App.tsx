@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { fmt, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, Empty, Meter, Prov, Table } from "./ui";
 import PriceChart from "./PriceChart";
+import { Bars, Columns, LineChart, PayoffChart, timeFmt, timeFmtS } from "./charts";
 
 const TABS = [
   "1 · Market data",
@@ -114,7 +115,7 @@ function MarketWs() {
   return (
     <div className="grid two">
       {["NIFTY", "BANKNIFTY"].map((u) => (
-        <Card key={u} title={`${u} · 5-minute candles`} right={<span className="legend"><i className="sw candle" />actual <i className="sw fc" />ORACLE P10/P50/P90 (UNCALIBRATED)</span>}>
+        <Card key={u} title={`${u} · 5-minute candles and indicators`}>
           <PriceChart underlying={u} forecasts={rg?.forecasts?.[u]} />
         </Card>
       ))}
@@ -137,6 +138,7 @@ function MarketWs() {
           return (
             <div key={u} className="fam">
               <h4>{u} · D = {fmt(f.D, 1)} · coverage {fmt(f.coverage * 100, 0)}%</h4>
+              <Bars max={10} valueFmt={(v) => fmt(v, 2)} items={Object.entries(f.families).map(([fam, v]: any) => ({ label: `${fam} (w ${v.weight})`, value: v.F, hint: `coverage ${fmt(v.coverage * 100, 0)}%` }))} />
               <Table dense cols={[
                 { k: "fam", label: "Family" },
                 { k: "F", label: "F (−10…+10)", num: true, r: (r) => <span className={r.F > 0 ? "pos" : r.F < 0 ? "neg" : ""}>{fmt(r.F, 2)}</span> },
@@ -150,9 +152,33 @@ function MarketWs() {
       </Card>
       {data.chains.map((ch: any) => (
         <Card key={`${ch.underlying}-${ch.expiry}`} title={`${ch.underlying} option chain · ${ch.expiry}`} right={<><Prov p={ch.provenance} stale={ch.age_ms > 20000} /> <span className="muted small">age {fmt(ch.age_ms / 1000, 0)} s</span></>}>
+          <ChainCharts ch={ch} />
           <Chain ch={ch} />
         </Card>
       ))}
+    </div>
+  );
+}
+
+function ChainCharts({ ch }: { ch: any }) {
+  const strikes = Array.from(new Set(ch.rows.map((r: any) => r.strike))).sort((a: any, b: any) => a - b) as number[];
+  const by = (k: number, t: string) => ch.rows.find((r: any) => r.strike === k && r.kind === t) ?? {};
+  const totCE = ch.rows.filter((r: any) => r.kind === "CE").reduce((a: number, r: any) => a + (r.oi ?? 0), 0);
+  const totPE = ch.rows.filter((r: any) => r.kind === "PE").reduce((a: number, r: any) => a + (r.oi ?? 0), 0);
+  return (
+    <div className="grid two tight">
+      <div>
+        <h4>Open interest by strike <span className="muted small">PCR (shown strikes) {fmt(totCE ? totPE / totCE : null, 2)}</span></h4>
+        <Columns pair={["CE OI", "PE OI"]} valueFmt={(v) => fmt(v / 1000, 0) + "k"} items={strikes.map((k) => ({ label: String(k), a: by(k, "CE").oi ?? 0, b: by(k, "PE").oi ?? 0 }))} />
+      </div>
+      <div>
+        <h4>IV smile</h4>
+        <LineChart height={180} yFmt={(v) => fmt(v, 1) + "%"} refs={ch.spot ? [{ x: ch.spot, label: "spot", color: "var(--ink)", dash: false }] : []}
+          series={[
+            { name: "CE IV", color: "var(--c2)", points: strikes.map((k) => ({ x: k, y: by(k, "CE").iv })) },
+            { name: "PE IV", color: "var(--c5)", points: strikes.map((k) => ({ x: k, y: by(k, "PE").iv })) },
+          ]} />
+      </div>
     </div>
   );
 }
@@ -185,6 +211,7 @@ function Chain({ ch }: { ch: any }) {
 /* ---------------- 2 regime and ORACLE ---------------- */
 function RegimeWs() {
   const { data, error } = usePoll<any>("/api/regime", 2500);
+  const { data: mk } = usePoll<any>("/api/market", 4000);
   if (!data) return <Empty>{error ?? "Loading…"}</Empty>;
   return (
     <div className="grid two">
@@ -205,6 +232,17 @@ function RegimeWs() {
             <p><b>Supporting:</b> <Codes codes={r.supporting} /> <b>Conflicting:</b> <Codes codes={r.conflicting} /></p>
             {r.exhaustion_signs?.length > 0 && <p><b>Exhaustion signs:</b> <Codes codes={r.exhaustion_signs} /></p>}
             <ul className="explain">{r.explanation.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul>
+            <RegimeCalc r={r} f={mk?.features?.[u]} />
+            <h4>Regime history: D and confidence</h4>
+            <LineChart height={170} xFmt={timeFmt} zero yFmt={(v) => fmt(v, 0)}
+              refs={[{ y: 65, label: "confidence gate 0.65 (×100)", color: "var(--warn)" }]}
+              series={[
+                { name: "D (−100…+100)", color: "var(--c1)", points: (data.history?.[u] ?? []).map((h: any) => ({ x: h.ts_ms, y: h.D })) },
+                { name: "Confidence ×100", color: "var(--c3)", points: (data.history?.[u] ?? []).map((h: any) => ({ x: h.ts_ms, y: h.confidence == null ? null : h.confidence * 100 })), step: true },
+              ]} />
+            <h4>ORACLE fan <Badge kind="warn">UNCALIBRATED</Badge></h4>
+            <LineChart height={170} xFmt={(v) => `${v} m`} yFmt={(v) => fmt(v, 0)}
+              series={["p90", "p50", "p10"].map((k, i) => ({ name: k.toUpperCase(), color: "var(--c4)", dash: i !== 1, points: [{ x: 0, y: (data.forecasts?.[u] ?? [])[0]?.spot }, ...(data.forecasts?.[u] ?? []).filter((f: any) => f.horizon !== "close").map((f: any) => ({ x: f.horizon_min, y: f[k] }))] }))} />
             <h4>ORACLE forecast <Badge kind="warn">UNCALIBRATED</Badge> <span className="muted small">random-walk baseline</span></h4>
             <Table dense cols={[
               { k: "horizon", label: "Horizon", r: (f) => f.horizon === "close" ? "close" : `${f.horizon} m` },
@@ -232,6 +270,38 @@ function RegimeWs() {
   );
 }
 
+function RegimeCalc({ r, f }: { r: any; f: any }) {
+  if (!f) return null;
+  const fams = Object.entries(f.families ?? {}).map(([fam, v]: any) => ({ fam, ...v, wf: v.F == null || !v.weight ? null : v.F * v.weight }));
+  const used = fams.filter((x) => x.wf != null);
+  const sw = used.reduce((a, x) => a + x.weight, 0), swf = used.reduce((a, x) => a + x.wf, 0);
+  return (
+    <details className="calc" open>
+      <summary>How these numbers are calculated</summary>
+      <p className="formula">D = 10 × Σ(w<sub>f</sub> × F<sub>f</sub>) ÷ Σ w<sub>f</sub> over families present = 10 × {fmt(swf, 2)} ÷ {fmt(sw, 0)} = <b>{fmt(sw ? (10 * swf) / sw : null, 1)}</b></p>
+      <Table dense cols={[
+        { k: "fam", label: "Family" },
+        { k: "members", label: "Features OK", num: true },
+        { k: "coverage", label: "Coverage", num: true, r: (x) => `${fmt(x.coverage * 100, 0)}%` },
+        { k: "F", label: "F (−10…+10)", num: true, r: (x) => fmt(x.F, 2) },
+        { k: "weight", label: "Weight", num: true },
+        { k: "wf", label: "w × F", num: true, r: (x) => x.wf == null ? <span className="muted">excluded</span> : fmt(x.wf, 1) },
+      ]} rows={fams} />
+      <p className="formula">Confidence C = A × K × Q = {fmt(r.agreement, 2)} (agreement: weight share of families on D's side) × {fmt(r.coverage, 2)} (coverage) × {fmt(r.quality_factor, 1)} (data quality) = <b>{fmt(r.confidence, 2)}</b>. Gate G04 needs ≥ 0.65.</p>
+      <p className="small muted">F per family = mean evidence of its features × min(1, coverage ÷ 0.60). Volatility weight is 0 (SDD default). Optional families with no data are excluded.</p>
+      <details>
+        <summary>Feature-level evidence ({Object.keys(f.values ?? {}).length} features)</summary>
+        <Table dense cols={[
+          { k: "family", label: "Family" }, { k: "name", label: "Feature" },
+          { k: "value", label: "Value", num: true, r: (x) => fmt(x.value, 3) },
+          { k: "evidence", label: "Evidence (−10…+10)", num: true, r: (x) => <span className={x.evidence > 0 ? "pos" : x.evidence < 0 ? "neg" : ""}>{fmt(x.evidence, 2)}</span> },
+          { k: "status", label: "Status" }, { k: "provenance", label: "Source", r: (x) => <Prov p={x.provenance} /> },
+        ]} rows={Object.values(f.values ?? {}).sort((a: any, b: any) => a.family.localeCompare(b.family))} />
+      </details>
+    </details>
+  );
+}
+
 /* ---------------- 3 strategy ---------------- */
 const SUBS = ["regime_suitability", "forecast_alignment", "market_structure", "momentum", "participation", "entry_quality", "remaining_opportunity", "option_suitability", "execution_feasibility", "net_risk_reward"];
 const WEIGHTS: Record<string, number> = { regime_suitability: 15, forecast_alignment: 15, market_structure: 10, momentum: 10, participation: 10, entry_quality: 10, remaining_opportunity: 10, option_suitability: 10, execution_feasibility: 5, net_risk_reward: 5 };
@@ -255,6 +325,7 @@ function StrategyWs() {
                 <div className="small muted">{s.n_candidates} candidates · {s.n_passing} passed every gate</div>
               </div>
             )}
+            <Featured cands={cands} onDetail={setSel} />
             <Table dense cols={[
               { k: "engine_id", label: "Engine", r: (c) => c.engine_id.replace("_", " ").toLowerCase() },
               { k: "strategy", label: "Strategy", r: (c) => `${c.strategy_id} ${c.strategy_name}` },
@@ -281,6 +352,37 @@ function StrategyWs() {
   );
 }
 
+function pickFeatured(cands: any[]) {
+  const priced = cands.filter((c) => c.payoff?.points?.length);
+  return priced.find((c) => c.state === "SELECTED") ?? priced.filter((c) => c.state !== "REJECTED").sort((a, b) => (b.score ?? -1) - (a.score ?? -1))[0]
+    ?? priced.sort((a, b) => (b.score ?? -1) - (a.score ?? -1))[0];
+}
+
+function Featured({ cands, onDetail }: { cands: any[]; onDetail: (c: any) => void }) {
+  const c = pickFeatured(cands);
+  if (!c) return <Empty>No candidate reached contract selection, so there is no payoff to draw.</Empty>;
+  return (
+    <div className="featured">
+      <h4>{c.state === "SELECTED" ? "Chosen strategy" : "Best-scoring candidate (not selected)"}: {c.strategy_id} {c.strategy_name} <Badge kind={c.state === "SELECTED" ? "ok" : c.state === "REJECTED" ? "bad" : "info"}>{c.state}</Badge> <button className="link" onClick={() => onDetail(c)}>Full calculation</button></h4>
+      <Legs legs={c.legs} />
+      <PayoffChart payoff={c.payoff} />
+    </div>
+  );
+}
+
+function Legs({ legs }: { legs: any[] }) {
+  return (
+    <Table dense cols={[
+      { k: "side", label: "Side", r: (l) => <Badge kind={l.side === "BUY" ? "ok" : "bad"}>{l.side}</Badge> },
+      { k: "c", label: "Contract", r: (l) => `${l.strike} ${l.kind} · ${l.expiry}` },
+      { k: "lot_size", label: "Lot", num: true },
+      { k: "ref_bid", label: "Bid", num: true, r: (l) => fmt(l.ref_bid) }, { k: "ref_ask", label: "Ask", num: true, r: (l) => fmt(l.ref_ask) },
+      { k: "px", label: "Entry at", num: true, r: (l) => <b>{fmt(l.side === "BUY" ? l.ref_ask : l.ref_bid)}</b> },
+      { k: "delta", label: "Δ", num: true, r: (l) => fmt(l.delta, 2) }, { k: "iv", label: "IV %", num: true, r: (l) => fmt(l.iv, 1) },
+    ]} rows={legs ?? []} />
+  );
+}
+
 function ScoreBar({ c }: { c: any }) {
   if (c.score == null) return <span className="muted">—</span>;
   return (
@@ -293,6 +395,9 @@ function ScoreBar({ c }: { c: any }) {
 
 function CandidateDetail({ c, onClose }: { c: any; onClose: () => void }) {
   const e = c.economics ?? {};
+  const g = c.calc?.geometry ?? {};
+  const terms = c.calc?.score_terms ?? SUBS.map((k) => ({ k, weight: WEIGHTS[k], value: c.sub_scores?.[k], points: c.sub_scores?.[k] == null ? null : c.sub_scores[k] * WEIGHTS[k] }));
+  const rules = c.calc?.sub_score_rules ?? {};
   return (
     <Card title={`${c.strategy_id} ${c.strategy_name} · ${c.engine_id}`} right={<button className="ghost" onClick={onClose}>Close</button>} className="span2">
       <div className="grid three">
@@ -320,6 +425,33 @@ function CandidateDetail({ c, onClose }: { c: any; onClose: () => void }) {
           </div>
         </div>
       </div>
+      {c.legs?.length > 0 && <div className="grid two tight">
+        <div><h4>Legs</h4><Legs legs={c.legs} /><h4>Payoff</h4><PayoffChart payoff={c.payoff} /></div>
+        <div>
+          <h4>Score = Σ weight × sub-score = <b>{fmt(c.score, 1)}</b> / 100</h4>
+          <Bars max={15} valueFmt={(v) => fmt(v, 1) + " pts"} items={terms.map((t: any) => ({ label: `${t.k.replace(/_/g, " ")} (${t.weight} × ${fmt(t.value, 2)})`, value: t.points, hint: rules[t.k] }))} />
+          <h4>Trade geometry</h4>
+          <div className="calc-lines small">
+            <div>Spot <b>{fmt(g.spot, 1)}</b> · ATR 14 <b>{fmt(g.atr, 1)}</b> · expected hold <b>{fmt(g.hold_min, 0)} min</b></div>
+            <div>ORACLE expected move <b>{fmt(g.forecast_expected_move, 1)}</b> · remaining opportunity <b>{fmt(g.remaining_points, 1)}</b> pts</div>
+            <div>Target move = {g.target_rule} = <b>{fmt(g.target_move, 1)} pts</b></div>
+            <div>Stop move = {g.stop_rule} = <b>{fmt(g.stop_move, 1)} pts</b></div>
+            <div>Invalidation level = spot ∓ stop move = <b>{fmt(g.invalidation, 1)}</b></div>
+          </div>
+          <h4>Economics, step by step</h4>
+          <div className="calc-lines small">
+            <div>Quantity = {e.sizing_basis_lots ?? 1} lot × lot size = <b>{e.qty}</b></div>
+            <div>Entry = ask + slippage = <b>{fmt(e.entry_ref)}</b>{e.net_debit != null && <> (net debit of the spread)</>}</div>
+            <div>Target premium (projected bid after the target move and decay, Δ·dS + ½Γ·dS² + θ·t − half spread) = <b>{fmt(e.target_premium)}</b></div>
+            <div>Stop premium (same, after the stop move) = <b>{fmt(e.initial_stop_premium)}</b></div>
+            <div>Gross reward = (target − entry) × qty = <b>{inr(e.expected_gross_reward)}</b></div>
+            <div>Costs (round trip, placeholder rates) = <b>{inr(e.costs?.total)}</b>{e.cost_share != null && <> = {fmt(e.cost_share * 100, 1)}% of gross reward</>}</div>
+            <div>Net reward = gross − costs = <b className="pos">{inr(e.expected_net_reward)}</b>; net loss = (entry − stop) × qty + costs = <b className="neg">{inr(e.expected_net_loss)}</b></div>
+            <div>Net R:R = net reward ÷ net loss = <b>{fmt(e.net_rr, 2)}</b> (gate G09 needs the configured minimum)</div>
+          </div>
+          {e.costs && <><h4>Cost breakdown</h4><Bars valueFmt={(v) => inr(v)} items={["brokerage", "stt", "exchange", "sebi", "stamp", "gst"].map((k) => ({ label: k.toUpperCase(), value: e.costs[k] }))} note={`Cost table ${e.costs.version} (PLACEHOLDER rates)`} /></>}
+        </div>
+      </div>}
       <h4>Contract comparison</h4>
       <Table dense cols={[
         { k: "label", label: "" }, { k: "strike", label: "Strike", num: true },
@@ -340,6 +472,9 @@ function ExecutionWs() {
   if (!data) return <Empty>{error ?? "Loading…"}</Empty>;
   return (
     <div className="grid two">
+      <Card title="Today's P&L (realised + open, marked at the executable bid)" className="span2">
+        <PnlChart series={data.pnl_series} />
+      </Card>
       <Card title="Positions (valued at executable bid)" className="span2">
         {data.positions.length === 0 ? <Empty>No paper positions yet. NO TRADE is a valid outcome.</Empty> : data.positions.map((p: any) => <PositionRow key={p.position_id} p={p} />)}
       </Card>
@@ -393,8 +528,39 @@ function PositionRow({ p }: { p: any }) {
         {p.last_value != null && <i className="mk now" style={{ left: x(p.last_value) }} title={`now ${p.last_value}`} />}
         <i className="mk tgt" style={{ left: x(p.target) }} title={`target ${p.target}`} />
       </div>
+      <div className="grid two tight">
+        <div>
+          <h4>Position value vs stop and target</h4>
+          <LineChart height={200} xFmt={timeFmtS} yFmt={(v) => fmt(v, 1)} refs={[{ y: p.entry_value, label: "entry", color: "var(--ink)" }]}
+            series={[
+              { name: "Value (bid)", color: "var(--c1)", points: (p.marks ?? []).map((m: any) => ({ x: m.t, y: m.value })) },
+              { name: "Stop (ratchet)", color: "var(--neg)", step: true, points: (p.marks ?? []).map((m: any) => ({ x: m.t, y: m.stop })) },
+              { name: "Target", color: "var(--pos)", dash: true, points: (p.marks ?? []).map((m: any) => ({ x: m.t, y: m.target })) },
+            ]} />
+          <h4>Position P&L</h4>
+          <LineChart height={150} xFmt={timeFmtS} zero yFmt={(v) => inr(v)} series={[{ name: "Open P&L", color: "var(--c1)", fillZero: true, points: (p.marks ?? []).map((m: any) => ({ x: m.t, y: m.pnl })) }]} />
+        </div>
+        <div>
+          <h4>Legs</h4>
+          <Legs legs={p.leg_detail ?? []} />
+          <h4>Payoff (from entry) with spot now</h4>
+          <PayoffChart payoff={p.payoff} spotNow={p.spot} height={200} />
+        </div>
+      </div>
       <div className="small">Entry {fmt(p.entry_value)} · now {fmt(p.last_value)} · stop {fmt(p.stop)} (initial {fmt(p.initial_stop)}) · target {fmt(p.target)} · R {fmt(p.R)} · MFE {fmt(p.mfe)} · MAE {fmt(p.mae)} · open qty {Object.values(p.open_qty ?? {}).join("/")}</div>
     </div>
+  );
+}
+
+function PnlChart({ series }: { series: any[] }) {
+  if (!series?.length) return <Empty>No P&L yet.</Empty>;
+  return (
+    <LineChart height={200} xFmt={timeFmt} zero yFmt={(v) => inr(v)}
+      series={[
+        { name: "Total", color: "var(--c1)", fillZero: true, points: series.map((x) => ({ x: x.t, y: x.total })) },
+        { name: "Realised", color: "var(--c3)", step: true, points: series.map((x) => ({ x: x.t, y: x.realised })) },
+        { name: "Open", color: "var(--c4)", dash: true, points: series.map((x) => ({ x: x.t, y: x.unrealised })) },
+      ]} />
   );
 }
 
@@ -406,8 +572,35 @@ function AnalyticsWs() {
   const p = a.portfolio;
   const reasons = Object.entries(a.no_trade.by_reason) as [string, number][];
   const maxR = Math.max(1, ...reasons.map((r) => r[1]));
+  const closed = (data.trades as any[]).filter((t) => t.status === "CLOSED" && t.net_pnl != null).sort((a, b) => a.closed_ms - b.closed_ms);
+  let cum = 0, peak = 0;
+  const eq = closed.map((t, i) => { cum += t.net_pnl; peak = Math.max(peak, cum); return { x: i + 1, y: cum, dd: cum - peak }; });
+  const group = (key: (t: any) => string) => Object.entries(closed.reduce((m: any, t) => { const k = key(t); m[k] = (m[k] ?? 0) + t.net_pnl; return m; }, {})).map(([label, value]) => ({ label, value: value as number }));
+  const costTot = closed.reduce((m: any, t) => { for (const k of ["brokerage", "stt", "exchange", "sebi", "stamp", "gst"]) m[k] = (m[k] ?? 0) + (t.costs?.[k] ?? 0); return m; }, {});
   return (
     <div className="grid two">
+      <Card title="Equity curve (cumulative net P&L by closed trade)">
+        <LineChart height={200} zero xFmt={(v) => Number.isInteger(v) ? `#${v}` : ""} yFmt={(v) => inr(v)} series={[
+          { name: "Cumulative net P&L", color: "var(--c1)", fillZero: true, points: [{ x: 0, y: 0 }, ...eq.map((e) => ({ x: e.x, y: e.y }))] },
+          { name: "Drawdown", color: "var(--neg)", dash: true, points: [{ x: 0, y: 0 }, ...eq.map((e) => ({ x: e.x, y: e.dd }))] },
+        ]} />
+      </Card>
+      <Card title="Net P&L per trade">
+        <Columns valueFmt={(v) => inr(v)} items={closed.map((t, i) => ({ label: `#${i + 1}`, a: t.net_pnl }))} />
+      </Card>
+      <Card title="Today's P&L curve" className="span2"><PnlChart series={data.pnl_series} /></Card>
+      <Card title="Net P&L by strategy"><Bars valueFmt={(v) => inr(v)} items={group((t) => `${t.strategy_id} · ${t.engine_id ?? ""}`)} /></Card>
+      <Card title="Net P&L by exit reason"><Bars valueFmt={(v) => inr(v)} items={group((t) => t.exit_reason ?? "—")} /></Card>
+      <Card title="Gross → costs → net" className="span2">
+        <div className="grid two tight">
+          <Bars valueFmt={(v) => inr(v)} items={[
+            { label: "Gross P&L", value: closed.reduce((a, t) => a + (t.gross_pnl ?? 0), 0) },
+            { label: "Costs", value: -closed.reduce((a, t) => a + (t.costs?.total ?? 0), 0) },
+            { label: "Net P&L", value: closed.reduce((a, t) => a + t.net_pnl, 0) },
+          ]} />
+          <Bars valueFmt={(v) => inr(v)} items={Object.entries(costTot).map(([k, v]) => ({ label: k.toUpperCase(), value: v as number }))} note="Cost components across closed trades (PLACEHOLDER rates)." />
+        </div>
+      </Card>
       <Card title="Portfolio (reconciled paper trades)" right={<Badge kind={p.sample === "OK" ? "ok" : "muted"}>{p.sample}</Badge>}>
         <div className="tiles">
           <div><span>Closed trades</span><b>{p.closed_trades}</b></div>

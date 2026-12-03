@@ -56,6 +56,20 @@ class Trade:
     record: dict[str, Any] = field(default_factory=dict)
 
 
+def _scale_payoff(pf: dict | None, qty: int) -> dict | None:
+    """Re-scale a 1-lot payoff profile to the quantity actually filled (display only)."""
+    if not pf or not pf.get("qty") or not qty or qty == pf["qty"]:
+        return pf
+    f = qty / pf["qty"]
+    out = dict(pf, qty=qty, costs=round(pf["costs"] * f, 2))
+    out["points"] = [{"S": p["S"], "expiry": round(p["expiry"] * f, 2),
+                      "now": None if p["now"] is None else round(p["now"] * f, 2)} for p in pf["points"]]
+    for k in ("max_profit_in_range", "max_loss_in_range", "max_loss", "max_profit"):
+        if out.get(k) is not None:
+            out[k] = round(out[k] * f, 2)
+    return out
+
+
 class Platform:
     def __init__(self, cfg: Config, universe: dict[str, Instrument], session_date: date,
                  bus: EventBus | None = None, deterministic_seed: str | None = None,
@@ -95,6 +109,8 @@ class Platform:
         self.latest_regime: dict[str, dict] = {}
         self.latest_features: dict[str, dict] = {}
         self.latest_candidates: dict[str, list[dict]] = {}
+        self.pnl_series: list[dict] = []          # 15-second realised / unrealised P&L for charts
+        self._pnl_minute: int | None = None
         self.selections: list[dict] = []
         self.no_trades: list[dict] = []
         self.decisions: list[dict] = []
@@ -168,6 +184,29 @@ class Platform:
             self.last_exit_eval_s = ts // 1000
             self._manage_positions()
             self.closed_1m.clear()
+        if ts // 15_000 != self._pnl_minute:
+            self._pnl_minute = ts // 15_000
+            self._mark_pnl()
+
+    def _mark_pnl(self) -> None:
+        """Every 15 seconds: mark open positions and record the day's P&L curve (display only)."""
+        unreal = 0.0
+        for t in self.trades.values():
+            pos = t.position
+            if pos is None or t.status not in ("OPEN", "EXITING") or pos.last_value is None:
+                continue
+            qty = pos.legs[0]["qty"] if pos.legs else 0
+            u = (pos.last_value - pos.entry_value) * qty
+            unreal += u
+            spot = self.cvmd.latest.get(f"NSE_IDX_{pos.underlying}")
+            pos.marks.append({"t": self.now_ms, "value": round(pos.last_value, 2), "stop": pos.stop,
+                              "target": pos.target, "pnl": round(u, 2),
+                              "spot": spot.ltp if spot else None})
+            del pos.marks[:-1600]
+        real = self.risk.book.realised_today
+        self.pnl_series.append({"t": self.now_ms, "realised": round(real, 2), "unrealised": round(unreal, 2),
+                                "total": round(real + unreal, 2)})
+        del self.pnl_series[:-1600]
 
     def _track_fast_market(self, u: str, obs: Observation) -> None:
         s = obs.exchange_ms // 1000
@@ -479,6 +518,12 @@ class Platform:
             if t.position is not None:
                 d = t.position.to_dict()
                 d["open_qty"] = self.ledger.open_qty(t.trade_id)
+                c = t.candidate
+                d["payoff"] = _scale_payoff(getattr(c, "payoff", None), t.position.legs[0]["qty"] if t.position.legs else 0)
+                d["leg_detail"] = [l.__dict__ for l in getattr(c, "legs", [])]
+                spot = self.cvmd.latest.get(f"NSE_IDX_{t.position.underlying}")
+                d["spot"] = spot.ltp if spot else None
+                d["net_pnl"] = t.record.get("net_pnl")
                 out.append(d)
         return out
 
