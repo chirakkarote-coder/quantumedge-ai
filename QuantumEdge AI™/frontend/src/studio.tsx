@@ -150,9 +150,32 @@ function FamilyPanel({ f, d, u }: { f: typeof FAMILIES[number]; d: any; u: strin
     <Card title={`${f.fam} · ${f.picks.length} indicators`} className="span2">
       <Picker picks={f.picks} sel={sel} setSel={setSel} />
       <StudyChart d={d} overlays={overlays} panes={panes} marks={marks} extras={extras} plines={plines} height={260} />
+      <Commentary lines={d.commentary?.[f.fam]} asOf={lastT(d)} />
       <p className="small muted">{f.note} {f.fam === "Structure" && st.sequence ? `Swing sequence ${st.sequence.replace("_", ", ")}; trend ${st.trend}.` : ""}</p>
     </Card>
   );
+}
+
+function optionLines(ch: any): string[] {
+  const rows: any[] = ch.rows ?? [];
+  if (!rows.length) return [];
+  const sum = (k: string) => rows.reduce((a, r) => a + (r[k] ?? 0), 0);
+  const ce = sum("ce_oi"), pe = sum("pe_oi");
+  const top = (k: string) => rows.reduce((b, r) => ((r[k] ?? -1) > (b?.[k] ?? -1) ? r : b), null as any);
+  const tc = top("ce_oi"), tp = top("pe_oi");
+  const out = [];
+  if (ce > 0) out.push(`Put/call OI ratio across the shown strikes is ${fmt(pe / ce, 2)}: ${pe / ce > 1.2 ? "more puts than calls are open" : pe / ce < 0.8 ? "more calls than puts are open" : "calls and puts are roughly balanced"}.`);
+  if (tc) out.push(`Most call OI at ${fmt(tc.strike, 0)} (often read as resistance); most put OI at ${fmt(tp?.strike, 0)} (often read as support).`);
+  const atm = rows.reduce((b, r) => (Math.abs(r.strike - ch.spot) < Math.abs(b.strike - ch.spot) ? r : b), rows[0]);
+  if (atm?.ce_iv != null && atm?.pe_iv != null) out.push(`At the ${fmt(atm.strike, 0)} strike nearest spot, call IV ${fmt(atm.ce_iv, 1)}% and put IV ${fmt(atm.pe_iv, 1)}%${atm.pe_iv > atm.ce_iv ? ": puts are priced richer" : atm.ce_iv > atm.pe_iv ? ": calls are priced richer" : ""}.`);
+  return out;
+}
+
+function forecastLines(fc: any[]): string[] {
+  const h30 = fc.find((x) => x.horizon_min === 30) ?? fc[fc.length - 1];
+  const span = h30.p90 - h30.p10;
+  return [`For ${h30.horizon_min} minutes ahead the baseline centre is ${fmt(h30.p50, 1)} (${h30.p50 - h30.spot >= 0 ? "+" : ""}${fmt(h30.p50 - h30.spot, 1)} pts), with a P10–P90 range of ${fmt(h30.p10, 0)}–${fmt(h30.p90, 0)} (${fmt(span, 0)} pts wide).`,
+    "This is a random-walk baseline scaled by recent volatility. It is UNCALIBRATED and says how far price might travel, not which way."];
 }
 
 function OptionsFamily({ f, u, sel, setSel }: any) {
@@ -173,6 +196,7 @@ function OptionsFamily({ f, u, sel, setSel }: any) {
               series={chosen.filter((p: Pick) => p.key.slice(3) === g).map((p: Pick, i: number) => ({ name: p.label, color: p.key.startsWith("ce") ? "var(--c2)" : "var(--c5)", points: rows.map((r) => ({ x: r.strike, y: r[p.key] })) }))} />
           </div>
         ))}
+      {ch && <Commentary lines={optionLines(ch)} asOf={ch.captured_ms} />}
       <p className="small muted">{f.note} Each measure gets its own chart because their scales differ.</p>
     </Card>
   );
@@ -189,6 +213,7 @@ function ForecastFamily({ f, d, u, sel, setSel }: any) {
     <Card title={`Forecast · ${f.picks.length} indicators`} className="span2" right={<Badge kind="warn">UNCALIBRATED</Badge>}>
       <Picker picks={f.picks} sel={sel} setSel={setSel} />
       {!fc.length ? <Empty>No ORACLE forecast yet.</Empty> : <StudyChart d={d} extras={extras} height={260} />}
+      {fc.length > 0 && <Commentary lines={forecastLines(fc)} asOf={fc[0].vintage_ms} />}
       <p className="small muted">{f.note} Horizons from 1 minute to 60 minutes.</p>
     </Card>
   );
@@ -204,10 +229,23 @@ function ContextFamily({ f, sel, setSel }: any) {
       {chosen.length ? <LineChart height={220} zero xFmt={(v) => `${v}`} yFmt={(v) => fmt(v, 2) + "%"}
         series={chosen.map((m: any, i: number) => ({ name: m.label, color: PAL[i % PAL.length], points: m.spark.map((v: number, j: number) => ({ x: j, y: (v / m.spark[0] - 1) * 100 })) }))} />
         : picks.length ? <Empty>Pick one or more instruments with data.</Empty> : null}
+      {chosen.length > 0 && <Commentary lines={chosen.map((m: any) => `${m.label}: ${m.change_pct == null ? "no change figure" : `${m.change_pct >= 0 ? "up" : "down"} ${fmt(Math.abs(m.change_pct), 2)}% against its previous close`}${m.spark?.length > 1 ? `, ${m.spark[m.spark.length - 1] >= m.spark[0] ? "higher" : "lower"} than its first point today` : ""}.`)} />}
       <p className="small muted">{f.note} The x-axis counts the provider's 5-minute points; markets in other time zones are not aligned to IST.</p>
     </Card>
   );
 }
+
+/* ---------- Running commentary (interpretation, not a signal) ---------- */
+export function Commentary({ lines, asOf }: { lines?: string[]; asOf?: number }) {
+  if (!lines?.length) return null;
+  return (
+    <div className="commentary" aria-live="polite">
+      <h4>What this chart says now{asOf ? ` · ${istTime(asOf)} IST` : ""} <Badge kind="info">INTERPRETATION · NOT A SIGNAL</Badge></h4>
+      <ul>{lines.map((l, i) => <li key={i}>{l}</li>)}</ul>
+    </div>
+  );
+}
+const lastT = (d: any) => d?.t?.[d.t.length - 1];
 
 /* ---------- Dedicated panels ---------- */
 const lastOf = (xs?: (number | null)[]) => { if (!xs) return null; for (let i = xs.length - 1; i >= 0; i--) if (xs[i] != null) return xs[i]; return null; };
@@ -225,6 +263,7 @@ function BollingerPanel({ d }: { d: any }) {
         { key: "l", label: "lower", color: "#3aa0b8", values: s.bb_lo, dashed: true }]}
         panes={[{ label: "Bandwidth", lines: [{ key: "bw", label: "bandwidth %", color: "#7d6be0", values: s.bandwidth }] }]} />
       <p className="small">%B <b>{fmt(pb, 2)}</b> (0 = lower band, 1 = upper band) · bandwidth <b>{fmt(lastOf(s.bandwidth), 2)}</b></p>
+      <Commentary lines={d.commentary?.bollinger} asOf={lastT(d)} />
     </Card>
   );
 }
@@ -243,6 +282,7 @@ function IchimokuPanel({ d }: { d: any }) {
         { key: "sb", label: "Span B", color: "rgba(212,85,63,0.9)", values: k.span_b ?? [], time: d.t_ext, dashed: true },
         { key: "ck", label: "Chikou", color: "#8a8f2a", values: k.chikou ?? [], width: 1 }]} />
       <p className="small">Now: <b>{pos}</b>. Tenkan {fmt(lastOf(k.tenkan), 1)} · Kijun {fmt(lastOf(k.kijun), 1)}. Spans are drawn 26 bars ahead, as in the standard method.</p>
+      <Commentary lines={d.commentary?.ichimoku} asOf={lastT(d)} />
     </Card>
   );
 }
@@ -256,6 +296,7 @@ function MacdPanel({ d }: { d: any }) {
         { key: "m", label: "MACD", color: "#3c5bd6", values: s.macd }, { key: "s", label: "signal", color: "#d49a2a", values: s.macd_signal },
         { key: "h", label: "histogram", color: "#999", values: s.macd_hist, hist: true }] }]} />
       <p className="small">MACD <b>{fmt(m, 2)}</b> · signal <b>{fmt(g, 2)}</b> · {m != null && g != null ? (m >= g ? "MACD above signal" : "MACD below signal") : "—"}</p>
+      <Commentary lines={d.commentary?.macd} asOf={lastT(d)} />
     </Card>
   );
 }
@@ -271,6 +312,7 @@ function PatternsPanel({ d }: { d: any }) {
         { k: "bias", label: "Textbook bias", r: (p) => <Badge kind={p.bias === "bullish" ? "ok" : p.bias === "bearish" ? "bad" : "muted"}>{p.bias}</Badge> }, { k: "desc", label: "Shape rule" },
       ]} rows={[...ps].reverse().slice(0, 12)} />
       <p className="small muted">Shape rules only: Doji, hammer, hanging man, shooting star, inverted hammer, marubozu, engulfing, harami, morning and evening star, three soldiers and crows. Their hit rate on this market has not been measured.</p>
+      <Commentary lines={d.commentary?.patterns} asOf={lastT(d)} />
     </Card>
   );
 }
@@ -285,6 +327,7 @@ function GannPanel({ d }: { d: any }) {
       <StudyChart d={d} height={260} extras={extras} plines={g.square_of_9.map((q: any) => ({ price: q.price, title: `Sq9 ${q.deg > 0 ? "+" : ""}${q.deg}°`, color: "rgba(138,143,42,0.7)", dashed: true }))} />
       <p className="small">Pivot: swing {g.pivot.kind === "L" ? "low" : "high"} {fmt(g.pivot.price, 1)} at {istTime(d.t[g.pivot.i])}. Scale: 1x1 = {fmt(g.scale_per_bar, 2)} points per bar.</p>
       <p className="small muted">Method: {g.method}</p>
+      <Commentary lines={d.commentary?.gann} asOf={lastT(d)} />
     </Card>
   );
 }
@@ -299,6 +342,7 @@ function ElliottPanel({ d }: { d: any }) {
         marks={w.map((x) => ({ t: d.t[x.i], above: x.kind === "H", color: "#7d6be0", text: x.label, shape: "circle" as const }))} />
       {e.rules?.length ? <Table dense cols={[{ k: "rule", label: "Rule checked" }, { k: "pass", label: "Result", r: (r) => <Badge kind={r.pass ? "ok" : "bad"}>{r.pass ? "PASS" : "FAIL"}</Badge> }]} rows={e.rules} /> : null}
       <p className="small muted">{e.pattern ? `Pattern: ${e.pattern}. ` : ""}Method: {e.method} A candidate count is not a forecast and is not confirmed.</p>
+      <Commentary lines={d.commentary?.elliott} asOf={lastT(d)} />
     </Card>
   );
 }
@@ -312,6 +356,7 @@ function FibonacciPanel({ d }: { d: any }) {
         plines={f.levels.map((x: any) => ({ price: x.price, title: `${x.kind === "extension" ? "ext " : ""}${(x.ratio * 100).toFixed(1)}%`, color: x.kind === "extension" ? "rgba(194,65,122,0.7)" : x.ratio === 0.618 || x.ratio === 0.5 ? "#d49a2a" : "rgba(60,91,214,0.6)", dashed: x.kind === "extension" }))} />
       <p className="small">Leg {f.direction}: {fmt(f.from.price, 1)} ({istTime(d.t[f.from.i])}) → {fmt(f.to.price, 1)} ({istTime(d.t[f.to.i])}).</p>
       <p className="small muted">{f.method}</p>
+      <Commentary lines={d.commentary?.fibonacci} asOf={lastT(d)} />
     </Card>
   );
 }
@@ -336,9 +381,9 @@ export function IndicatorStudio({ focus }: { focus: string }) {
       </div>
       {!ok ? <Empty>{error ?? "No closed bars yet. Start a session from Session…"}</Empty> : <>
         <h3 className="studio-h">Indicator families</h3>
-        <div className="grid two">{FAMILIES.map((f) => <FamilyPanel key={f.fam} f={f} d={d} u={u} />)}</div>
+        <div className="stack">{FAMILIES.map((f) => <FamilyPanel key={f.fam} f={f} d={d} u={u} />)}</div>
         <h3 className="studio-h">Dedicated studies</h3>
-        <div className="grid two">
+        <div className="stack">
           <BollingerPanel d={d} /><IchimokuPanel d={d} /><MacdPanel d={d} /><PatternsPanel d={d} />
           <FibonacciPanel d={d} /><GannPanel d={d} /><ElliottPanel d={d} />
         </div>

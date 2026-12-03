@@ -240,7 +240,7 @@ def build(bars, fut_bars: dict[int, Any], tf: int) -> dict[str, Any]:
         "volume": vol, "obv": ind.obv(c, vol) if any(vol) else [None] * len(t), "rvol": avg_vol, "fut_oi": foi,
         "basis": [None if f is None else f - c[i] for i, f in enumerate(fcl)],
     }
-    return {
+    out = {
         "t": t, "t_ext": t_ext, "tf": tf, "open": o, "high": h, "low": l, "close": c,
         "series": {k: _r(v) for k, v in series.items()},
         "ichimoku": {k: _r(v) for k, v in ich.items()},
@@ -251,3 +251,6 @@ def build(bars, fut_bars: dict[int, Any], tf: int) -> dict[str, Any]:
         "version": STUDY_VERSION, "decision_use": False,
         "rule": "RESEARCH ONLY: never used by the regime, strategy, risk or supervisor services.",
     }
+    from .commentary import build_commentary
+    out["commentary"] = build_commentary(out)
+    return out

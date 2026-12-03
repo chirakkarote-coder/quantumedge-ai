@@ -69,3 +69,17 @@ def test_studies_not_imported_by_pipeline():
         if "studies" in f.parts or f.parent.name == "api":
             continue
         assert "studies" not in f.read_text(encoding="utf-8"), f
+
+
+def test_commentary_describes_every_chart():
+    from types import SimpleNamespace as NS
+    bars = [NS(start_ms=i * 300000, open=100 + i, high=101.5 + i + (i % 3), low=99 + i - (i % 2), close=100.5 + i + (1 if i % 4 == 0 else -0.5))
+            for i in range(80)]
+    fut = {b.start_ms: NS(volume=1000 + 10 * i, oi=50000 + 100 * i, close=b.close + 20) for i, b in enumerate(bars)}
+    out = S.build(bars, fut, 5)
+    com = out["commentary"]
+    for k in ("Trend", "Momentum", "Volatility", "Participation", "Structure", "bollinger", "ichimoku", "macd",
+              "patterns", "fibonacci", "gann", "elliott"):
+        assert com[k] and all(isinstance(x, str) and x for x in com[k]), k
+    assert "RSI" in " ".join(com["Momentum"]) and "long build-up" in " ".join(com["Participation"])
+    assert out["decision_use"] is False
