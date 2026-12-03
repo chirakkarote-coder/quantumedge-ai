@@ -35,12 +35,14 @@ Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
 
 ## What you see
 
-The dashboard has six workspaces: 1 Market data (5‑minute candles, CVMD quotes,
-data health), 2 Regime & ORACLE (20-regime label, 10 dimensions, family
-evidence, D, and the UNCALIBRATED P10/P50/P90 band), 3 Strategy (three engines,
-candidates, gates, economics), 4 Execution (paper orders, fills, positions,
-ratchet), 5 Reconciliation (reconciled trades, bootstrap CI) and 6 AI learning
-(journal and eligibility). The header picks the source: a **simulated day** (clearly
+The dashboard has 7 main tabs and 26 sub-tabs, in session order:
+1 Overview (session cockpit), 2 Market (price & indicators, option chain,
+market structure, data quality), 3 Analysis (regime, evidence & scores,
+ORACLE forecast, regime history), 4 Strategy (decision with payoff, candidates,
+full calculation, contract selection, decision log), 5 Trading (positions,
+orders & fills, risk & authorisation, exits & ratchet), 6 Performance (P&L,
+trade ledger, attribution, costs, NO TRADE analysis) and 7 Governance
+(learning, audit journal, read-only settings). The header picks the source: a **simulated day** (clearly
 labelled SYNTHETIC) or a **recorded session** from the DhanHQ recorder.
 
 ## Process map (spec P00–P11)

@@ -147,3 +147,22 @@ details summary { cursor: pointer; font-weight: 600; font-size: 13px; }
 .calc-lines > div { padding: 3px 0; border-bottom: 1px dashed var(--line); }
 @media (max-width: 640px) { .chart.tall { height: 560px; } .hbars > div { grid-template-columns: 110px 1fr 70px; } }
 .panes-note { margin-top: 4px; line-height: 1.6; }
+/* sub-tabs and layout v2 */
+nav.subtabs { display: flex; gap: 6px; padding: 8px 16px; background: var(--bg); border-bottom: 1px solid var(--line); overflow-x: auto; }
+nav.subtabs button { border: 1px solid var(--line); background: var(--panel); color: var(--muted); padding: 5px 12px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
+nav.subtabs button.on { color: var(--panel); background: var(--ink); border-color: var(--ink); }
+.tiles.six { grid-template-columns: repeat(6, 1fr); }
+@media (max-width: 1100px) { .tiles.six { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 640px) { .tiles.six { grid-template-columns: repeat(2, 1fr); } }
+.meter .fill.bad { background: var(--bad); }
+.picker { align-items: center; flex-wrap: wrap; }
+.picker select { font: inherit; padding: 6px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; max-width: 100%; }
+.steps.one { columns: 1; }
+code.wrap { white-space: normal; word-break: break-all; }
+.lvl { position: relative; height: 220px; margin: 14px 0 4px; border-left: 2px solid var(--line); margin-left: 8px; }
+.lvl .lv { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--muted); font-size: 11.5px; color: var(--muted); }
+.lvl .lv span { position: relative; top: -9px; left: 8px; background: var(--panel); padding: 0 4px; }
+.lvl .lv.pos { border-color: var(--pos); color: var(--pos); } .lvl .lv.neg { border-color: var(--neg); color: var(--neg); }
+.lvl .lv.warn { border-color: var(--warn); color: var(--warn); }
+.lvl .lv.now { border-top: 2px solid var(--accent); color: var(--accent); font-weight: 700; }
+.lvl .lv.now span { left: auto; right: 0; position: absolute; }

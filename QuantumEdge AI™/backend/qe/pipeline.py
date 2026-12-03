@@ -535,6 +535,8 @@ class Platform:
                 "now_ms": self.now_ms, "now_ist": ms_to_ist(self.now_ms).isoformat() if self.now_ms else None,
                 "data_health": self.cvmd.health(self.now_ms) if self.now_ms else {},
                 "risk": self.risk.book.to_dict(), "daily_loss_limit": self.risk.limits["daily"],
+                "risk_limits": {k: round(v, 2) for k, v in self.risk.limits.items()},
+                "max_positions": self.cfg.risk["max_concurrent_positions"],
                 "config_version": self.cfg["config_version"], "config_hash": self.cfg.hash,
                 "provenance_seen": sorted(self.provenance_seen),
                 "open_positions": sum(1 for t in self.trades.values() if t.status in ("OPEN", "EXITING"))}

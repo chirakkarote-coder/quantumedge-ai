@@ -332,6 +332,13 @@ def learning() -> dict:
                 "decision_fingerprint": p.journal.fingerprint()[:16], "alerts": p.alerts[-50:][::-1]}
 
 
+@app.get("/api/config")
+def config_ep() -> dict:
+    """Read-only view of the starting values in qe_config.yaml (no secrets live there)."""
+    cfg = get_config()
+    return {"config_hash": cfg.hash, "operating_mode": "PAPER", "config": dict(cfg)}
+
+
 @app.get("/api/lifecycle/{correlation_id}")
 def lifecycle(correlation_id: str) -> dict:
     with runner.lock:
