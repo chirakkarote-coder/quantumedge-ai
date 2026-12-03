@@ -259,3 +259,45 @@ def intermarket(p: Any, tf: int = 5) -> dict[str, Any]:
     out["correlation"] = round(cov / (va * vb) ** 0.5, 3) if va and vb else None
     out["relative_strength"] = round(out["rel"][-1][b] - out["rel"][-1][a], 3)
     return out
+
+
+# ---- Other Indian indices (DhanHQ, display only) -------------------------------
+EXTRA_INDEX_NAMES = {   # name -> label; same names as tools/extra_indices.py
+    "INDIAVIX": "India VIX", "FINNIFTY": "NIFTY Financial Services", "MIDCPNIFTY": "NIFTY Midcap Select",
+    "SENSEX": "BSE SENSEX", "NIFTYIT": "NIFTY IT", "NIFTYAUTO": "NIFTY Auto", "NIFTYFMCG": "NIFTY FMCG",
+    "NIFTYPHARMA": "NIFTY Pharma", "NIFTYMETAL": "NIFTY Metal", "NIFTYREALTY": "NIFTY Realty",
+    "NIFTYENERGY": "NIFTY Energy", "NIFTYPSUBANK": "NIFTY PSU Bank", "NIFTYPVTBANK": "NIFTY Private Bank",
+    "NIFTYMEDIA": "NIFTY Media",
+}
+_SECTORS = {"NIFTYIT", "NIFTYAUTO", "NIFTYFMCG", "NIFTYPHARMA", "NIFTYMETAL", "NIFTYREALTY", "NIFTYENERGY",
+            "NIFTYPSUBANK", "NIFTYPVTBANK", "NIFTYMEDIA"}
+
+
+def extra_indices(p) -> dict[str, Any]:
+    """Latest DhanHQ quote for each extra index in this session. Display only: these
+    indices never start a decision cycle. Missing ones are reported as UNAVAILABLE."""
+    now = p.now_ms
+    by_name = {i.underlying: i for i in p.universe.values() if i.kind == "IDX" and i.underlying not in p.underlyings}
+    rows = []
+    for name, label in EXTRA_INDEX_NAMES.items():
+        inst = by_name.get(name)
+        o = p.cvmd.latest.get(inst.instrument_id) if inst else None
+        first = None
+        if inst is not None:
+            s = p.candles.series.get((inst.instrument_id, 1))
+            if s is not None:
+                bar = s.closed[0] if s.closed else s.current
+                first = bar.open if bar is not None else None
+        row = {"name": name, "label": label, "group": "Sector" if name in _SECTORS else "Index",
+               "source": "DhanHQ market feed", "decision_use": False}
+        if o is None:
+            row.update(status="UNAVAILABLE", reason=("Not subscribed in this session" if inst is None
+                                                     else "Subscribed, no valid tick yet"))
+        else:
+            row.update(status="OK", instrument_id=inst.instrument_id, ltp=o.ltp, exchange_ms=o.exchange_ms,
+                       receive_ms=o.receive_ms, age_ms=now - o.exchange_ms, provenance=o.provenance.value,
+                       quality=o.quality.value, session_first=first,
+                       change_pct=(round((o.ltp / first - 1) * 100, 2) if first and o.ltp else None))
+        rows.append(row)
+    return {"now_ms": now, "rows": rows,
+            "note": "DhanHQ real-time index quotes, display only. Change is measured from the first tick of this session."}

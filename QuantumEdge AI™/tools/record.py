@@ -2,7 +2,8 @@
 
 The recorder lives in the `recorder` folder next to this app (shipped in the
 zip). It reads DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN from the app's .env, writes
-sessions to <app>/data/sessions, and never places orders.
+sessions to <app>/data/sessions, and never places orders. It also subscribes
+the extra display-only indices in extra_indices.py (set QE_EXTRA_INDICES=0 to skip).
 """
 import os
 import sys
@@ -17,5 +18,11 @@ os.chdir(APP)                                   # the recorder reads .env from t
 os.environ.setdefault("QE_DATA_DIR", str(APP / "data"))
 
 from qe_recorder.cli import main  # noqa: E402
+
+sys.path.insert(0, str(APP / "tools"))
+import extra_indices  # noqa: E402
+
+if os.environ.get("QE_EXTRA_INDICES", "1") != "0":
+    extra_indices.install()   # India VIX, FINNIFTY, MIDCPNIFTY, SENSEX and sector indices (display only)
 
 sys.exit(main(sys.argv[1:] or ["record"]))

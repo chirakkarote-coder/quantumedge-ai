@@ -50,6 +50,21 @@ Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
    The app reads the session as it is written, about 2 seconds behind the market. After the close,
    the same session can be replayed from **Session…**.
 
+## Context data (display only)
+
+These panels never feed the regime, strategy, risk or supervisor services:
+
+- **Other Indian indices** (INDIA VIX, FINNIFTY, MIDCPNIFTY, SENSEX, sectors): recorded from DhanHQ by
+  `record.bat` alongside NIFTY and BANK NIFTY. Security IDs are looked up by name in the instrument master.
+- **Global markets, FX, commodities** (Yahoo Finance, delayed, personal use only, unofficial endpoint).
+- **US 2- and 10-year yields** (FRED). Needs a free key: Administration > **Context Data Sources**.
+- **Headlines** (Google News and publisher RSS): headline and link only, no scoring.
+- **Economic calendar**: official schedules in `backend/config/economic_calendar.yaml`, each with its source
+  and the date it was checked. No consensus values (no free permitted source).
+
+Administration > Context Data Sources shows each source's last success and error. Set `QE_CONTEXT_FEEDS=0`
+to switch the internet sources off.
+
 ## What you see
 
 The workstation follows QEA-UI-001 (dark-first, light theme toggle): a global

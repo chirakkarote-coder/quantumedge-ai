@@ -30,6 +30,7 @@ from ..pipeline import Platform
 from ..sim.synthetic import SCRIPTS, SimSession
 from ..store.bus import EventBus
 from ..store.db import EventStore
+from ..context.service import ContextService
 from . import dhan_credentials, views
 
 log = logging.getLogger("qe.api")
@@ -170,7 +171,10 @@ runner = Runner()
 async def lifespan(_app: FastAPI):
     if (env("QE_AUTOSTART", "1") or "1") != "0":
         runner.start(RunRequest())
+    if (env("QE_CONTEXT_FEEDS", "1") or "1") != "0":
+        context.start()      # Yahoo, FRED and RSS polling (display only)
     yield
+    context.stop()
     runner.stop()
 
 
@@ -464,6 +468,63 @@ def dhan_test() -> dict:
     r = dhan_credentials.test_connection(ENV_FILE)
     log.info("DhanHQ market-data test: %s", r.get("result"))
     return r
+
+
+# ---- Context data (display only; never a decision input) -------------------------
+context = ContextService(env)
+
+
+class FredKeyIn(BaseModel):
+    api_key: str = ""
+
+
+@app.get("/api/indices")
+def indices_ep() -> dict:
+    """Other Indian indices from the DhanHQ feed (display only)."""
+    with runner.lock:
+        return views.extra_indices(runner.p())
+
+
+@app.get("/api/context/markets")
+def context_markets() -> dict:
+    """Global indices, futures, currencies, commodities (Yahoo) and US yields (FRED). Context only."""
+    return context.markets_view()
+
+
+@app.get("/api/context/news")
+def context_news(topic: str | None = None) -> dict:
+    """RSS headlines (headline and link only)."""
+    return context.news_view(topic)
+
+
+@app.get("/api/context/calendar")
+def context_calendar() -> dict:
+    """Official economic event calendar from the local, source-checked file."""
+    return context.calendar_view()
+
+
+@app.get("/api/context/sources")
+def context_sources() -> dict:
+    """Status of every context source (last success, last error)."""
+    return context.sources_view()
+
+
+@app.post("/api/context/fred_key", dependencies=[Depends(_local_only)])
+def context_fred_key(body: FredKeyIn) -> dict:
+    """Save a free FRED API key to the local .env (never returned or logged)."""
+    try:
+        dhan_credentials.save_fred_key(ENV_FILE, body.api_key, example=APP_ROOT / ".env.example")
+    except dhan_credentials.CredentialError as e:
+        raise HTTPException(422, str(e)) from None
+    context.refresh("fred")
+    return context.sources_view()
+
+
+@app.post("/api/context/refresh", dependencies=[Depends(_local_only)])
+def context_refresh() -> dict:
+    """Fetch every context source again now."""
+    context.refresh()
+    return {"ok": True}
 
 
 @app.get("/api/routes")

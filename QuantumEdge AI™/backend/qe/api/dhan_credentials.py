@@ -98,25 +98,30 @@ def save(env_path: Path, client_id: str | None, access_token: str | None, exampl
         raise CredentialError("The client ID should be digits only (as shown on web.dhan.co).")
     if access_token and not _TOKEN_RE.match(access_token):
         raise CredentialError("The access token does not look like a DhanHQ token. Paste the whole token, with no spaces.")
+    write_env(env_path, {"DHAN_CLIENT_ID": client_id, "DHAN_ACCESS_TOKEN": access_token}, example)
+
+
+def write_env(env_path: Path, new: dict[str, str], example: Path | None = None) -> None:
+    """Set keys in .env (empty value = remove from this process), keeping every other
+    line and comment. Duplicate keys are collapsed so one value is in force. Atomic."""
     if env_path.exists():
         lines = env_path.read_text(encoding="utf-8").splitlines()
     elif example is not None and example.exists():
         lines = example.read_text(encoding="utf-8").splitlines()
     else:
         lines = []
-    new = {"DHAN_CLIENT_ID": client_id, "DHAN_ACCESS_TOKEN": access_token}
     seen: set[str] = set()
     out = []
     for line in lines:
         key = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else None
         if key in new:
             if key in seen:
-                continue                      # drop duplicates so only one value is in force
+                continue
             out.append(f"{key}={new[key]}")
             seen.add(key)
         else:
             out.append(line)
-    for k in KEYS:
+    for k in new:
         if k not in seen:
             out.append(f"{k}={new[k]}")
     env_path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,12 +134,21 @@ def save(env_path: Path, client_id: str | None, access_token: str | None, exampl
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
-    # Keep this process in step with the file (config.load_dotenv only sets missing keys).
-    for k in KEYS:
-        if new[k]:
-            os.environ[k] = new[k]
+    for k, v in new.items():        # keep this process in step (config.load_dotenv only sets missing keys)
+        if v:
+            os.environ[k] = v
         else:
             os.environ.pop(k, None)
+
+
+_FRED_RE = re.compile(r"^[a-z0-9]{32}$")
+
+
+def save_fred_key(env_path: Path, key: str, example: Path | None = None) -> None:
+    key = (key or "").strip()
+    if key and not _FRED_RE.match(key):
+        raise CredentialError("A FRED API key is 32 lowercase letters and digits (from fredaccount.stlouisfed.org).")
+    write_env(env_path, {"FRED_API_KEY": key}, example)
 
 
 def _default_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:

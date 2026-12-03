@@ -1,0 +1,234 @@
+"""Context data service: polls the approved free sources in a background thread
+and keeps the latest values with their governance fields (QEA-UI-002 C4).
+
+Isolation rule: nothing here is imported by the pipeline. Context data is only
+served to the browser for display; it is never a decision input.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+from . import fetch as F
+from .sources import (FRED_LICENCE, FRED_SERIES, INTERVALS_S, RSS_FEEDS, RSS_LICENCE, YAHOO_LICENCE,
+                      YAHOO_SYMBOLS)
+
+log = logging.getLogger("qe.context")
+IST = timezone(timedelta(hours=5, minutes=30))
+CALENDAR_FILE = Path(__file__).resolve().parents[2] / "config" / "economic_calendar.yaml"
+
+
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def freshness(age_ms: int | None, expected_s: float, stated_delay_min: int | None = None) -> str:
+    """FRESH within twice the polling interval (plus any stated provider delay), else STALE."""
+    if age_ms is None:
+        return "UNAVAILABLE"
+    limit = 2 * expected_s * 1000 + (stated_delay_min or 0) * 60_000
+    return "FRESH" if age_ms <= limit else "STALE"
+
+
+class ContextService:
+    def __init__(self, env: Callable[[str], str | None], get: Callable[..., bytes] = F.http_get,
+                 calendar_file: Path = CALENDAR_FILE, pause: Callable[[float], None] = time.sleep) -> None:
+        self.env = env
+        self.get = get
+        self.calendar_file = calendar_file
+        self.pause = pause
+        self.lock = threading.Lock()
+        self.markets: dict[str, dict[str, Any]] = {}
+        self.yields: dict[str, dict[str, Any]] = {}
+        self.headlines: list[dict[str, Any]] = []
+        self.status: dict[str, dict[str, Any]] = {}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._due = {"yahoo": 0.0, "fred": 0.0, "rss": 0.0}
+
+    # ---- lifecycle ----------------------------------------------------------
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="context-feeds", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def refresh(self, which: str | None = None) -> None:
+        for k in self._due:
+            if which in (None, k):
+                self._due[k] = 0.0
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            now = time.monotonic()
+            for k, fn in (("yahoo", self.poll_yahoo), ("fred", self.poll_fred), ("rss", self.poll_rss)):
+                if now >= self._due[k]:
+                    self._due[k] = now + INTERVALS_S[k]
+                    try:
+                        fn()
+                    except Exception as e:   # one bad source never stops the others
+                        log.warning("context source %s failed: %s", k, type(e).__name__)
+            self._stop.wait(2.0)
+
+    def _set_status(self, sid: str, ok: bool, detail: str = "", **kw: Any) -> None:
+        s = self.status.setdefault(sid, {})
+        s.update(kw)
+        s["checked_ms"] = _now_ms()
+        s["ok"] = ok
+        s["detail"] = detail
+        if ok:
+            s["last_ok_ms"] = s["checked_ms"]
+
+    # ---- sources -------------------------------------------------------------
+    def poll_yahoo(self) -> None:
+        for sym, label, group, delay in YAHOO_SYMBOLS:
+            if self._stop.is_set():
+                return
+            sid = f"yahoo:{sym}"
+            try:
+                d = F.parse_yahoo_chart(self.get(F.yahoo_url(sym), accept="application/json"))
+            except Exception as e:
+                self._set_status(sid, False, str(e)[:120] if isinstance(e, F.FetchError) else type(e).__name__,
+                                 source="Yahoo Finance", label=label)
+                continue
+            d.update(symbol=sym, label=label, group=group, stated_delay_min=delay, received_ms=_now_ms())
+            with self.lock:
+                self.markets[sym] = d
+            self._set_status(sid, True, source="Yahoo Finance", label=label)
+            self.pause(0.3)          # be gentle: about 22 requests a minute
+
+    def poll_fred(self) -> None:
+        key = (self.env("FRED_API_KEY") or "").strip()
+        for series, label, group in FRED_SERIES:
+            sid = f"fred:{series}"
+            if not key:
+                self._set_status(sid, False, "No FRED API key. Add a free key in Administration > Context Data Sources.",
+                                 source="FRED", label=label)
+                continue
+            try:
+                d = F.parse_fred(self.get(F.fred_url(series, key), accept="application/json"))
+            except Exception as e:
+                msg = str(e) if isinstance(e, F.FetchError) else type(e).__name__
+                self._set_status(sid, False, msg.replace(key, "[KEY]")[:120], source="FRED", label=label)
+                continue
+            d.update(series=series, label=label, group=group, received_ms=_now_ms())
+            with self.lock:
+                self.yields[series] = d
+            self._set_status(sid, True, source="FRED", label=label)
+
+    def poll_rss(self) -> None:
+        items: list[dict[str, Any]] = []
+        for fid, label, url, topic in RSS_FEEDS:
+            if self._stop.is_set():
+                return
+            sid = f"rss:{fid}"
+            try:
+                got = F.parse_rss(self.get(url, accept="application/rss+xml, application/xml, text/xml"), fid, label, topic)
+            except Exception as e:
+                self._set_status(sid, False, str(e)[:120] if isinstance(e, F.FetchError) else type(e).__name__,
+                                 source=label, label=label)
+                continue
+            now = _now_ms()
+            for it in got:
+                it["received_ms"] = now
+            items += got
+            self._set_status(sid, True, f"{len(got)} headlines", source=label, label=label)
+        if items or not self.headlines:
+            with self.lock:
+                self.headlines = F.dedupe_headlines(items)[:200]
+
+    # ---- views ---------------------------------------------------------------
+    def markets_view(self) -> dict[str, Any]:
+        now = _now_ms()
+        rows = []
+        with self.lock:
+            snap = dict(self.markets)
+        for sym, label, group, delay in YAHOO_SYMBOLS:
+            st = self.status.get(f"yahoo:{sym}", {})
+            d = snap.get(sym)
+            row = {"symbol": sym, "label": label, "group": group, "source_name": "Yahoo Finance",
+                   "source_type": "COMMERCIAL (unofficial endpoint)", "provenance": "REAL (third party)",
+                   "licence_status": "RESTRICTED", "decision_use": False,
+                   "stated_delay": ("real-time" if delay == 0 else f"{delay} min" if delay else "not stated by provider")}
+            if d is None:
+                row.update(freshness_status="UNAVAILABLE", reason=st.get("detail") or "Not fetched yet")
+            else:
+                age = now - d["source_ms"]
+                row.update({k: d[k] for k in ("value", "previous_close", "change_pct", "currency", "exchange",
+                                              "exchange_tz", "spark", "source_ms", "received_ms")})
+                row.update(age_ms=age, delay_status="LIVE" if delay == 0 else "DELAYED",
+                           freshness_status=freshness(now - d["received_ms"], INTERVALS_S["yahoo"]),
+                           last_error=None if st.get("ok", True) else st.get("detail"))
+            rows.append(row)
+        yrows = []
+        with self.lock:
+            ysnap = dict(self.yields)
+        for series, label, group in FRED_SERIES:
+            st = self.status.get(f"fred:{series}", {})
+            d = ysnap.get(series)
+            row = {"series": series, "label": label, "group": group, "source_name": "FRED (St. Louis Fed)",
+                   "source_type": "OFFICIAL", "provenance": "REAL", "licence_status": "APPROVED (attribution required)",
+                   "decision_use": False, "stated_delay": "daily series", "unit": "%"}
+            if d is None:
+                row.update(freshness_status="UNAVAILABLE", reason=st.get("detail") or "Not fetched yet")
+            else:
+                row.update(value=d["value"], date=d["date"], previous=d["previous"], change_bp=d["change_bp"],
+                           received_ms=d["received_ms"], delay_status="DAILY", freshness_status="FRESH")
+            yrows.append(row)
+        return {"now_ms": now, "markets": rows, "yields": yrows,
+                "licence": {"yahoo": YAHOO_LICENCE, "fred": FRED_LICENCE},
+                "rule": "CONTEXT ONLY: never used by the regime, strategy, risk or supervisor services."}
+
+    def news_view(self, topic: str | None = None, limit: int = 60) -> dict[str, Any]:
+        with self.lock:
+            items = [h for h in self.headlines if not topic or h["topic"] == topic][:limit]
+        feeds = [{"id": fid, "label": label, "topic": t, **{k: v for k, v in self.status.get(f"rss:{fid}", {}).items()
+                                                            if k in ("ok", "detail", "last_ok_ms", "checked_ms")}}
+                 for fid, label, _u, t in RSS_FEEDS]
+        return {"now_ms": _now_ms(), "items": items, "feeds": feeds, "licence": RSS_LICENCE,
+                "rule": "Headlines and links only. No sentiment score: no validated model exists."}
+
+    def calendar_view(self, today: date | None = None, days_back: int = 3) -> dict[str, Any]:
+        today = today or datetime.now(IST).date()
+        try:
+            data = yaml.safe_load(self.calendar_file.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError) as e:
+            return {"events": [], "sources": {}, "error": type(e).__name__}
+        sources = data.get("sources") or {}
+        out = []
+        for ev in data.get("events") or []:
+            d0 = ev["date"] if isinstance(ev["date"], date) else date.fromisoformat(str(ev["date"]))
+            d1 = ev.get("end") or d0
+            d1 = d1 if isinstance(d1, date) else date.fromisoformat(str(d1))
+            if d1 < today - timedelta(days=days_back):
+                continue
+            src = sources.get(ev.get("source"), {})
+            out.append({"date": d0.isoformat(), "end": d1.isoformat(), "time": ev.get("time"),
+                        "country": ev.get("country"), "event": ev.get("event"), "category": ev.get("category"),
+                        "source": src.get("name"), "source_type": src.get("type"), "source_url": src.get("url"),
+                        "checked": str(src.get("checked")) if src.get("checked") else None,
+                        "source_note": src.get("note"),
+                        "expected": None, "actual": None, "consensus_status": "CONSENSUS UNAVAILABLE",
+                        "days_away": (d0 - today).days, "status": ("TODAY" if d0 <= today <= d1 else
+                                                                   "PAST" if d1 < today else "UPCOMING")})
+        out.sort(key=lambda e: (e["date"], e["country"] or ""))
+        return {"today": today.isoformat(), "events": out,
+                "sources": {k: {kk: (str(vv) if kk == "checked" else vv) for kk, vv in v.items()} for k, v in sources.items()},
+                "rule": "Official schedules only. Expected values are not available from a free permitted source."}
+
+    def sources_view(self) -> dict[str, Any]:
+        rows = []
+        for k, v in sorted(self.status.items()):
+            rows.append({"id": k, **v})
+        return {"now_ms": _now_ms(), "sources": rows, "fred_key_set": bool((self.env("FRED_API_KEY") or "").strip()),
+                "running": bool(self._thread and self._thread.is_alive())}

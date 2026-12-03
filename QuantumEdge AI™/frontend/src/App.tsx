@@ -9,6 +9,7 @@ import {
   IndicatorExplorer, IndicatorScoring, Intermarket, MarketBrain, MarketSnapshot, Marketplace, ModelsView, OptionsPage, PortfolioSummary,
   PositionSizing, ReleaseView, SafetyPanel, SecurityView, SentimentView, SystemHealth, TransitionMatrix, UNDERLYINGS,
 } from "./pages";
+import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
 const VERSION = "0.2.0";
 type Ctx = { st: any; focus: string; go: Go };
@@ -32,10 +33,10 @@ const NAV: Section[] = [
     { name: "Daily Activity", view: () => <DailyActivity /> },
   ] },
   { id: "market", n: "02", icon: "📊", name: "Market Intelligence", items: [
-    { name: "Global Markets", view: NA("Global markets", "US, European and Asian index feeds, GIFT NIFTY, currencies and commodities.") },
+    { name: "Global Markets", view: () => stack(<GlobalMarkets />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
     { name: "Indian Markets", view: (c) => <IndianMarkets focus={c.focus} /> },
-    { name: "Economic Calendar", view: NA("Economic calendar", "An economic events feed (RBI, Fed, CPI, GDP, budget) with expected and actual values.") },
-    { name: "News Intelligence", view: NA("News intelligence", "A licensed news feed and an NLP model to tag and score headlines.", "Phase 3") },
+    { name: "Economic Calendar", view: () => <EconomicCalendar /> },
+    { name: "News Intelligence", view: () => stack(<NewsPanel />, <div className="grid two"><Unavailable className="span2" title="Headline tagging and sentiment scoring" needs="A validated NLP model. Headlines are shown as links only and are never scored." phase="Phase 3" /></div>) },
     { name: "Sentiment Engine", view: () => <SentimentView /> },
     { name: "Intermarket Intelligence", view: () => <Intermarket /> },
   ] },
@@ -99,7 +100,7 @@ const NAV: Section[] = [
   ] },
   { id: "events", n: "10", icon: "📅", name: "Event Intelligence", items: [
     { name: "Corporate Events", view: NA("Corporate events", "A corporate actions and results calendar for index constituents.") },
-    { name: "Economic Events", view: NA("Economic events", "An economic events feed.") },
+    { name: "Economic Events", view: () => <EconomicCalendar upcomingOnly /> },
     { name: "Event Impact Engine", view: NA("Event impact engine", "Event history with measured index reactions.", "Phase 3") },
     { name: "Event Risk Dashboard", view: NA("Event risk dashboard", "The two feeds above, plus event-day risk rules.", "Phase 3") },
   ] },
@@ -131,6 +132,7 @@ const NAV: Section[] = [
     { name: "User Management", view: NA("User management", "User accounts and roles. Phase 1 is a single local user.", "a multi-user phase") },
     { name: "Broker Integration", view: (c) => <DhanHQ st={c.st} admin /> },
     { name: "DhanHQ Administration", view: (c) => <DhanHQ st={c.st} /> },
+    { name: "Context Data Sources", view: () => <ContextSources /> },
     { name: "API Management", view: () => <ApiList /> },
     { name: "Application Configuration", view: () => <SettingsView /> },
   ] },
@@ -201,6 +203,7 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
   const { data: mk } = usePoll<any>("/api/market", 3000);
   const { data: lg } = usePoll<any>("/api/learning", 8000);
   const { data: rg } = usePoll<any>("/api/regime", 6000);
+  const extras = useTickerExtras();
   const run = st?.run ?? {};
   const health = st?.data_health ?? {};
   const allPass = UNDERLYINGS.every((u) => health[u]?.result === "PASS");
@@ -222,7 +225,9 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
             </button>
           );
         })}
-        {["FINNIFTY", "MIDCPNIFTY", "SENSEX", "INDIA VIX", "GLOBAL"].map((u) => <span key={u} className="tk na" title="UNAVAILABLE: no data feed for this instrument in Phase 1"><span>{u}</span><b>N/A</b></span>)}
+        {Object.entries(extras).map(([u, x]) => x.v == null
+          ? <span key={u} className="tk na" title={`UNAVAILABLE: ${x.title}`}><span>{u}</span><b>N/A</b></span>
+          : <span key={u} className="tk" title={x.title}><span>{u}</span><b>{fmtTick(x.v)}</b>{x.chg != null && <i className={x.chg >= 0 ? "pos" : "neg"}>{x.chg >= 0 ? "▲" : "▼"}{fmt(Math.abs(x.chg), 2)}%</i>}</span>)}
       </div>
       <span className="spacer" />
       <div className="chips">

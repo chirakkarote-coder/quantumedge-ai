@@ -4,6 +4,7 @@ import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavail
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { AuditView, Legs, PnlChart, pickFeatured } from "./views";
+import { GlobalMarkets, OtherIndices, UsYields } from "./context";
 
 export const UNDERLYINGS = ["NIFTY", "BANKNIFTY"];
 export type Go = (section: string, item: string) => void;
@@ -165,7 +166,8 @@ export function MarketSnapshot() {
           </Card>
         );
       })}
-      <Unavailable className="span2" title="FINNIFTY, MIDCPNIFTY, SENSEX, INDIA VIX, global, currency and commodity indicators" needs="Data feeds for these instruments. The recorder currently captures NIFTY and BANK NIFTY only." phase="Phase 2" />
+      <div className="span2"><OtherIndices compact /></div>
+      <div className="span2"><GlobalMarkets groups={["US futures", "Currencies", "Commodities"]} title="Global context" /></div>
     </div>
   );
 }
@@ -250,7 +252,7 @@ export function IndianMarkets({ focus }: { focus: string }) {
         ]} rows={UNDERLYINGS.map((u) => ({ u, c: mk?.features?.[u]?.ctx ?? {}, r: rg?.regime?.[u], p: mk?.features?.[u]?.provenance }))} />
       </Card>
       <Card title={`${focus} · 5-minute chart`} className="span2"><PriceChart underlying={focus} forecasts={rg?.forecasts?.[focus]} /></Card>
-      <Unavailable className="span2" title="Other Indian indices and sectors" needs="FINNIFTY, MIDCPNIFTY, SENSEX, INDIA VIX and sector index feeds." phase="Phase 2" />
+      <div className="span2"><OtherIndices /></div>
     </div>
   );
 }
@@ -275,7 +277,7 @@ export function SentimentView() {
           </Card>
         );
       })}
-      <Unavailable className="span2" title="News, social and institutional-flow sentiment" needs="A news feed with an NLP sentiment model, social data, and FII/DII flow data." phase="Phase 3" />
+      <Unavailable className="span2" title="News, social and institutional-flow sentiment" needs="A validated NLP sentiment model, social data, and FII/DII flow data. Headline links are in Market Intelligence › News Intelligence, unscored." phase="Phase 3" />
     </div>
   );
 }
@@ -291,7 +293,8 @@ export function Intermarket() {
             { name: "BANK NIFTY % from first bar", color: "var(--c5)", points: data.rel.map((x: any) => ({ x: x.t, y: x.BANKNIFTY })) },
           ]} />}
       </Card>
-      <Unavailable className="span2" title="Global intermarket (bonds, dollar, crude, gold, US futures)" needs="Global market data feeds." phase="Phase 2" />
+      <div className="span2"><GlobalMarkets groups={["US futures", "Currencies", "Commodities"]} title="Global intermarket (context only)" /></div>
+      <div className="span2"><UsYields /></div>
     </div>
   );
 }

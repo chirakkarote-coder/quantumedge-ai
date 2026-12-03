@@ -288,3 +288,14 @@ header.top { position: static; }
 .card > nav.subtabs { padding: 0 0 8px; background: transparent; border-bottom: none; flex-wrap: wrap; }
 .gallery-cats { padding: 12px 14px; }
 .gallery-cats p { margin: 4px 0 0; }
+
+/* Context data (QEA-UI-002 C4): display only, never a decision input */
+.ctx-note { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
+.ctx-group + .ctx-group { margin-top: 12px; }
+.ctx-group h4 { margin: 0 0 6px; }
+nav.subtabs.inline { padding: 0 0 10px; background: none; border-bottom: 0; flex-wrap: wrap; }
+ul.news { list-style: none; margin: 0; padding: 0; }
+ul.news li { padding: 7px 0; border-bottom: 1px solid var(--line); line-height: 1.4; overflow-wrap: anywhere; }
+ul.news li:last-child { border-bottom: 0; }
+ul.news a { color: var(--ink); text-decoration: none; font-weight: 500; }
+ul.news a:hover { text-decoration: underline; }
