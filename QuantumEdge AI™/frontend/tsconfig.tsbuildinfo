@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/PriceChart.tsx","./src/api.ts","./src/charts.tsx","./src/context.tsx","./src/main.tsx","./src/pages.tsx","./src/ui.tsx","./src/views.tsx"],"version":"5.6.3"}
+{"root":["./src/App.tsx","./src/PriceChart.tsx","./src/api.ts","./src/charts.tsx","./src/context.tsx","./src/gallery.tsx","./src/main.tsx","./src/pages.tsx","./src/ui.tsx","./src/views.tsx"],"version":"5.6.3"}

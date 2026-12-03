@@ -9,6 +9,7 @@ import {
   IndicatorExplorer, IndicatorScoring, Intermarket, MarketBrain, MarketSnapshot, Marketplace, ModelsView, OptionsPage, PortfolioSummary,
   PositionSizing, ReleaseView, SafetyPanel, SecurityView, SentimentView, SystemHealth, TransitionMatrix, UNDERLYINGS,
 } from "./pages";
+import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
 const VERSION = "0.2.0";
@@ -247,64 +248,110 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
 }
 
 /* ---------------- Chart gallery: every chart in the app, grouped by category ---------------- */
-type ChartEntry = { name: string; open: [string, string]; render: (c: Ctx) => React.ReactNode };
-const CHART_CATEGORIES: { cat: string; note: string; charts: ChartEntry[] }[] = [
-  { cat: "Price & indicators", note: "5-minute candles with EMA, VWAP and Bollinger overlays; volume, RSI, MACD and ADX panes; ORACLE bands.", charts: [
-    { name: "Price chart with indicator panes", open: ["charts", "Chart Workspace"], render: () => <MarketWs sub="Price & indicators" /> },
-    { name: "Indicator explorer", open: ["signals", "Indicator Explorer"], render: (c) => <IndicatorExplorer focus={c.focus} /> },
+const ch = (name: string, kind: string, source: string): ChartSpec => ({ name, kind, source });
+const DHAN = "DhanHQ", DER = "derived", PAPER = "paper ledger", ENG = "engine";
+const CHART_CATEGORIES: GalleryCategory<Ctx>[] = [
+  { group: "Market & price", cat: "Price & indicators", note: "5-minute candles with EMA 20/50, VWAP and Bollinger overlays and the ORACLE bands; volume, RSI, MACD and ADX panes; indicator evidence scores.", views: [
+    { name: "Price chart with indicator panes (NIFTY and BANK NIFTY)", open: ["charts", "Chart Workspace"], render: () => <MarketWs sub="Price & indicators" />, charts: [
+      ch("Candles with EMA 20/50, VWAP, Bollinger 20,2 and ORACLE P10/P50/P90", "Candlestick", DHAN), ch("Volume pane (futures)", "Histogram", DHAN),
+      ch("RSI 14 pane", "Line", DER), ch("MACD 12/26/9 pane", "Line + histogram", DER), ch("ADX 14 with DI+/DI− pane", "Line", DER)] },
+    { name: "Indicator scores", open: ["signals", "Indicator Scoring"], render: () => <IndicatorScoring />, charts: [ch("Indicator evidence scores (−10…+10)", "Bars", DER)] },
   ] },
-  { cat: "Market structure & levels", note: "Support, resistance, max pain and option walls against price.", charts: [
-    { name: "Structure and level ladder", open: ["charts", "Smart Overlays"], render: () => <MarketWs sub="Market structure" /> },
+  { group: "Market & price", cat: "Structure & levels", note: "Swings, support and resistance, opening range, VWAP and option walls against price.", views: [
+    { name: "Structure and level ladder", open: ["charts", "Smart Overlays"], render: () => <MarketWs sub="Market structure" />, charts: [ch("Level ladder", "Ladder", DER)] },
   ] },
-  { cat: "Options", note: "From the DhanHQ option chain (provider data) and values derived from it.", charts: [
-    { name: "Open interest by strike", open: ["options", "OI Analytics"], render: (c) => <OptionsPage sub="OI Analytics" focus={c.focus} /> },
-    { name: "Volume by strike", open: ["options", "Volume Analytics"], render: (c) => <OptionsPage sub="Volume Analytics" focus={c.focus} /> },
-    { name: "Greeks", open: ["options", "Greeks Dashboard"], render: (c) => <OptionsPage sub="Greeks Dashboard" focus={c.focus} /> },
-    { name: "PCR", open: ["options", "PCR Analytics"], render: (c) => <OptionsPage sub="PCR Analytics" focus={c.focus} /> },
-    { name: "Max pain curve", open: ["options", "Max Pain"], render: (c) => <OptionsPage sub="Max Pain" focus={c.focus} /> },
-    { name: "IV smile and skew", open: ["options", "IV Analytics"], render: (c) => <OptionsPage sub="IV Analytics" focus={c.focus} /> },
-    { name: "Liquidity (spread and depth)", open: ["options", "Liquidity Analytics"], render: (c) => <OptionsPage sub="Liquidity Analytics" focus={c.focus} /> },
+  { group: "Market & price", cat: "Intermarket", note: "NIFTY against BANK NIFTY, plus global context (display only).", views: [
+    { name: "Intermarket", open: ["market", "Intermarket Intelligence"], render: () => <Intermarket />, charts: [ch("NIFTY vs BANK NIFTY, % from first bar", "Line", DHAN)] },
   ] },
-  { cat: "Regime & forecast", note: "Rule-based regime classifier and the ORACLE baseline (UNCALIBRATED).", charts: [
-    { name: "Regime history", open: ["ai", "Regime Engine"], render: () => <RegimeWs sub="Regime history" /> },
-    { name: "Regime transition matrix", open: ["ai", "Regime Engine"], render: () => <TransitionMatrix /> },
-    { name: "ORACLE forecast bands", open: ["charts", "Forecast Charts"], render: () => <RegimeWs sub="ORACLE forecast" /> },
+  { group: "Options", cat: "Open interest & volume", note: "From the DhanHQ option chain.", views: [
+    { name: "Open interest", open: ["options", "OI Analytics"], render: (c) => <OptionsPage sub="OI Analytics" focus={c.focus} />, charts: [ch("Open interest by strike (CE vs PE)", "Columns", DHAN)] },
+    { name: "Volume", open: ["options", "Volume Analytics"], render: (c) => <OptionsPage sub="Volume Analytics" focus={c.focus} />, charts: [ch("Volume by strike (CE vs PE)", "Columns", DHAN), ch("Volume to OI ratio", "Line", DER)] },
   ] },
-  { cat: "Strategy & payoff", note: "Payoff at expiry and today for the selected candidate, with breakevens.", charts: [
-    { name: "Payoff and calculation", open: ["strategy", "Strategy Evaluation"], render: () => <StrategyWs sub="Calculation" /> },
+  { group: "Options", cat: "Greeks", note: "Black-76 Greeks per strike, with spot marked.", views: [
+    { name: "Greeks by strike", open: ["options", "Greeks Dashboard"], render: (c) => <OptionsPage sub="Greeks Dashboard" focus={c.focus} />, charts: [
+      ch("Delta by strike", "Line", DER), ch("Gamma by strike", "Line", DER), ch("Theta by strike", "Line", DER), ch("Vega by strike", "Line", DER)] },
   ] },
-  { cat: "Positions & P&L", note: "Paper positions only, valued at the executable bid.", charts: [
-    { name: "Today's P&L and position charts", open: ["charts", "Trade Charts"], render: (c) => <ExecutionWs sub="Positions" st={c.st} /> },
-    { name: "Equity curve and P&L per trade", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="P&L" /> },
+  { group: "Options", cat: "PCR & max pain", note: "Put–call ratios and the max pain curve.", views: [
+    { name: "PCR", open: ["options", "PCR Analytics"], render: (c) => <OptionsPage sub="PCR Analytics" focus={c.focus} />, charts: [ch("PE ÷ CE open interest by strike", "Bars", DER)] },
+    { name: "Max pain", open: ["options", "Max Pain"], render: (c) => <OptionsPage sub="Max Pain" focus={c.focus} />, charts: [ch("Max pain curve", "Line", DER)] },
   ] },
-  { cat: "Attribution & costs", note: "Where net P&L came from, and what costs took.", charts: [
-    { name: "P&L attribution", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="Attribution" /> },
-    { name: "Gross to net costs", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="Costs" /> },
+  { group: "Options", cat: "Volatility & liquidity", note: "Implied volatility across strikes, and the bid–ask spread the contract filter uses.", views: [
+    { name: "IV smile", open: ["options", "IV Analytics"], render: (c) => <OptionsPage sub="IV Analytics" focus={c.focus} />, charts: [ch("IV smile (CE vs PE)", "Line", DER)] },
+    { name: "Liquidity", open: ["options", "Liquidity Analytics"], render: (c) => <OptionsPage sub="Liquidity Analytics" focus={c.focus} />, charts: [ch("Bid–ask spread % by strike", "Line", DHAN)] },
   ] },
-  { cat: "Execution quality", note: "Paper fill slippage against mid and depth.", charts: [
-    { name: "Execution analytics", open: ["trading", "Execution Analytics"], render: () => <ExecutionAnalytics /> },
+  { group: "AI & forecast", cat: "Regime", note: "Rule-based regime classifier (rule-1.0.0).", views: [
+    { name: "Regime history", open: ["ai", "Regime Engine"], render: () => <RegimeWs sub="Regime history" />, charts: [ch("Regime score history", "Line", ENG)] },
+    { name: "Evidence by family", open: ["ai", "Regime Engine"], render: () => <RegimeWs sub="Evidence & scores" />, charts: [ch("Family evidence (trend, momentum, participation, volatility, options)", "Bars", ENG)] },
+    { name: "Transition matrix", open: ["ai", "Regime Engine"], render: () => <TransitionMatrix />, charts: [ch("Regime transition matrix", "Heat table", ENG)] },
+  ] },
+  { group: "AI & forecast", cat: "ORACLE forecast", note: "Random-walk baseline, UNCALIBRATED: never a gate input.", views: [
+    { name: "ORACLE forecast bands", open: ["charts", "Forecast Charts"], render: () => <RegimeWs sub="ORACLE forecast" />, charts: [ch("ORACLE P10/P50/P90 fan by horizon", "Line", ENG)] },
+  ] },
+  { group: "Strategy & trading", cat: "Payoff & scoring", note: "Payoff at expiry and today for the selected candidate, its score terms and costs.", views: [
+    { name: "Payoff and calculation", open: ["strategy", "Strategy Evaluation"], render: () => <StrategyWs sub="Calculation" />, charts: [
+      ch("Payoff at expiry and today, with breakevens", "Line", DER), ch("Score terms", "Bars", ENG), ch("Cost breakdown", "Bars", DER)] },
+  ] },
+  { group: "Strategy & trading", cat: "Positions", note: "Paper positions only, valued at the executable bid.", views: [
+    { name: "Positions and today's P&L", open: ["charts", "Trade Charts"], render: (c) => <ExecutionWs sub="Positions" st={c.st} />, charts: [
+      ch("Today's P&L (realised + open)", "Line", PAPER), ch("Position value vs entry", "Line", PAPER), ch("Open P&L per position", "Area", PAPER), ch("Position payoff now", "Line", DER)] },
+  ] },
+  { group: "Performance", cat: "P&L", note: "Closed paper trades only.", views: [
+    { name: "Equity curve and P&L per trade", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="P&L" />, charts: [
+      ch("Equity curve (cumulative net P&L)", "Line", PAPER), ch("Net P&L per trade", "Columns", PAPER)] },
+  ] },
+  { group: "Performance", cat: "Attribution & costs", note: "Where net P&L came from, and what costs took.", views: [
+    { name: "P&L attribution", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="Attribution" />, charts: [
+      ch("Net P&L by strategy", "Bars", PAPER), ch("Net P&L by exit reason", "Bars", PAPER), ch("Net P&L by underlying", "Bars", PAPER), ch("Net P&L by engine", "Bars", PAPER)] },
+    { name: "Gross to net costs", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="Costs" />, charts: [
+      ch("Gross → costs → net", "Bars", PAPER), ch("Costs by type", "Bars", PAPER)] },
+  ] },
+  { group: "Risk & operations", cat: "Risk", note: "Limits in use and how much of them today has consumed.", views: [
+    { name: "Risk limits", open: ["risk", "Risk Limits"], render: (c) => <ExecutionWs sub="Risk limits" st={c.st} />, charts: [ch("Risk limit utilisation", "Bars", ENG)] },
+    { name: "Portfolio risk", open: ["risk", "Portfolio Dashboard"], render: () => <PortfolioSummary />, charts: [ch("Daily loss utilisation", "Meter", ENG), ch("Premium-at-risk utilisation", "Meter", ENG)] },
+  ] },
+  { group: "Risk & operations", cat: "Decisions, alerts & data quality", note: "What the pipeline decided, what it raised, and the data checks behind it.", views: [
+    { name: "Daily activity", open: ["dashboard", "Daily Activity"], render: () => <DailyActivity />, charts: [ch("Decision funnel", "Bars", ENG), ch("Authorisation decisions by type", "Bars", ENG)] },
+    { name: "Alerts", open: ["alerts", "Smart Alerts"], render: () => <AlertsView />, charts: [ch("Alerts by severity", "Bars", ENG), ch("Alerts by code", "Bars", ENG)] },
+    { name: "Data quality", open: ["system", "Data Governance"], render: () => <MarketWs sub="Data quality" />, charts: [ch("DQ check counters", "Bars", ENG)] },
+  ] },
+  { group: "Global context", cat: "Global markets", note: "Display only: never used by the regime, strategy, risk or supervisor services.", views: [
+    { name: "Global markets with intraday trend", open: ["market", "Global Markets"], render: () => <><GlobalMarkets /><UsYields /></>, charts: [ch("Intraday sparkline per instrument (22 instruments)", "Sparkline", "Yahoo, delayed")] },
   ] },
 ];
 
+const SUMMARY = "Summary", INDS = "Indicators";
 function ChartGallery(c: Ctx) {
-  const [cat, setCat] = useState(() => safeGet("qe.chartcat") ?? CHART_CATEGORIES[0].cat);
-  useEffect(() => safeSet("qe.chartcat", cat), [cat]);
-  const cur = CHART_CATEGORIES.find((x) => x.cat === cat) ?? CHART_CATEGORIES[0];
+  const [cat, setCat] = useState(() => safeGet("qe.chartcat2") ?? SUMMARY);
+  useEffect(() => safeSet("qe.chartcat2", cat), [cat]);
+  const cur = CHART_CATEGORIES.find((x) => x.cat === cat);
   const valid = (s: string, i: string) => NAV.some((n) => n.id === s && n.items.some((it) => it.name === i));
+  const groups = [...new Set(CHART_CATEGORIES.map((x) => x.group))];
+  const nCharts = CHART_CATEGORIES.reduce((a, x) => a + x.views.reduce((b, v) => b + v.charts.length, 0), 0);
   return (
     <div className="stack">
       <div className="card gallery-cats">
-        <nav className="subtabs" aria-label="Chart categories">
-          {CHART_CATEGORIES.map((x) => <button key={x.cat} className={x.cat === cur.cat ? "on" : ""} onClick={() => setCat(x.cat)}>{x.cat} <span className="muted small">{x.charts.length}</span></button>)}
+        <nav className="subtabs" aria-label="Overview">
+          <button className={cat === SUMMARY ? "on" : ""} onClick={() => setCat(SUMMARY)}>Summary <span className="muted small">{nCharts} charts</span></button>
+          <button className={cat === INDS ? "on" : ""} onClick={() => setCat(INDS)}>All indicators <span className="muted small">{INDICATORS.length}</span></button>
         </nav>
-        <p className="small muted">{cur.note} Not yet available: AI chart pattern recognition (no model), volume profile, and charts for global markets (no data source).</p>
+        {groups.map((g) => (
+          <nav key={g} className="subtabs gallery-group" aria-label={g}>
+            <span className="gallery-gname">{g}</span>
+            {CHART_CATEGORIES.filter((x) => x.group === g).map((x) => <button key={x.cat} className={x.cat === cat ? "on" : ""} onClick={() => setCat(x.cat)}>{x.cat} <span className="muted small">{x.views.reduce((a, v) => a + v.charts.length, 0)}</span></button>)}
+          </nav>
+        ))}
+        {cur && <p className="small muted">{cur.group} › {cur.cat}. {cur.note}</p>}
       </div>
-      {cur.charts.map((ch) => (
-        <section key={ch.name} className="gallery-item">
-          <div className="gallery-h"><h3>{ch.name}</h3>{valid(...ch.open) && <button className="link" onClick={() => c.go(...ch.open)}>Open in {ch.open[1]}</button>}</div>
-          {ch.render(c)}
+      {cat === SUMMARY && <GallerySummary cats={CHART_CATEGORIES} onPick={setCat} />}
+      {cat === INDS && <IndicatorCatalogue />}
+      {cur?.views.map((v) => (
+        <section key={v.name} className="gallery-item">
+          <div className="gallery-h"><h3>{v.name}</h3>{valid(...v.open) && <button className="link" onClick={() => c.go(...v.open)}>Open in {v.open[1]}</button>}</div>
+          <ChartList charts={v.charts} />
+          {v.render(c)}
         </section>
       ))}
+      {cat === SUMMARY && <p className="small muted">Not yet available: AI chart pattern recognition (no model), volume profile (no tick-level volume by price), and GIFT NIFTY (no permitted source).</p>}
     </div>
   );
 }

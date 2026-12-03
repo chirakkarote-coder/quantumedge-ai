@@ -299,3 +299,9 @@ ul.news li { padding: 7px 0; border-bottom: 1px solid var(--line); line-height: 
 ul.news li:last-child { border-bottom: 0; }
 ul.news a { color: var(--ink); text-decoration: none; font-weight: 500; }
 ul.news a:hover { text-decoration: underline; }
+
+/* Chart gallery groups */
+nav.subtabs.gallery-group { align-items: center; padding-top: 4px; }
+.gallery-gname { font-size: 12px; color: var(--muted); min-width: 130px; text-transform: uppercase; letter-spacing: .04em; }
+svg.spark { display: block; }
+@media (max-width: 700px) { .gallery-gname { min-width: 0; width: 100%; } nav.subtabs.gallery-group { flex-wrap: wrap; } }

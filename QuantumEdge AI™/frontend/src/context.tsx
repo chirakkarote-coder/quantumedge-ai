@@ -51,6 +51,15 @@ export function OtherIndices({ compact }: { compact?: boolean }) {
 /* ---------- Global markets (Yahoo) and US yields (FRED) ---------- */
 const GROUPS = ["US indices", "European indices", "Asian indices", "US futures", "Currencies", "Commodities"];
 
+/** Intraday trend from the provider's 5-minute closes; drawn only when there are real points. */
+export function Spark({ pts, w = 90, h = 22 }: { pts?: number[]; w?: number; h?: number }) {
+  if (!pts || pts.length < 2) return <span className="small muted">—</span>;
+  const lo = Math.min(...pts), hi = Math.max(...pts), r = hi - lo || 1;
+  const d = pts.map((v, i) => `${(i / (pts.length - 1)) * w},${h - 2 - ((v - lo) / r) * (h - 4)}`).join(" ");
+  const up = pts[pts.length - 1] >= pts[0];
+  return <svg className="spark" width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`intraday ${up ? "up" : "down"}`}><polyline points={d} fill="none" stroke={up ? "var(--pos, #2e9e6a)" : "var(--neg, #d4553f)"} strokeWidth="1.5" /></svg>;
+}
+
 export function GlobalMarkets({ groups = GROUPS, title = "Global markets" }: { groups?: string[]; title?: string }) {
   const { data } = usePoll<any>("/api/context/markets", 15000);
   const rows = (data?.markets ?? []).filter((r: any) => groups.includes(r.group));
@@ -67,6 +76,7 @@ export function GlobalMarkets({ groups = GROUPS, title = "Global markets" }: { g
                 { k: "label", label: "Instrument" },
                 { k: "value", label: "Last", num: true, r: (r) => r.value == null ? <Badge kind="bad">UNAVAILABLE</Badge> : `${fmt(r.value, r.value < 20 ? 4 : 2)}${r.currency ? " " + r.currency : ""}` },
                 { k: "chg", label: "vs prev close", num: true, r: (r) => chg(r.change_pct) },
+                { k: "spark", label: "Today", r: (r) => <Spark pts={r.spark} /> },
                 { k: "t", label: "Price time (IST)", r: (r) => r.source_ms ? istDateTime(r.source_ms) : <span className="small muted">{r.reason}</span> },
                 { k: "delay", label: "Provider delay", r: (r) => r.stated_delay },
                 { k: "f", label: "Status", r: (r) => <Fresh s={r.freshness_status} /> },
