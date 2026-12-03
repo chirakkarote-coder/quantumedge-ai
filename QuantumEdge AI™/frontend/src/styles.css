@@ -280,3 +280,11 @@ header.top { position: static; }
 .cred-form input { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-width: 0; }
 .cred-form .row { flex-wrap: wrap; }
 .kv b.warn { color: var(--warn); }
+
+/* Chart gallery (Advanced Charts > Chart Gallery) */
+.gallery-item { display: grid; gap: 8px; }
+.gallery-h { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; padding: 4px 2px 0; border-top: 1px solid var(--line); }
+.gallery-h h3 { margin: 8px 0 0; font-size: 15px; }
+.card > nav.subtabs { padding: 0 0 8px; background: transparent; border-bottom: none; flex-wrap: wrap; }
+.gallery-cats { padding: 12px 14px; }
+.gallery-cats p { margin: 4px 0 0; }

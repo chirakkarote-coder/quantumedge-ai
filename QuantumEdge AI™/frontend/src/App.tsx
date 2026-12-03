@@ -90,6 +90,7 @@ const NAV: Section[] = [
     { name: "Signal Validation", view: NA("Signal validation", "Labelled outcomes per signal over recorded sessions (hit rate, decay, stability).", "Phase 2", "ORACLE accuracy is already tracked in AI Analysis › Forecast Center.") },
   ] },
   { id: "charts", n: "09", icon: "📉", name: "Advanced Charts", items: [
+    { name: "Chart Gallery (by category)", view: (c) => <ChartGallery {...c} /> },
     { name: "Chart Workspace", view: () => <MarketWs sub="Price & indicators" /> },
     { name: "Smart Overlays", view: () => <MarketWs sub="Market structure" /> },
     { name: "AI Chart Analysis", view: NA("AI chart analysis", "A chart-pattern recognition model.", "Phase 3") },
@@ -185,8 +186,8 @@ export default function App() {
           <div className="crumb"><span className="muted">{S.n} · {S.name} ›</span> <h1>{I.name}</h1></div>
           {I.view({ st, focus, go })}
         </main>
-        {copilot && <aside className="copilot" aria-label="AI Copilot">
-          <div className="cp-h"><b>AI Copilot</b><span className="muted small"> · {focus}</span><span className="spacer" /><button className="ghost sm" onClick={() => setCopilot(false)} aria-label="Close Copilot">✕</button></div>
+        {copilot && <aside className="copilot" aria-label="QuantumEdge AI™">
+          <div className="cp-h"><b>QuantumEdge AI™</b><span className="muted small"> · {focus}</span><span className="spacer" /><button className="ghost sm" onClick={() => setCopilot(false)} aria-label="Close QuantumEdge AI™">✕</button></div>
           <CopilotBody st={st} focus={focus} go={go} />
         </aside>}
       </div>
@@ -233,14 +234,77 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
         <span className="small muted">{st?.now_ms ? `${istTime(st.now_ms)} IST` : ""}</span>
         <button className="ghost sm" onClick={() => setOpen(!open)} title={run.label}>Session · {run.state ?? "…"}</button>
         <button className="ghost sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label="Toggle theme">{theme === "dark" ? "☀" : "☾"}</button>
-        <button className={copilot ? "sm" : "ghost sm"} onClick={() => setCopilot(!copilot)}>✦ Copilot</button>
+        <button className={copilot ? "sm" : "ghost sm"} onClick={() => setCopilot(!copilot)}>✦ QuantumEdge AI™</button>
       </div>
       {open && <RunPanel onClose={() => setOpen(false)} />}
     </header>
   );
 }
 
-/* ---------------- AI Copilot (QEA-UI-001 section 8) ---------------- */
+/* ---------------- Chart gallery: every chart in the app, grouped by category ---------------- */
+type ChartEntry = { name: string; open: [string, string]; render: (c: Ctx) => React.ReactNode };
+const CHART_CATEGORIES: { cat: string; note: string; charts: ChartEntry[] }[] = [
+  { cat: "Price & indicators", note: "5-minute candles with EMA, VWAP and Bollinger overlays; volume, RSI, MACD and ADX panes; ORACLE bands.", charts: [
+    { name: "Price chart with indicator panes", open: ["charts", "Chart Workspace"], render: () => <MarketWs sub="Price & indicators" /> },
+    { name: "Indicator explorer", open: ["signals", "Indicator Explorer"], render: (c) => <IndicatorExplorer focus={c.focus} /> },
+  ] },
+  { cat: "Market structure & levels", note: "Support, resistance, max pain and option walls against price.", charts: [
+    { name: "Structure and level ladder", open: ["charts", "Smart Overlays"], render: () => <MarketWs sub="Market structure" /> },
+  ] },
+  { cat: "Options", note: "From the DhanHQ option chain (provider data) and values derived from it.", charts: [
+    { name: "Open interest by strike", open: ["options", "OI Analytics"], render: (c) => <OptionsPage sub="OI Analytics" focus={c.focus} /> },
+    { name: "Volume by strike", open: ["options", "Volume Analytics"], render: (c) => <OptionsPage sub="Volume Analytics" focus={c.focus} /> },
+    { name: "Greeks", open: ["options", "Greeks Dashboard"], render: (c) => <OptionsPage sub="Greeks Dashboard" focus={c.focus} /> },
+    { name: "PCR", open: ["options", "PCR Analytics"], render: (c) => <OptionsPage sub="PCR Analytics" focus={c.focus} /> },
+    { name: "Max pain curve", open: ["options", "Max Pain"], render: (c) => <OptionsPage sub="Max Pain" focus={c.focus} /> },
+    { name: "IV smile and skew", open: ["options", "IV Analytics"], render: (c) => <OptionsPage sub="IV Analytics" focus={c.focus} /> },
+    { name: "Liquidity (spread and depth)", open: ["options", "Liquidity Analytics"], render: (c) => <OptionsPage sub="Liquidity Analytics" focus={c.focus} /> },
+  ] },
+  { cat: "Regime & forecast", note: "Rule-based regime classifier and the ORACLE baseline (UNCALIBRATED).", charts: [
+    { name: "Regime history", open: ["ai", "Regime Engine"], render: () => <RegimeWs sub="Regime history" /> },
+    { name: "Regime transition matrix", open: ["ai", "Regime Engine"], render: () => <TransitionMatrix /> },
+    { name: "ORACLE forecast bands", open: ["charts", "Forecast Charts"], render: () => <RegimeWs sub="ORACLE forecast" /> },
+  ] },
+  { cat: "Strategy & payoff", note: "Payoff at expiry and today for the selected candidate, with breakevens.", charts: [
+    { name: "Payoff and calculation", open: ["strategy", "Strategy Evaluation"], render: () => <StrategyWs sub="Calculation" /> },
+  ] },
+  { cat: "Positions & P&L", note: "Paper positions only, valued at the executable bid.", charts: [
+    { name: "Today's P&L and position charts", open: ["charts", "Trade Charts"], render: (c) => <ExecutionWs sub="Positions" st={c.st} /> },
+    { name: "Equity curve and P&L per trade", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="P&L" /> },
+  ] },
+  { cat: "Attribution & costs", note: "Where net P&L came from, and what costs took.", charts: [
+    { name: "P&L attribution", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="Attribution" /> },
+    { name: "Gross to net costs", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="Costs" /> },
+  ] },
+  { cat: "Execution quality", note: "Paper fill slippage against mid and depth.", charts: [
+    { name: "Execution analytics", open: ["trading", "Execution Analytics"], render: () => <ExecutionAnalytics /> },
+  ] },
+];
+
+function ChartGallery(c: Ctx) {
+  const [cat, setCat] = useState(() => safeGet("qe.chartcat") ?? CHART_CATEGORIES[0].cat);
+  useEffect(() => safeSet("qe.chartcat", cat), [cat]);
+  const cur = CHART_CATEGORIES.find((x) => x.cat === cat) ?? CHART_CATEGORIES[0];
+  const valid = (s: string, i: string) => NAV.some((n) => n.id === s && n.items.some((it) => it.name === i));
+  return (
+    <div className="stack">
+      <div className="card gallery-cats">
+        <nav className="subtabs" aria-label="Chart categories">
+          {CHART_CATEGORIES.map((x) => <button key={x.cat} className={x.cat === cur.cat ? "on" : ""} onClick={() => setCat(x.cat)}>{x.cat} <span className="muted small">{x.charts.length}</span></button>)}
+        </nav>
+        <p className="small muted">{cur.note} Not yet available: AI chart pattern recognition (no model), volume profile, and charts for global markets (no data source).</p>
+      </div>
+      {cur.charts.map((ch) => (
+        <section key={ch.name} className="gallery-item">
+          <div className="gallery-h"><h3>{ch.name}</h3>{valid(...ch.open) && <button className="link" onClick={() => c.go(...ch.open)}>Open in {ch.open[1]}</button>}</div>
+          {ch.render(c)}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/* ---------------- QuantumEdge AI™ panel (QEA-UI-001 section 8, formerly "AI Copilot") ---------------- */
 function CopilotBody({ st, focus, go }: Ctx) {
   const { data: rg } = usePoll<any>("/api/regime", 4000);
   const { data: sg } = usePoll<any>("/api/strategy", 4000);

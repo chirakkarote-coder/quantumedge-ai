@@ -55,7 +55,7 @@ Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
 The workstation follows QEA-UI-001 (dark-first, light theme toggle): a global
 header with the NIFTY / BANK NIFTY ticker and status chips, a permanent
 **PAPER TRADING ONLY | LIVE EXECUTION LOCKED** banner, a left sidebar with 15
-sections and 96 views, and a collapsible AI Copilot that shows the six-step
+sections and 96 views, and a collapsible QuantumEdge AI™ panel (formerly "AI Copilot") that shows the six-step
 permission ladder (recommendation, selection, entry, risk, supervisor, paper
 execution). Sections: 01 Dashboard, 02 Market Intelligence, 03 AI Analysis,
 04 Options Analytics, 05 Strategy Center, 06 Trading, 07 Portfolio & Risk,
