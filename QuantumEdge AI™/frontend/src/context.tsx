@@ -27,22 +27,50 @@ export function ContextOnlyNote({ text }: { text?: string }) {
 }
 
 /* ---------- Other Indian indices (DhanHQ, real-time, display only) ---------- */
+/** DhanHQ REST quote snapshot (cached a minute on the server); used when the live feed has no value. */
+export function useDhanQuotes() {
+  return usePoll<any>("/api/dhan/quotes", 60000).data;
+}
+const restBadge = (q: any) => <Badge kind={q?.market_open ? "warn" : "muted"} title={q?.message}>{q?.market_open ? "REST SNAPSHOT" : "LAST CLOSE"}</Badge>;
+
+export function DhanLastPrices() {
+  const q = useDhanQuotes();
+  const rows = [["NIFTY", "NIFTY 50"], ["BANKNIFTY", "NIFTY Bank"]].map(([k, label]) => ({ k, label, ...(q?.rows?.[k] ?? {}) }));
+  return (
+    <Card title="NIFTY and BANK NIFTY · DhanHQ quote" className="span2" right={q?.status === "OK" ? restBadge(q) : <Badge kind="bad">{q?.status ?? "LOADING"}</Badge>}>
+      {!q ? <Empty>Loading…</Empty> : q.status !== "OK" ? <p className="small">{q.message}</p> : <>
+        <Table dense cols={[
+          { k: "label", label: "Index" }, { k: "last", label: "Last", num: true, r: (r) => fmt(r.last, 2) },
+          { k: "chg", label: "Change", num: true, r: (r) => chg(r.change_pct) },
+          { k: "open", label: "Open", num: true, r: (r) => fmt(r.open, 2) }, { k: "high", label: "High", num: true, r: (r) => fmt(r.high, 2) },
+          { k: "low", label: "Low", num: true, r: (r) => fmt(r.low, 2) },
+        ]} rows={rows} />
+        <p className="small muted">{q.message} Fetched {istDateTime(q.fetched_ms)} IST. {q.change_note} Display only.</p>
+      </>}
+    </Card>
+  );
+}
+
 export function OtherIndices({ compact }: { compact?: boolean }) {
   const { data } = usePoll<any>("/api/indices", 3000);
-  const rows = (data?.rows ?? []).filter((r: any) => !compact || r.group === "Index");
-  const any = rows.some((r: any) => r.status === "OK");
+  const q = useDhanQuotes();
+  const rows = (data?.rows ?? []).filter((r: any) => !compact || r.group === "Index").map((r: any) => {
+    const x = q?.rows?.[r.name];
+    return r.status !== "OK" && x?.last != null ? { ...r, status: "REST", ltp: x.last, change_pct: x.change_pct } : r;
+  });
+  const any = rows.some((r: any) => r.status === "OK" || r.status === "REST");
   return (
     <Card title="Other Indian indices and sectors" className="span2" right={<Badge kind="info">DhanHQ · display only</Badge>}>
       {!data ? <Empty>Loading…</Empty> : <>
         <Table dense cols={[
           { k: "label", label: "Index" },
-          { k: "ltp", label: "Last", num: true, r: (r) => r.status === "OK" ? fmt(r.ltp, 2) : <Badge kind="bad">UNAVAILABLE</Badge> },
-          { k: "chg", label: "Since first tick", num: true, r: (r) => r.status === "OK" ? chg(r.change_pct) : "—" },
-          { k: "age", label: "Age", num: true, r: (r) => r.status === "OK" ? ageText(r.age_ms) : "—" },
-          { k: "src", label: "Source / reason", r: (r) => r.status === "OK" ? <Badge kind={r.provenance === "REAL" ? "ok" : "synthetic"}>{r.provenance}</Badge> : <span className="small muted">{r.reason}</span> },
+          { k: "ltp", label: "Last", num: true, r: (r) => r.status === "OK" || r.status === "REST" ? fmt(r.ltp, 2) : <Badge kind="bad">UNAVAILABLE</Badge> },
+          { k: "chg", label: "Change", num: true, r: (r) => r.status === "OK" || r.status === "REST" ? chg(r.change_pct) : "—" },
+          { k: "age", label: "Age", num: true, r: (r) => r.status === "OK" ? ageText(r.age_ms) : r.status === "REST" ? ageText(Date.now() - q.fetched_ms) : "—" },
+          { k: "src", label: "Source / reason", r: (r) => r.status === "OK" ? <Badge kind={r.provenance === "REAL" ? "ok" : "synthetic"}>{r.provenance}</Badge> : r.status === "REST" ? restBadge(q) : <span className="small muted">{q?.status && q.status !== "OK" ? q.message : r.reason}</span> },
         ]} rows={rows} />
         {!any && <p className="small muted">None of these are in the current session. They arrive in real time when the recorder runs (<b>run.bat</b> option 2) (it now subscribes them through your DhanHQ Data API plan) and the app follows it in LIVE mode. Simulated days contain NIFTY and BANK NIFTY only.</p>}
-        <p className="small muted">{data.note}</p>
+        <p className="small muted">{data.note} When the live feed has no value, the last price comes from the DhanHQ quote API (LAST CLOSE outside market hours; change then against DhanHQ's reported close).</p>
       </>}
     </Card>
   );

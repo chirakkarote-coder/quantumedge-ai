@@ -4,7 +4,7 @@ import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavail
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { AuditView, Legs, PnlChart, pickFeatured } from "./views";
-import { GlobalMarkets, OtherIndices, UsYields } from "./context";
+import { DhanLastPrices, GlobalMarkets, OtherIndices, UsYields } from "./context";
 import { BreadthCard } from "./board";
 
 export const UNDERLYINGS = ["NIFTY", "BANKNIFTY"];
@@ -167,6 +167,7 @@ export function MarketSnapshot() {
           </Card>
         );
       })}
+      <DhanLastPrices />
       <div className="span2"><OtherIndices compact /></div>
       <div className="span2"><GlobalMarkets groups={["US futures", "Currencies", "Commodities"]} title="Global context" /></div>
     </div>
@@ -257,6 +258,7 @@ export function IndianMarkets({ focus }: { focus: string }) {
         ]} rows={UNDERLYINGS.map((u) => ({ u, c: mk?.features?.[u]?.ctx ?? {}, r: rg?.regime?.[u], p: mk?.features?.[u]?.provenance }))} />
       </Card>
       <Card title={`${focus} · 5-minute chart`} className="span2"><PriceChart underlying={focus} forecasts={rg?.forecasts?.[focus]} /></Card>
+      <DhanLastPrices />
       <div className="span2"><OtherIndices /></div>
     </div>
   );

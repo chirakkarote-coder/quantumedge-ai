@@ -31,6 +31,7 @@ from ..sim.synthetic import SCRIPTS, SimSession
 from ..store.bus import EventBus
 from ..store.db import EventStore
 from ..context.service import ContextService
+from ..context.dhan_quotes import DhanQuotes
 from ..board import board as board_mod
 from ..board.board import Board
 from . import dhan_credentials, views
@@ -574,6 +575,7 @@ def board_save_option_stocks(body: OptionStocksIn) -> dict:
 
 # ---- Context data (display only; never a decision input) -------------------------
 context = ContextService(env)
+dhan_quotes = DhanQuotes(ENV_FILE, DATA_DIR, APP_ROOT)
 
 
 class FredKeyIn(BaseModel):
@@ -585,6 +587,13 @@ def indices_ep() -> dict:
     """Other Indian indices from the DhanHQ feed (display only)."""
     with runner.lock:
         return views.extra_indices(runner.p())
+
+
+@app.get("/api/dhan/quotes")
+def dhan_quotes_ep() -> dict:
+    """Last prices of NIFTY, BANK NIFTY and the extra indices from the DhanHQ REST quote API
+    (cached one minute). For when no live session is running. Display only."""
+    return dhan_quotes.snapshot()
 
 
 @app.get("/api/context/markets")
