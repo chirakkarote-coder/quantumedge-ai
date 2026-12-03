@@ -34,6 +34,7 @@ from ..context.service import ContextService
 from ..context.dhan_quotes import DhanQuotes
 from ..board import board as board_mod
 from ..board.board import Board
+from ..analytics.chain_history import ChainHistory
 from . import dhan_credentials, views
 
 log = logging.getLogger("qe.api")
@@ -63,6 +64,9 @@ class RunRequest(BaseModel):
     seed: int = 7
     session: str | None = None      # folder name under <data>/sessions for replay
     speed: float = 120.0            # x real time; 0 = as fast as possible
+
+
+chain_history = ChainHistory()
 
 
 class Runner:
@@ -124,6 +128,7 @@ class Runner:
         else:
             raise HTTPException(400, "mode must be simulate, replay or live")
         self.platform = platform
+        chain_history.reset()
         self.session_dir = sdir
         self.board = Board(sdir) if sdir is not None else None
         self.stop_flag.clear()
@@ -154,6 +159,8 @@ class Runner:
                         time.sleep(min(delay, 1.0))
                 with self.lock:
                     p.step(ts, kind, item)
+                if kind == "chain":
+                    chain_history.add(item)      # display-only history, after the pipeline has the snapshot
             with self.lock:
                 p.end_of_session()
             self.info["state"] = "STOPPED" if self.stop_flag.is_set() else "FINISHED"
@@ -425,6 +432,12 @@ def options_ep(underlying: str) -> dict:
         u = underlying.upper()
         chains = [views.options_analytics(ch, p.now_ms) for (cu, _e), ch in sorted(p.cvmd.chains.items()) if cu == u]
         return {"underlying": u, "chains": chains}
+
+
+@app.get("/api/options_history/{underlying}")
+def options_history_ep(underlying: str, expiry: str | None = None) -> dict:
+    """OI change and build-up by strike, unusual volume, PCR and ATM IV through this run (display only)."""
+    return chain_history.view(underlying.upper(), expiry)
 
 
 @app.get("/api/portfolio")

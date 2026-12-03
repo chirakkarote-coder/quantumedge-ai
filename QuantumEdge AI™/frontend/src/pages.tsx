@@ -6,6 +6,7 @@ import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { AuditView, Legs, PnlChart, pickFeatured } from "./views";
 import { DhanLastPrices, GlobalMarkets, OtherIndices, UsYields } from "./context";
 import { BreadthCard } from "./board";
+import { IvHistoryPanel, OiChangePanel, PcrHistoryPanel, UnusualVolumePanel } from "./options_history";
 
 export const UNDERLYINGS = ["NIFTY", "BANKNIFTY"];
 export type Go = (section: string, item: string) => void;
@@ -408,7 +409,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
               <div><span>Highest PE OI (put wall)</span><b className="pos">{fmt([...R].sort((a, b) => (b.pe_oi ?? 0) - (a.pe_oi ?? 0))[0]?.strike, 0)}</b></div>
             </div>
           </Card>
-          <Unavailable status="INSUFFICIENT HISTORY" title="OI change and build-up by strike" needs="Previous-day OI snapshot per strike (the recorder will store it)." phase="Phase 2" />
+          <OiChangePanel u={u} expiry={ch.expiry} />
         </>}
         {sub === "Volume Analytics" && <>
           {missing("volume") ? <Unavailable className="span2" title="Option volume" needs="Volume per strike in the option chain feed." phase="Phase 2" /> : <>
@@ -417,7 +418,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
             </Card>
             <Card title="Volume to OI ratio">{pair("ce_volume", "pe_volume", ["CE volume", "PE volume"], (v) => fmt(v / 1000, 0) + "k")}
               <p className="small muted">Totals: CE {fmt(ch.totals.volume_ce, 0)} · PE {fmt(ch.totals.volume_pe, 0)}.</p></Card>
-            <Unavailable status="INSUFFICIENT HISTORY" title="Unusual volume detection" needs="Intraday volume history per strike." phase="Phase 2" />
+            <UnusualVolumePanel u={u} expiry={ch.expiry} />
           </>}
         </>}
         {sub === "Greeks Dashboard" && <>
@@ -435,7 +436,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
           <Card title="PE ÷ CE open interest by strike" className="span2">
             <Bars valueFmt={(v) => fmt(v, 2)} items={R.map((x) => ({ label: String(x.strike), value: x.ce_oi ? (x.pe_oi ?? 0) / x.ce_oi : null }))} />
           </Card>
-          <Unavailable className="span2" status="INSUFFICIENT HISTORY" title="PCR history and trend" needs="Stored PCR by time; the recorder snapshot history will provide it." phase="Phase 2" />
+          <PcrHistoryPanel u={u} expiry={ch.expiry} />
         </>}
         {sub === "Max Pain" && <>
           <Card title="Max pain curve" className="span2" right={<span className="small">max pain <b>{fmt(ch.max_pain, 0)}</b> · spot {fmt(ch.spot, 0)}</span>}>
@@ -454,7 +455,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
               <div><span>Straddle-implied move (0.85 × straddle)</span><b>± {fmt(ch.expected_move_straddle, 0)} pts</b></div>
             </div>
           </Card>
-          <Unavailable status="INSUFFICIENT HISTORY" title="IV rank, IV percentile and term structure" needs="Stored ATM IV history and chains for several expiries." phase="Phase 2" />
+          <IvHistoryPanel u={u} expiry={ch.expiry} />
         </>}
         {sub === "Liquidity Analytics" && <>
           <Card title="Bid–ask spread % by strike" className="span2" right={<span className="small">median {fmt(ch.median_spread_pct, 2)}% · contract filter ≤ 1.0%</span>}>
