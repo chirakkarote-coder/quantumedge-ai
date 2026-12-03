@@ -273,3 +273,10 @@ header.top { position: static; }
 @media (max-width: 1280px) { .shell .body > .copilot { position: fixed; height: auto; } }
 @media (max-width: 860px) { .shell .body > .sidebar { position: fixed; height: auto; } }
 .kv span.badge, .kv span.codes, .kv span.meter, .kv span.pos, .kv span.neg, .kv b span { min-width: 0; }
+
+/* Administration > DhanHQ credentials form */
+.cred-form { display: grid; gap: 8px; margin: 10px 0 6px; }
+.cred-form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.cred-form input { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-width: 0; }
+.cred-form .row { flex-wrap: wrap; }
+.kv b.warn { color: var(--warn); }

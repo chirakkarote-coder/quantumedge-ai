@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -30,7 +30,7 @@ from ..pipeline import Platform
 from ..sim.synthetic import SCRIPTS, SimSession
 from ..store.bus import EventBus
 from ..store.db import EventStore
-from . import views
+from . import dhan_credentials, views
 
 log = logging.getLogger("qe.api")
 logging.basicConfig(level=os.environ.get("QE_LOG_LEVEL", "INFO"))
@@ -416,6 +416,54 @@ def system_ep() -> dict:
 @app.get("/api/release")
 def release_ep() -> dict:
     return views.release(APP_ROOT, app.version, get_config())
+
+
+# ---- DhanHQ credentials (market data only; saved to the local .env) ----------------
+ENV_FILE = APP_ROOT / ".env"
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+class CredentialsIn(BaseModel):
+    client_id: str | None = None        # None keeps the saved value; "" removes it
+    access_token: str | None = None
+
+
+def _local_only(request: Request) -> None:
+    """Credential endpoints accept only same-machine requests from this app's own page:
+    the Host must be localhost (stops DNS rebinding) and any Origin must be localhost too
+    (stops another website posting to this port), and the body must be JSON."""
+    host = (request.headers.get("host") or "").rsplit(":", 1)[0].lower()
+    origin = request.headers.get("origin")
+    o_host = (origin.split("://", 1)[-1].rsplit(":", 1)[0].lower()) if origin else None
+    if host not in _LOCAL_HOSTS or (o_host is not None and o_host not in _LOCAL_HOSTS):
+        raise HTTPException(403, "Credentials can only be changed from the app on this PC.")
+    if request.method == "POST" and not (request.headers.get("content-type") or "").startswith("application/json"):
+        raise HTTPException(415, "JSON body required.")
+
+
+@app.get("/api/dhan/credentials", dependencies=[Depends(_local_only)])
+def dhan_credentials_get() -> dict:
+    """DhanHQ credential status (masked; the token is never returned)."""
+    return dhan_credentials.status(ENV_FILE)
+
+
+@app.post("/api/dhan/credentials", dependencies=[Depends(_local_only)])
+def dhan_credentials_save(body: CredentialsIn) -> dict:
+    """Save the DhanHQ client ID and access token to the local .env (market data only)."""
+    try:
+        dhan_credentials.save(ENV_FILE, body.client_id, body.access_token, example=APP_ROOT / ".env.example")
+    except dhan_credentials.CredentialError as e:
+        raise HTTPException(422, str(e)) from None
+    log.info("DhanHQ credentials updated in the local .env (values not logged)")
+    return dhan_credentials.status(ENV_FILE)
+
+
+@app.post("/api/dhan/test", dependencies=[Depends(_local_only)])
+def dhan_test() -> dict:
+    """Test the saved DhanHQ credentials with one market-data request (NIFTY 50 LTP)."""
+    r = dhan_credentials.test_connection(ENV_FILE)
+    log.info("DhanHQ market-data test: %s", r.get("result"))
+    return r
 
 
 @app.get("/api/routes")

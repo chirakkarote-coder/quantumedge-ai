@@ -26,8 +26,8 @@ Appendix E data plan and the Score Data Dictionary.
    runs the live-lock check, starts the server and opens
    <http://127.0.0.1:8000> in the browser. Close the window to stop.
 4. Optional: copy `.env.example` to `.env` to point at recorded sessions
-   (`QE_DATA_DIR`) or at Redis / PostgreSQL. `.env` is git-ignored. The app
-   needs **no DhanHQ credentials**; only the recorder does, in its own `.env`.
+   (`QE_DATA_DIR`) or at Redis / PostgreSQL. `.env` is git-ignored. DhanHQ
+   credentials are only needed for real-time data (next section).
 
 `run-tests.bat` runs the test suite in the same environment.
 
@@ -37,8 +37,11 @@ Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
 
 1. Subscribe to the DhanHQ Data API on web.dhan.co (Profile > DhanHQ Trading APIs).
 2. Generate an access token there. It is valid for 24 hours, so renew it each trading day.
-3. Copy `.env.example` to `.env` and fill in `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN`.
-   `.env` stays on this PC and is never committed. These credentials are used for market data only.
+3. Enter your client ID and access token in the app: **Administration > DhanHQ Administration
+   > DhanHQ credentials**, then press **Test connection** (one NIFTY 50 price request, market
+   data only). This saves them to `.env`, which stays on this PC and is never committed. The
+   token is shown masked and is never sent back to the browser or written to logs. You can
+   also edit `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN` in `.env` by hand.
 4. Run `run.bat` once so Python is set up. Then, each trading day before 09:15 IST, run
    `record.bat` and leave its window open. It records NIFTY and BANK NIFTY (feed, 20-level depth and
    option chains) into `data\sessions\` and never places orders. `record.bat fetch-master` tests the
@@ -130,5 +133,5 @@ local-only placeholder; the ports bind to 127.0.0.1 only.
 ## Safety rules
 
 - Paper trading only; there is no setting that enables live orders.
-- Never commit credentials. `.env` is git-ignored and the app does not need broker keys.
+- Never commit credentials. `.env` is git-ignored. DhanHQ credentials are used for market data only; there is no order route.
 - Learning uses only reconciled, REAL-data, eligible trades.

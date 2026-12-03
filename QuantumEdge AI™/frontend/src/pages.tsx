@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { fmt, inr, istTime, usePoll } from "./api";
+import { useEffect, useState } from "react";
+import { fmt, get, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavailable } from "./ui";
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
@@ -545,10 +545,11 @@ export function DhanHQ({ st, admin }: { st: any; admin?: boolean }) {
           <div><span>Session</span><b>{run.label ?? "—"} · {run.state}</b></div>
           <div><span>Order endpoint</span><b className="neg">LOCKED: this app has no broker order route</b></div>
           <div><span>Data access</span><b>DhanHQ market feed, 20-level depth and option chain via the recorder (record.bat)</b></div>
-          <div><span>Credentials</span><b>DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in the local .env, read only by the recorder; never sent to the browser or committed</b></div>
+          <div><span>Credentials</span><b>DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in the local .env (set them below); the token is never sent back to the browser, logged or committed</b></div>
           <div><span>Live lock</span><b className={st?.live_lock === "ENGAGED" ? "pos" : "neg"}>{st?.live_lock ?? "—"}</b></div>
         </div>
       </Card>
+      <DhanCredentials />
       <Unavailable title="Account information (funds, margin, holdings)" needs="DhanHQ account API access, which is deliberately not used while the platform is paper only." phase="the live phase, after approval" />
       <Card title={`Recorded sessions in ${data?.data_dir ?? "data folder"}`} className="span2">
         {!data?.sessions?.length ? <Empty>No recorded sessions yet. Run record.bat during market hours; the session appears here, can be followed live from “Session…”, and can be replayed later.</Empty> :
@@ -703,7 +704,7 @@ export function SecurityView() {
       <Card title="Security posture (static facts)" className="span2" right={<Badge kind="muted">STATIC</Badge>}>
         <Table cols={[{ k: "a", label: "Area" }, { k: "s", label: "Current control" }]} rows={[
           { a: "Access control", s: "Single local user. The API binds to this computer (127.0.0.1); no remote access." },
-          { a: "Secrets management", s: "DhanHQ credentials live only in the local .env file, read by the recorder. They are never sent to the browser, logged or committed (.env is git-ignored)." },
+          { a: "Secrets management", s: "DhanHQ credentials live only in the local .env file (set from DhanHQ Administration). The token is never returned to the browser, logged or committed (.env is git-ignored); the credential endpoints accept only same-PC requests." },
           { a: "Session security", s: "No login in Phase 1 because there is no remote access. User accounts are UNAVAILABLE until a multi-user phase." },
           { a: "API security", s: "Read-only endpoints plus session start/stop. No order route exists." },
           { a: "Data protection", s: "Recorded sessions stay in the local data folder." },
@@ -739,4 +740,59 @@ export { Legs };
 export function AuditPage() {
   const { data } = usePoll<any>("/api/learning", 6000);
   return <AuditView data={data} />;
+}
+
+/** Administration > DhanHQ: set the market-data credentials. Saved only to the local .env;
+ *  the token is never shown again or returned by the API. */
+export function DhanCredentials() {
+  const [st, setSt] = useState<any>(null);
+  const [cid, setCid] = useState("");
+  const [tok, setTok] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
+  const [test, setTest] = useState<any>(null);
+  const load = () => get("/api/dhan/credentials").then(setSt).catch((e) => setMsg({ kind: "bad", text: String(e.message || e) }));
+  useEffect(() => { load(); }, []);
+  const err = (e: any) => { const t = String(e.message || e); const m = t.match(/"detail":"([^"]+)"/); return m ? m[1] : t; };
+  const save = async (clear = false) => {
+    setBusy(true); setMsg(null); setTest(null);
+    try {
+      const body = clear ? { client_id: "", access_token: "" } : { client_id: cid.trim() || null, access_token: tok.trim() || null };
+      const r = await post("/api/dhan/credentials", body);
+      setSt(r); setTok(""); setCid("");
+      setMsg({ kind: "ok", text: clear ? "Credentials removed from .env." : "Saved to the local .env. If record.bat is already running, restart it to use the new token." });
+    } catch (e) { setMsg({ kind: "bad", text: err(e) }); } finally { setBusy(false); }
+  };
+  const runTest = async () => {
+    setBusy(true); setTest(null);
+    try { setTest(await post("/api/dhan/test", {})); } catch (e) { setTest({ ok: false, result: "ERROR", message: err(e) }); } finally { setBusy(false); }
+  };
+  const ex = st?.token_expiry;
+  return (
+    <Card title="DhanHQ credentials (market data only)" right={<Badge kind="warn">LIVE EXECUTION LOCKED</Badge>}>
+      <div className="kv small">
+        <div><span>Client ID</span><b>{st ? (st.client_id_set ? st.client_id_masked : "not set") : "…"}</b></div>
+        <div><span>Access token</span><b>{st ? (st.token_set ? `saved (${st.token_masked})` : "not set") : "…"}</b></div>
+        <div><span>Token expiry</span><b className={ex?.expired ? "neg" : ex && ex.minutes_left < 120 ? "warn" : ""}>{!ex ? "—" : ex.expired ? "EXPIRED: generate a new token on web.dhan.co" : `${new Date(ex.expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST (${fmt(ex.minutes_left / 60, 1)} h left)`}</b></div>
+        {st?.token_matches_client_id === false && <div><span>Check</span><b className="neg">The token belongs to a different client ID</b></div>}
+        <div><span>Stored in</span><b>{st?.env_file ?? "—"} (git-ignored, stays on this PC)</b></div>
+      </div>
+      <form className="cred-form" onSubmit={(e) => { e.preventDefault(); save(); }} autoComplete="off">
+        <label>Client ID<input inputMode="numeric" value={cid} onChange={(e) => setCid(e.target.value)} placeholder={st?.client_id_set ? "leave blank to keep" : "e.g. 1100012345"} /></label>
+        <label>Access token<input type="password" value={tok} onChange={(e) => setTok(e.target.value)} placeholder={st?.token_set ? "leave blank to keep" : "paste the token from web.dhan.co"} spellCheck={false} /></label>
+        <div className="row">
+          <button type="submit" disabled={busy || (!tok.trim() && !cid.trim())}>Save to .env</button>
+          <button type="button" className="ghost" disabled={busy || !st?.token_set} onClick={runTest}>Test connection</button>
+          <button type="button" className="ghost" disabled={busy || (!st?.token_set && !st?.client_id_set)} onClick={() => save(true)}>Remove</button>
+        </div>
+      </form>
+      {msg && <p className={`small ${msg.kind === "ok" ? "pos" : "neg"}`}>{msg.text}</p>}
+      {test && <div className="kv small">
+        <div><span>Test result</span><b className={test.ok ? "pos" : "neg"}>{test.result}</b></div>
+        <div><span>Detail</span><b>{test.message}{test.error_code ? ` (${test.error_code})` : ""}</b></div>
+        {test.nifty_ltp != null && <div><span>NIFTY 50 LTP</span><b>{fmt(test.nifty_ltp, 2)} · {test.round_trip_ms} ms</b></div>}
+      </div>}
+      <p className="small muted">The test makes one market-data request (NIFTY 50 last price). It never calls account, funds, order or position endpoints. A successful test proves the credentials work, not that the live feed is validated.</p>
+    </Card>
+  );
 }
