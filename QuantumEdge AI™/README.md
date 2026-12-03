@@ -15,10 +15,14 @@ Appendix E data plan and the Score Data Dictionary.
    `C:\MU\OT\Option Trading\Doc for Consolidation\QuantumEdge AI™\QuantumEdge AI™`
    (the outer folder holds the spec documents; this inner folder is the app).
    Any other folder works too: `run.bat` only uses paths relative to itself.
-2. Install **Python 3.12** (or 3.11) from python.org if it is not there. Python
-   3.13/3.14 may also be installed; `run.bat` ignores them.
+2. Python: nothing to install. `run.bat` uses an installed Python 3.12 or
+   3.11 if it finds one (3.13/3.14 are ignored). Otherwise it sets up a
+   portable Python 3.12 inside this folder (`.python`), copied from
+   `%LocalAppData%\Programs\PythonEmbed312` if present, else downloaded from
+   python.org. No installer or admin rights are needed. To force a specific
+   Python, add `QE_PYTHON=C:\path\to\python.exe` to `.env`.
 3. Double-click **`run.bat`**. On the first run it builds a private `.venv`
-   inside this folder and installs the dependencies (a few minutes). It then
+   (or `.python`) inside this folder and installs the dependencies (a few minutes). It then
    runs the live-lock check, starts the server and opens
    <http://127.0.0.1:8000> in the browser. Close the window to stop.
 4. Optional: copy `.env.example` to `.env` to point at recorded sessions
