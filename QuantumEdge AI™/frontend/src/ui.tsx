@@ -50,3 +50,33 @@ export function Codes({ codes }: { codes?: string[] }) {
   if (!codes?.length) return <span className="muted">—</span>;
   return <span className="codes">{codes.map((c) => <code key={c}>{c}</code>)}</span>;
 }
+
+/** Standard panel for a section whose data source or model does not exist yet. Never shows numbers. */
+export function Unavailable({ title, needs, phase = "a later phase", note, className }: { title: string; needs: string; phase?: string; note?: string; className?: string }) {
+  return (
+    <section className={`card unavail ${className ?? ""}`}>
+      <header><h3>{title}</h3><Badge kind="bad">UNAVAILABLE</Badge></header>
+      <div className="card-body">
+        <p><b>Needs:</b> {needs}</p>
+        <p className="small muted">Planned for {phase}. This panel never shows placeholder or zero values.{note ? ` ${note}` : ""}</p>
+      </div>
+    </section>
+  );
+}
+
+/** UI data state (QEA-UI-001): LIVE, DELAYED, STALE, SYNTHETIC, UNAVAILABLE. Colour is never the only signal. */
+export function dataState(ageMs?: number | null, prov?: string): { label: string; kind: string } {
+  if (ageMs == null) return { label: "UNAVAILABLE", kind: "bad" };
+  if (prov === "SYNTHETIC") return { label: ageMs > 20000 ? "SYNTHETIC · STALE" : "SYNTHETIC", kind: "synthetic" };
+  if (ageMs <= 5000) return { label: "LIVE", kind: "ok" };
+  if (ageMs <= 20000) return { label: "DELAYED", kind: "warn" };
+  return { label: "STALE", kind: "muted" };
+}
+export function DataState({ ageMs, prov }: { ageMs?: number | null; prov?: string }) {
+  const s = dataState(ageMs, prov);
+  return <Badge kind={s.kind} title={ageMs == null ? "no data" : `age ${Math.round(ageMs / 1000)} s`}>{s.label}</Badge>;
+}
+
+export function Tile({ label, value, sub, cls, children }: { label: string; value: React.ReactNode; sub?: React.ReactNode; cls?: string; children?: React.ReactNode }) {
+  return <div className="tile"><span>{label}</span><b className={cls}>{value}</b>{sub != null && <small>{sub}</small>}{children}</div>;
+}

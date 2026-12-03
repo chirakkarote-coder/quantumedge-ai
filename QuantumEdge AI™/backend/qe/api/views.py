@@ -1,0 +1,261 @@
+"""Read models for the QEA-UI-001 workstation pages.
+
+Every number here is derived from data the platform already holds. Anything
+that would need a source we do not have is returned as None with an explicit
+state of UNAVAILABLE, never as zero. Display only: nothing here feeds a
+trading decision.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from ..common.enums import Regime
+from ..p07_strategy.catalogue import CATALOGUE, PROHIBITED
+
+ENTRY_OK = {"ENTRY_VALID", "APPROVED", "REDUCED", "AUTHORISED_FOR_PAPER"}
+
+
+def _sum_or_none(vals: list[Any]) -> float | None:
+    xs = [v for v in vals if v is not None]
+    return float(sum(xs)) if xs else None
+
+
+def options_analytics(chain: Any, now_ms: int) -> dict[str, Any]:
+    """Per-strike analytics for one option chain snapshot (spec 4.1 to 4.8)."""
+    rows = sorted(chain.rows, key=lambda r: (r.strike, r.kind))
+    strikes = sorted({r.strike for r in rows})
+    by = {(r.strike, r.kind): r for r in rows}
+    spot = chain.spot
+    out_rows = []
+    for k in strikes:
+        rec: dict[str, Any] = {"strike": k}
+        for kind in ("CE", "PE"):
+            r = by.get((k, kind))
+            p = kind.lower()
+            if r is None:
+                continue
+            mid = (r.bid + r.ask) / 2 if r.bid and r.ask else None
+            rec.update({f"{p}_oi": r.oi, f"{p}_volume": r.volume, f"{p}_iv": r.iv, f"{p}_ltp": r.ltp,
+                        f"{p}_bid": r.bid, f"{p}_ask": r.ask, f"{p}_bid_qty": r.bid_qty, f"{p}_ask_qty": r.ask_qty,
+                        f"{p}_delta": r.delta, f"{p}_gamma": r.gamma, f"{p}_theta": r.theta, f"{p}_vega": r.vega,
+                        f"{p}_spread_pct": round((r.ask - r.bid) / mid * 100, 3) if mid else None})
+        out_rows.append(rec)
+
+    ce = [r for r in rows if r.kind == "CE"]
+    pe = [r for r in rows if r.kind == "PE"]
+    oi_ce, oi_pe = _sum_or_none([r.oi for r in ce]), _sum_or_none([r.oi for r in pe])
+    vol_ce, vol_pe = _sum_or_none([r.volume for r in ce]), _sum_or_none([r.volume for r in pe])
+
+    # Max pain: the settlement price that minimises the total intrinsic value
+    # paid to option holders, using open interest as the weight.
+    pain = []
+    if oi_ce is not None or oi_pe is not None:
+        for s in strikes:
+            v = sum((r.oi or 0) * max(0.0, s - r.strike) for r in ce) + sum((r.oi or 0) * max(0.0, r.strike - s) for r in pe)
+            pain.append({"strike": s, "value": v})
+    max_pain = min(pain, key=lambda x: x["value"])["strike"] if pain else None
+
+    atm = min(strikes, key=lambda k: abs(k - spot)) if spot and strikes else None
+    step = min((b - a for a, b in zip(strikes, strikes[1:])), default=None)
+    def iv(k: float | None, kind: str) -> float | None:
+        r = by.get((k, kind)) if k is not None else None
+        return r.iv if r else None
+    atm_ivs = [v for v in (iv(atm, "CE"), iv(atm, "PE")) if v is not None]
+    atm_iv = sum(atm_ivs) / len(atm_ivs) if atm_ivs else None
+    skew = None
+    if atm is not None and step:
+        p_iv, c_iv = iv(atm - 2 * step, "PE"), iv(atm + 2 * step, "CE")
+        skew = round(p_iv - c_iv, 3) if p_iv is not None and c_iv is not None else None
+    atm_ce, atm_pe = by.get((atm, "CE")), by.get((atm, "PE"))
+    straddle = (atm_ce.ltp + atm_pe.ltp) if atm_ce and atm_pe and atm_ce.ltp and atm_pe.ltp else None
+    spreads = [x for x in (r.get("ce_spread_pct") for r in out_rows) if x is not None] + \
+              [x for x in (r.get("pe_spread_pct") for r in out_rows) if x is not None]
+
+    def avail(field: str) -> bool:
+        return any(getattr(r, field) is not None for r in rows)
+
+    return {
+        "underlying": chain.underlying, "expiry": chain.expiry, "spot": spot, "age_ms": now_ms - chain.captured_ms,
+        "provenance": chain.provenance.value, "atm": atm, "strike_step": step, "rows": out_rows,
+        "totals": {"oi_ce": oi_ce, "oi_pe": oi_pe, "volume_ce": vol_ce, "volume_pe": vol_pe},
+        "pcr_oi": round(oi_pe / oi_ce, 3) if oi_ce and oi_pe is not None else None,
+        "pcr_volume": round(vol_pe / vol_ce, 3) if vol_ce and vol_pe is not None else None,
+        "max_pain": max_pain, "pain_curve": pain,
+        "atm_iv": round(atm_iv, 3) if atm_iv is not None else None, "skew_2step": skew,
+        "atm_straddle": round(straddle, 2) if straddle else None,
+        "expected_move_straddle": round(straddle * 0.85, 1) if straddle else None,
+        "median_spread_pct": round(sorted(spreads)[len(spreads) // 2], 3) if spreads else None,
+        "fields_available": {f: avail(f) for f in ("oi", "volume", "iv", "delta", "gamma", "theta", "vega", "bid_qty")},
+        "unavailable": ["OI change vs previous day (needs previous-day OI snapshot)",
+                        "IV history and term structure (needs stored IV by expiry)"],
+    }
+
+
+def activity(p: Any) -> dict[str, Any]:
+    """Daily activity counters (spec 1.9), counted from the session's records."""
+    sel = p.selections
+    decs = p.decisions
+    trades = list(p.trades.values())
+    return {
+        "signals_generated": len(sel),
+        "strategies_evaluated": sum(s.get("n_candidates", 0) for s in sel),
+        "opportunities_selected": sum(1 for s in sel if s.get("decision") == "SELECTED"),
+        "trades_entered": sum(1 for t in trades if t.position is not None),
+        "trades_exited": sum(1 for t in trades if t.status == "CLOSED"),
+        "trades_rejected": sum(1 for d in decs if d.get("outcome") not in ENTRY_OK),
+        "no_trade_decisions": len(p.no_trades),
+        "by_type": {t: sum(1 for d in decs if d.get("type") == t) for t in ("SUPERVISOR", "ENTRY", "RISK")},
+    }
+
+
+def catalogue() -> dict[str, Any]:
+    def rname(c: int) -> str:
+        try:
+            return f"REG{c:02d} {Regime(c).label}"
+        except ValueError:
+            return f"REG{c:02d}"
+    items = [{"strategy_id": s.sid, "name": s.name, "structure": s.structure,
+              "direction": {1: "Bullish", -1: "Bearish", 0: "Neutral"}[s.direction], "status": s.status,
+              "hold_min": s.hold_min, "needs_pullback": s.needs_pullback,
+              "eligible_regimes": [rname(c) for c in s.eligible_regimes] if s.sid != "S00" else ["All regimes"]}
+             for s in CATALOGUE.values()]
+    return {"strategies": items, "prohibited": list(PROHIBITED),
+            "note": "ENABLED strategies trade on paper; CONFIRMATION ones need a confirming bar; PHASE2 ones are defined but not yet traded."}
+
+
+def execution_analytics(p: Any) -> dict[str, Any]:
+    """Fill quality against the quote at fill time (spec 6.5)."""
+    fills = p.ledger.fills
+    rows = []
+    for f in fills:
+        q = f.get("quote") or {}
+        bid, ask = q.get("bid"), q.get("ask")
+        mid = (bid + ask) / 2 if bid and ask else None
+        sign = 1 if f["side"] == "BUY" else -1
+        slip = round(sign * (f["price"] - mid), 3) if mid else None
+        rows.append({"fill_id": f["fill_id"], "t": f["fill_ms"], "purpose": f["purpose"], "side": f["side"],
+                     "qty": f["qty"], "price": f["price"], "mid": round(mid, 3) if mid else None,
+                     "slippage_pts": slip, "slippage_inr": round(slip * f["qty"], 2) if slip is not None else None,
+                     "fast_market": f.get("fast_market_slippage")})
+    orders = [o for t in p.trades.values() for o in (t.entry_order, t.exit_order) if o is not None]
+    lat = []
+    for o in orders:
+        fs = [f for f in fills if f["order_id"] == o.order_id]
+        if fs:
+            lat.append(min(f["fill_ms"] for f in fs) - o.created_ms)
+    slips = [r["slippage_pts"] for r in rows if r["slippage_pts"] is not None]
+    return {"fills": rows[::-1][:100], "orders": len(orders),
+            "filled_orders": sum(1 for o in orders if o.status == "FILLED"),
+            "fill_rate": round(sum(1 for o in orders if o.status == "FILLED") / len(orders), 3) if orders else None,
+            "avg_latency_ms": round(sum(lat) / len(lat)) if lat else None,
+            "avg_slippage_pts": round(sum(slips) / len(slips), 3) if slips else None,
+            "total_slippage_inr": round(sum(r["slippage_inr"] for r in rows if r["slippage_inr"] is not None), 2) if slips else None,
+            "fill_model_version": p.fills.version,
+            "note": "Slippage = fill price minus the quote mid at fill time (positive means worse than mid)."}
+
+
+def system(p: Any | None, run_info: dict, bus: Any, store: Any) -> dict[str, Any]:
+    """Component health for System Health (spec 15.1)."""
+    def c(name: str, state: str, detail: str) -> dict[str, str]:
+        return {"component": name, "state": state, "detail": detail}
+    comps = [c("Application", "OK", f"run state {run_info.get('state')}"),
+             c("API", "OK", "serving"),
+             c("Database", "OK" if store.conn is not None else "UNAVAILABLE",
+               "PostgreSQL connected" if store.conn is not None else "DATABASE_URL not set; events kept in memory only"),
+             c("Event infrastructure", "OK", "Redis Streams" if bus.redis is not None else "in-memory bus (REDIS_URL not set)")]
+    if p is None:
+        comps.append(c("Market data", "UNAVAILABLE", "no session running"))
+        return {"components": comps}
+    h = p.cvmd.health(p.now_ms) if p.now_ms else {}
+    md = [h.get(u, {}).get("result") for u in p.underlyings]
+    comps += [
+        c("Market data", "OK" if md and all(x == "PASS" for x in md) else "DEGRADED" if any(md) else "UNAVAILABLE",
+          ", ".join(f"{u} {h.get(u, {}).get('result', '—')}" for u in p.underlyings)),
+        c("AI engine (regime, ORACLE)", "OK" if p.latest_regime else "WAITING",
+          f"{len(p.latest_regime)} underlyings classified; ORACLE UNCALIBRATED"),
+        c("Strategy engine", "OK" if all(v == "ACTIVE" for v in p.engine_status.values()) else "DEGRADED",
+          ", ".join(f"{k} {v}" for k, v in p.engine_status.items())),
+        c("Risk engine", "HALTED" if p.risk.daily_halted() else "OK", p.risk.book.to_dict().get("halted_reason") or "limits in force"),
+        c("Supervisor", "OK" if p.lock.engaged else "BLOCKED", "live lock engaged" if p.lock.engaged else "live lock check failed"),
+        c("Paper execution", "OK", f"{len(p.ledger.fills)} paper fills, model {p.fills.version}"),
+    ]
+    return {"components": comps, "platform": p.state.to_dict(), "engine_status": p.engine_status}
+
+
+def release(app_root: Path, version: str, cfg: Any) -> dict[str, Any]:
+    info: dict[str, Any] = {}
+    bi = app_root / "BUILD_INFO.json"
+    if bi.exists():
+        try:
+            info = json.loads(bi.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            info = {}
+    if not info.get("commit"):
+        try:
+            info["commit"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=app_root, capture_output=True,
+                                            text=True, timeout=3).stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            info["commit"] = None
+    return {"application_version": version, "commit": info.get("commit"), "built": info.get("built"),
+            "branch": info.get("branch"), "config_version": cfg["config_version"], "config_hash": cfg.hash,
+            "frontend_built": (app_root / "frontend" / "dist" / "index.html").exists(),
+            "release_approval": "Draft pull request; not merged", "deployment": "Local (run.bat)"}
+
+
+def portfolio(p: Any) -> dict[str, Any]:
+    """Portfolio summary (spec 1.5) from the risk book and open paper positions."""
+    book = p.risk.book.to_dict()
+    open_t = [t for t in p.trades.values() if t.status in ("ORDERED", "OPEN", "EXITING") and t.position is not None]
+    reserved = sum((t.position.entry_value or 0) * (t.position.legs[0]["qty"] if t.position.legs else 0) for t in open_t)
+    exposure = sum((t.position.last_value or t.position.entry_value or 0) * (t.position.legs[0]["qty"] if t.position.legs else 0)
+                   for t in open_t)
+    unreal = p.pnl_series[-1]["unrealised"] if p.pnl_series else None
+    lim = p.risk.limits
+    loss = max(0.0, -book["realised_today"])
+    return {"capital": book["capital"], "capital_reserved": round(reserved, 2),
+            "cash_available": round(book["capital"] - reserved, 2), "open_exposure": round(exposure, 2),
+            "open_risk": book.get("open_risk"), "realised_today": book["realised_today"], "unrealised": unreal,
+            "daily_loss_used": round(loss / lim["daily"], 4) if lim.get("daily") else None,
+            "premium_at_risk_used": round(reserved / lim["premium_at_risk"], 4) if lim.get("premium_at_risk") else None,
+            "margin_estimate": None,
+            "margin_note": "Not applicable: the paper universe is long options and debit spreads, which need premium only.",
+            "limits": {k: round(v, 2) for k, v in lim.items()}}
+
+
+def transition_matrix(history: list[dict]) -> dict[str, Any]:
+    """Counts of regime code changes between consecutive evaluations."""
+    codes = [h.get("code") for h in history if h.get("code")]
+    m: dict[str, dict[str, int]] = {}
+    for a, b in zip(codes, codes[1:]):
+        m.setdefault(f"REG{a:02d}", {}).setdefault(f"REG{b:02d}", 0)
+        m[f"REG{a:02d}"][f"REG{b:02d}"] += 1
+    labels = sorted({f"REG{c:02d}" for c in codes})
+    return {"labels": labels, "counts": m, "evaluations": len(codes)}
+
+
+def intermarket(p: Any, tf: int = 5) -> dict[str, Any]:
+    """NIFTY vs BANK NIFTY: % change from the first bar and correlation of bar returns."""
+    series = {}
+    for u in p.underlyings:
+        s = p.candles.get(f"NSE_IDX_{u}", tf)
+        series[u] = {b.start_ms: b.close for b in (s.closed if s else [])}
+    if len(series) < 2:
+        return {"available": False}
+    a, b = list(series)[:2]
+    ts = sorted(set(series[a]) & set(series[b]))
+    out: dict[str, Any] = {"pair": [a, b], "n_bars": len(ts), "rel": [], "correlation": None}
+    if len(ts) < 3:
+        return out
+    a0, b0 = series[a][ts[0]], series[b][ts[0]]
+    out["rel"] = [{"t": t, a: round((series[a][t] / a0 - 1) * 100, 3), b: round((series[b][t] / b0 - 1) * 100, 3)} for t in ts]
+    ra = [series[a][y] / series[a][x] - 1 for x, y in zip(ts, ts[1:])]
+    rb = [series[b][y] / series[b][x] - 1 for x, y in zip(ts, ts[1:])]
+    ma, mb = sum(ra) / len(ra), sum(rb) / len(rb)
+    cov = sum((x - ma) * (y - mb) for x, y in zip(ra, rb))
+    va, vb = sum((x - ma) ** 2 for x in ra), sum((y - mb) ** 2 for y in rb)
+    out["correlation"] = round(cov / (va * vb) ** 0.5, 3) if va and vb else None
+    out["relative_strength"] = round(out["rel"][-1][b] - out["rel"][-1][a], 3)
+    return out

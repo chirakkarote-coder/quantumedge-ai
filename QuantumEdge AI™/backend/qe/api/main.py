@@ -30,6 +30,7 @@ from ..pipeline import Platform
 from ..sim.synthetic import SCRIPTS, SimSession
 from ..store.bus import EventBus
 from ..store.db import EventStore
+from . import views
 
 log = logging.getLogger("qe.api")
 logging.basicConfig(level=os.environ.get("QE_LOG_LEVEL", "INFO"))
@@ -276,7 +277,8 @@ def regime() -> dict:
         hist = {u: [h for h in p.regime.history.get(u, []) if not h.get("same")][-30:] for u in p.underlyings}
         full = {u: [{"ts_ms": h["ts_ms"], "code": h.get("code"), "D": h.get("D"), "confidence": h.get("confidence")}
                     for h in p.regime.history.get(u, [])][-120:] for u in p.underlyings}
-        return {"regime": p.latest_regime, "forecasts": fc, "transitions": hist, "history": full,
+        mats = {u: views.transition_matrix(p.regime.history.get(u, [])) for u in p.underlyings}
+        return {"regime": p.latest_regime, "forecasts": fc, "transitions": hist, "history": full, "transition_matrix": mats,
                 "forecast_accuracy": p.oracle.tracker.summary()}
 
 
@@ -343,6 +345,67 @@ def config_ep() -> dict:
 def lifecycle(correlation_id: str) -> dict:
     with runner.lock:
         return {"correlation_id": correlation_id, "records": runner.p().journal.lifecycle(correlation_id)}
+
+
+@app.get("/api/options/{underlying}")
+def options_ep(underlying: str) -> dict:
+    """Options analytics (QEA-UI-001 tab 04) for every loaded expiry of one index."""
+    with runner.lock:
+        p = runner.p()
+        u = underlying.upper()
+        chains = [views.options_analytics(ch, p.now_ms) for (cu, _e), ch in sorted(p.cvmd.chains.items()) if cu == u]
+        return {"underlying": u, "chains": chains}
+
+
+@app.get("/api/portfolio")
+def portfolio_ep() -> dict:
+    with runner.lock:
+        return views.portfolio(runner.p())
+
+
+@app.get("/api/intermarket")
+def intermarket_ep() -> dict:
+    with runner.lock:
+        return views.intermarket(runner.p())
+
+
+@app.get("/api/activity")
+def activity_ep() -> dict:
+    with runner.lock:
+        return views.activity(runner.p())
+
+
+@app.get("/api/catalogue")
+def catalogue_ep() -> dict:
+    return views.catalogue()
+
+
+@app.get("/api/execution_analytics")
+def execution_analytics_ep() -> dict:
+    with runner.lock:
+        return views.execution_analytics(runner.p())
+
+
+@app.get("/api/system")
+def system_ep() -> dict:
+    with runner.lock:
+        return views.system(runner.platform, runner.info, runner.bus, runner.store)
+
+
+@app.get("/api/release")
+def release_ep() -> dict:
+    return views.release(APP_ROOT, app.version, get_config())
+
+
+@app.get("/api/routes")
+def routes_ep() -> dict:
+    """API Management: the read-only endpoint list. No endpoint can route an order to a broker."""
+    out = []
+    for r in app.routes:
+        path = getattr(r, "path", "")
+        if path.startswith("/api/"):
+            out.append({"path": path, "methods": sorted(getattr(r, "methods", []) or []), "summary": (getattr(r, "endpoint", None).__doc__ or "").strip().split("\n")[0]})
+    return {"routes": out}
 
 
 # ---- static dashboard -----------------------------------------------------------

@@ -35,14 +35,20 @@ Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
 
 ## What you see
 
-The dashboard has 7 main tabs and 26 sub-tabs, in session order:
-1 Overview (session cockpit), 2 Market (price & indicators, option chain,
-market structure, data quality), 3 Analysis (regime, evidence & scores,
-ORACLE forecast, regime history), 4 Strategy (decision with payoff, candidates,
-full calculation, contract selection, decision log), 5 Trading (positions,
-orders & fills, risk & authorisation, exits & ratchet), 6 Performance (P&L,
-trade ledger, attribution, costs, NO TRADE analysis) and 7 Governance
-(learning, audit journal, read-only settings). The header picks the source: a **simulated day** (clearly
+The workstation follows QEA-UI-001 (dark-first, light theme toggle): a global
+header with the NIFTY / BANK NIFTY ticker and status chips, a permanent
+**PAPER TRADING ONLY | LIVE EXECUTION LOCKED** banner, a left sidebar with 15
+sections and 96 views, and a collapsible AI Copilot that shows the six-step
+permission ladder (recommendation, selection, entry, risk, supervisor, paper
+execution). Sections: 01 Dashboard, 02 Market Intelligence, 03 AI Analysis,
+04 Options Analytics, 05 Strategy Center, 06 Trading, 07 Portfolio & Risk,
+08 Signals & Indicators, 09 Advanced Charts, 10 Event Intelligence, 11 Alerts &
+Automation, 12 AI Learning, 13 Research Lab, 14 Administration, 15 System
+Health & Governance. Views that need a data source or model the platform does
+not have yet (global markets, news, events, other indices, ensemble ML,
+backtesting, other brokers) show an **UNAVAILABLE** panel naming what is
+missing; they never show placeholder numbers. Click NIFTY or BANKNIFTY in the
+header ticker to change the focus index. The header picks the source: a **simulated day** (clearly
 labelled SYNTHETIC) or a **recorded session** from the DhanHQ recorder.
 
 ## Process map (spec P00–P11)
