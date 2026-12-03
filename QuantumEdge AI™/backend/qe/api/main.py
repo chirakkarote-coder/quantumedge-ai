@@ -312,6 +312,22 @@ def indicators_ep(underlying: str, tf: int = 5) -> dict:
             "volume_source": "futures" if any(vol) else "unavailable"}
 
 
+@app.get("/api/studies/{underlying}")
+def studies_ep(underlying: str, tf: int = 5) -> dict:
+    """Indicator Studio: every indicator series plus Ichimoku, candlestick patterns, Fibonacci,
+    Gann and Elliott wave. Research and display only (decision_use = False)."""
+    from ..studies.studies import build
+    with runner.lock:
+        p = runner.p()
+        u = underlying.upper()
+        s = p.candles.get(f"NSE_IDX_{u}", tf)
+        bars = list(s.closed) if s else []
+        fid = p.fut_ids.get(u)
+        fs = p.candles.get(fid, tf) if fid else None
+        fut = {b.start_ms: b for b in (fs.closed if fs else [])}
+    return {"underlying": u, **build(bars, fut, tf)}
+
+
 @app.get("/api/regime")
 def regime() -> dict:
     """Workspace 2: regime and ORACLE."""

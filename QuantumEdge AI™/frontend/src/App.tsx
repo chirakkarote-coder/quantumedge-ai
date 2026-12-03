@@ -9,6 +9,7 @@ import {
   IndicatorExplorer, IndicatorScoring, Intermarket, MarketBrain, MarketSnapshot, Marketplace, ModelsView, OptionsPage, PortfolioSummary,
   PositionSizing, ReleaseView, SafetyPanel, SecurityView, SentimentView, SystemHealth, TransitionMatrix, UNDERLYINGS,
 } from "./pages";
+import { IndicatorStudio } from "./studio";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
@@ -93,6 +94,7 @@ const NAV: Section[] = [
   ] },
   { id: "charts", n: "09", icon: "📉", name: "Advanced Charts", items: [
     { name: "Chart Gallery (by category)", view: (c) => <ChartGallery {...c} /> },
+    { name: "Indicator Studio", view: (c) => <IndicatorStudio focus={c.focus} /> },
     { name: "Chart Workspace", view: () => <MarketWs sub="Price & indicators" /> },
     { name: "Smart Overlays", view: () => <MarketWs sub="Market structure" /> },
     { name: "AI Chart Analysis", view: NA("AI chart analysis", "A chart-pattern recognition model.", "Phase 3", undefined, "NEEDS AI MODEL") },
@@ -313,6 +315,16 @@ const CHART_CATEGORIES: GalleryCategory<Ctx>[] = [
     { name: "Daily activity", open: ["dashboard", "Daily Activity"], render: () => <DailyActivity />, charts: [ch("Decision funnel", "Bars", ENG), ch("Authorisation decisions by type", "Bars", ENG)] },
     { name: "Alerts", open: ["alerts", "Smart Alerts"], render: () => <AlertsView />, charts: [ch("Alerts by severity", "Bars", ENG), ch("Alerts by code", "Bars", ENG)] },
     { name: "Data quality", open: ["system", "Data Governance"], render: () => <MarketWs sub="Data quality" />, charts: [ch("DQ check counters", "Bars", ENG)] },
+  ] },
+  { group: "Research studies", cat: "Indicator Studio", note: "Eight family charts with indicator pickers and seven dedicated studies. Research only.", views: [
+    { name: "Indicator Studio", open: ["charts", "Indicator Studio"], render: (c) => <IndicatorStudio focus={c.focus} />, charts: [
+      ch("Trend family (pick EMA, SMA, VWAP, ADX, Supertrend)", "Candlestick + lines", DER), ch("Momentum family (RSI, MACD, ROC)", "Line panes", DER),
+      ch("Volatility family (Bollinger, ATR, bandwidth, choppiness, efficiency)", "Candlestick + lines", DER), ch("Participation family (volume, OBV, rel. volume, OI, basis)", "Line panes", DHAN),
+      ch("Structure family (swings, zigzag, zones, opening range)", "Candlestick + levels", DER), ch("Options family (per-strike OI, volume, IV, Greeks, spread)", "Line", DHAN),
+      ch("Forecast family (ORACLE P10/P50/P90)", "Candlestick + lines", ENG), ch("Context family (global instruments, % today)", "Line", "Yahoo, delayed"),
+      ch("Bollinger Bands with bandwidth", "Candlestick + lines", DER), ch("Ichimoku cloud", "Candlestick + lines", DER), ch("MACD", "Line + histogram", DER),
+      ch("Candlestick patterns", "Candlestick + markers", DER), ch("Fibonacci retracement and extension", "Candlestick + levels", DER),
+      ch("Gann fan and Square of 9", "Candlestick + lines", DER), ch("Elliott wave candidate count", "Candlestick + lines", DER)] },
   ] },
   { group: "Global context", cat: "Global markets", note: "Display only: never used by the regime, strategy, risk or supervisor services.", views: [
     { name: "Global markets with intraday trend", open: ["market", "Global Markets"], render: () => <><GlobalMarkets /><UsYields /></>, charts: [ch("Intraday sparkline per instrument (23 instruments)", "Sparkline", "Yahoo, delayed")] },

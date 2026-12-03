@@ -305,3 +305,11 @@ nav.subtabs.gallery-group { align-items: center; padding-top: 4px; }
 .gallery-gname { font-size: 12px; color: var(--muted); min-width: 130px; text-transform: uppercase; letter-spacing: .04em; }
 svg.spark { display: block; }
 @media (max-width: 700px) { .gallery-gname { min-width: 0; width: 100%; } nav.subtabs.gallery-group { flex-wrap: wrap; } }
+
+/* Indicator Studio */
+.picker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.picker button { border: 1px solid var(--line); background: var(--panel); color: var(--muted); padding: 4px 10px; border-radius: 999px; font-size: 12px; }
+.picker button.on { color: var(--panel); background: var(--ink); border-color: var(--ink); }
+.picker button.link { border: 0; background: none; color: var(--muted); text-decoration: underline; }
+.studio-h { margin: 8px 0 0; font-size: 15px; }
+.warnline { color: var(--warn, #d49a2a); margin: 0 0 6px; }

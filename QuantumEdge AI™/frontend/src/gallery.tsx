@@ -8,12 +8,13 @@ export type ChartSpec = { name: string; kind: string; source: string };
 export type GalleryView<C> = { name: string; open: [string, string]; render: (c: C) => React.ReactNode; charts: ChartSpec[] };
 export type GalleryCategory<C> = { group: string; cat: string; note: string; views: GalleryView<C>[] };
 
-export type Indicator = { family: string; name: string; params: string; shown: string; use: "EVIDENCE" | "REGIME" | "GATE" | "DISPLAY" | "FORECAST"; status: "IMPLEMENTED" | "UNAVAILABLE" | "UNCALIBRATED" | "CONTEXT ONLY" };
+export type Indicator = { family: string; name: string; params: string; shown: string; use: "EVIDENCE" | "REGIME" | "GATE" | "DISPLAY" | "FORECAST" | "RESEARCH"; status: "IMPLEMENTED" | "UNAVAILABLE" | "UNCALIBRATED" | "CONTEXT ONLY" | "RESEARCH ONLY" };
 
 /* Every indicator or derived measure the backend computes (qe/p04_features, p05_regime,
  * p06_oracle, p07_strategy) or the app shows from a context source. */
 export const INDICATORS: Indicator[] = [
   // Trend
+  { family: "Trend", name: "SMA 20", params: "close", shown: "Indicator Studio, Bollinger middle", use: "DISPLAY", status: "IMPLEMENTED" },
   { family: "Trend", name: "EMA 20 / EMA 50", params: "close, 5-minute", shown: "Price chart overlay", use: "EVIDENCE", status: "IMPLEMENTED" },
   { family: "Trend", name: "EMA alignment and EMA cross", params: "EMA 20 vs 50, price vs EMA", shown: "Indicator Explorer", use: "EVIDENCE", status: "IMPLEMENTED" },
   { family: "Trend", name: "VWAP (futures, mapped to index by basis)", params: "session", shown: "Price chart overlay, header ticker", use: "EVIDENCE", status: "IMPLEMENTED" },
@@ -54,6 +55,14 @@ export const INDICATORS: Indicator[] = [
   { family: "Options", name: "Bid–ask spread % and depth at best", params: "per strike", shown: "Liquidity Analytics", use: "GATE", status: "IMPLEMENTED" },
   // Forecast
   { family: "Forecast", name: "ORACLE P10 / P50 / P90", params: "random-walk baseline, 1 to 60 min and close", shown: "Price chart, Forecast Charts", use: "FORECAST", status: "UNCALIBRATED" },
+  // Research studies (Indicator Studio; never a decision input)
+  { family: "Research studies", name: "Ichimoku: Tenkan, Kijun, Span A, Span B, Chikou", params: "9, 26, 52; spans 26 ahead", shown: "Indicator Studio", use: "RESEARCH", status: "RESEARCH ONLY" },
+  { family: "Research studies", name: "Candlestick patterns (14 shape rules)", params: "prior trend = 5-close slope", shown: "Indicator Studio", use: "RESEARCH", status: "RESEARCH ONLY" },
+  { family: "Research studies", name: "Fibonacci retracement and extension", params: "last swing leg; 23.6–78.6%, 127.2–200%", shown: "Indicator Studio", use: "RESEARCH", status: "RESEARCH ONLY" },
+  { family: "Research studies", name: "Gann fan", params: "last swing pivot; 1x1 = median true range per bar", shown: "Indicator Studio", use: "RESEARCH", status: "RESEARCH ONLY" },
+  { family: "Research studies", name: "Gann Square of 9", params: "45° steps around last close", shown: "Indicator Studio", use: "RESEARCH", status: "RESEARCH ONLY" },
+  { family: "Research studies", name: "Elliott wave candidate count", params: "zigzag of swings; 3 impulse rules", shown: "Indicator Studio", use: "RESEARCH", status: "RESEARCH ONLY" },
+  { family: "Research studies", name: "Zigzag", params: "alternating fractal swings", shown: "Indicator Studio", use: "RESEARCH", status: "RESEARCH ONLY" },
   // Context (never a decision input)
   { family: "Context", name: "Other Indian indices (VIX, FINNIFTY, MIDCPNIFTY, SENSEX, sectors)", params: "DhanHQ", shown: "Indian Markets, header ticker", use: "DISPLAY", status: "CONTEXT ONLY" },
   { family: "Context", name: "Global indices, FX, commodities", params: "Yahoo, delayed", shown: "Global Markets, Intermarket", use: "DISPLAY", status: "CONTEXT ONLY" },
@@ -64,9 +73,9 @@ export const INDICATORS: Indicator[] = [
 
 const USE_TEXT: Record<Indicator["use"], string> = {
   EVIDENCE: "Scored evidence for the regime", REGIME: "Regime rules", GATE: "Strategy or contract gates",
-  DISPLAY: "Display only", FORECAST: "Forecast (not a gate input)",
+  DISPLAY: "Display only", FORECAST: "Forecast (not a gate input)", RESEARCH: "Research study (subjective where marked)",
 };
-const statusKind = (s: Indicator["status"]) => (s === "IMPLEMENTED" ? "ok" : s === "UNAVAILABLE" ? "bad" : s === "UNCALIBRATED" ? "warn" : "info");
+const statusKind = (s: Indicator["status"]) => (s === "IMPLEMENTED" ? "ok" : s === "UNAVAILABLE" ? "bad" : s === "UNCALIBRATED" || s === "RESEARCH ONLY" ? "warn" : "info");
 
 const countBy = <T,>(xs: T[], k: (x: T) => string) => {
   const m = new Map<string, number>();
@@ -85,7 +94,7 @@ export function GallerySummary<C>({ cats, onPick }: { cats: GalleryCategory<C>[]
         <div className="tiles">
           <div><span>Charts</span><b>{charts.length}</b><span>in {cats.length} categories, {groups.length} groups</span></div>
           <div><span>Indicators and measures</span><b>{INDICATORS.length}</b><span>in {fams.length} families</span></div>
-          <div><span>Implemented</span><b>{INDICATORS.filter((i) => i.status === "IMPLEMENTED").length}</b><span>{INDICATORS.filter((i) => i.status === "UNAVAILABLE").length} unavailable, {INDICATORS.filter((i) => i.status === "CONTEXT ONLY").length} context only, {INDICATORS.filter((i) => i.status === "UNCALIBRATED").length} uncalibrated</span></div>
+          <div><span>Implemented</span><b>{INDICATORS.filter((i) => i.status === "IMPLEMENTED").length}</b><span>{INDICATORS.filter((i) => i.status === "RESEARCH ONLY").length} research only, {INDICATORS.filter((i) => i.status === "UNAVAILABLE").length} unavailable, {INDICATORS.filter((i) => i.status === "CONTEXT ONLY").length} context only, {INDICATORS.filter((i) => i.status === "UNCALIBRATED").length} uncalibrated</span></div>
         </div>
       </Card>
       <Card title="Charts by group and category">
