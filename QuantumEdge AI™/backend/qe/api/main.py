@@ -211,7 +211,10 @@ async def lifespan(_app: FastAPI):
         runner.start(RunRequest())
     if (env("QE_CONTEXT_FEEDS", "1") or "1") != "0":
         context.start()      # Yahoo, FRED and RSS polling (display only)
+    if (env("QE_AUTOMATION", "1") or "1") != "0":
+        automation.start()   # paper-only workflows (no action can touch an order)
     yield
+    automation.stop()
     context.stop()
     runner.stop()
 
@@ -550,9 +553,11 @@ def rules_get() -> dict:
 @app.post("/api/rules")
 def rules_save(body: RulesIn) -> dict:
     try:
-        user_rules.save(DATA_DIR, body.rules)
+        saved = user_rules.save(DATA_DIR, body.rules)
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
+    from ..research import governance as _gov
+    _gov.audit(DATA_DIR, "Alert rules saved", ", ".join(r["name"] for r in saved), _gov.profile(DATA_DIR)["name"])
     return rules_get()
 
 
@@ -770,6 +775,8 @@ def board_save_option_stocks(body: OptionStocksIn) -> dict:
         stocks = board_mod.save_option_stocks(DATA_DIR, body.stocks)
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
+    from ..research import governance as _gov
+    _gov.audit(DATA_DIR, "Stock option list saved", ", ".join(stocks), _gov.profile(DATA_DIR)["name"])
     return {"stocks": stocks, "max": board_mod.MAX_OPTION_STOCKS, "defaults": board_mod.DEFAULT_OPTION_STOCKS}
 
 
@@ -847,6 +854,192 @@ def routes_ep() -> dict:
         if path.startswith("/api/"):
             out.append({"path": path, "methods": sorted(getattr(r, "methods", []) or []), "summary": (getattr(r, "endpoint", None).__doc__ or "").strip().split("\n")[0]})
     return {"routes": out}
+
+
+# ---- Batch C: portfolio optimizer, custom indicators, automation, governance, local user ----
+from ..research import automation as wf_mod  # noqa: E402
+from ..research import custom_indicators as cind  # noqa: E402
+from ..research import governance as gov  # noqa: E402
+from ..research import sizing  # noqa: E402
+
+
+class SizingIn(BaseModel):
+    candidates: list[dict]
+    capital: float | None = None
+
+
+@app.post("/api/portfolio/optimize")
+def portfolio_optimize(body: SizingIn) -> dict:
+    """Portfolio optimizer: lots per candidate within the configured paper risk limits. Display only."""
+    if not 1 <= len(body.candidates) <= 10:
+        raise HTTPException(422, "between 1 and 10 candidate positions")
+    if body.capital is not None and not 10_000 <= body.capital <= 1e10:
+        raise HTTPException(422, "capital must be between 10,000 and 10,000,000,000")
+    return sizing.allocate(get_config(), body.candidates, body.capital)
+
+
+@app.get("/api/portfolio/limits")
+def portfolio_limits() -> dict:
+    return {"limits": sizing.limits(get_config()), "decision_use": False}
+
+
+class IndicatorsIn(BaseModel):
+    indicators: list[dict]
+
+
+def _indicator_view(items: list[dict], u: str, tf: int) -> dict:
+    with runner.lock:
+        bars = cind.bars_of(runner.platform, u, tf)
+    out = []
+    for it in items:
+        try:
+            out.append({**it, "values": cind.evaluate(it["formula"], bars), "error": None})
+        except (cind.FormulaError, KeyError) as e:
+            out.append({**it, "values": [], "error": str(e)})
+    return {"underlying": u, "tf": tf, "t": bars["t"], "close": bars["close"], "indicators": out,
+            "functions": {k: v[0] for k, v in cind.FUNCS.items()}, "series": list(cind.SERIES),
+            "max": cind.MAX_INDICATORS, "decision_use": False,
+            "note": "Custom indicators are drawn for research only; they never feed scoring, regime, strategy or orders."}
+
+
+@app.get("/api/custom_indicators")
+def indicators_custom(underlying: str = "NIFTY", tf: int = 5) -> dict:
+    """Custom indicator builder: saved formulas evaluated on the index's closed candles."""
+    if tf not in (1, 5, 15):
+        raise HTTPException(422, "tf is 1, 5 or 15")
+    return _indicator_view(cind.load(DATA_DIR), underlying.upper(), tf)
+
+
+class FormulaIn(BaseModel):
+    formula: str
+    underlying: str = "NIFTY"
+    tf: int = 5
+
+
+@app.post("/api/custom_indicators/preview")
+def indicators_preview(body: FormulaIn) -> dict:
+    if body.tf not in (1, 5, 15):
+        raise HTTPException(422, "tf is 1, 5 or 15")
+    try:
+        cind.check(body.formula)
+    except cind.FormulaError as e:
+        raise HTTPException(422, str(e)) from None
+    return _indicator_view([{"id": "preview", "name": "Preview", "formula": body.formula, "pane": "separate"}],
+                           body.underlying.upper(), body.tf)
+
+
+@app.post("/api/custom_indicators", dependencies=[Depends(_local_only)])
+def indicators_save(body: IndicatorsIn) -> dict:
+    try:
+        saved = cind.save(DATA_DIR, body.indicators)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    gov.audit(DATA_DIR, "Custom indicators saved", ", ".join(i["name"] for i in saved), gov.profile(DATA_DIR)["name"])
+    return {"indicators": saved}
+
+
+def _rule_states() -> dict[str, str]:
+    rules = user_rules.load(DATA_DIR)
+    with runner.lock:
+        return {r["id"]: r["state"] for r in user_rules.evaluate(runner.platform, rules)}
+
+
+def _latest_closed_session() -> str | None:
+    from ..p01_acquisition.live_source import is_recording
+    root = DATA_DIR / "sessions"
+    if not root.is_dir():
+        return None
+    done = [d.name for d in root.iterdir() if d.is_dir() and not is_recording(d) and (d / "manifest.json").exists()]
+    return max(done) if done else None
+
+
+automation = wf_mod.Automation(DATA_DIR, _rule_states, _latest_closed_session,
+                               lambda s: backtests.start([s], [])["id"])
+
+
+class WorkflowsIn(BaseModel):
+    workflows: list[dict]
+
+
+@app.get("/api/automation")
+def automation_get() -> dict:
+    """Paper-only automation workflows and their run history. No action can touch an order."""
+    return {"workflows": wf_mod.load(DATA_DIR), "actions": wf_mod.ACTIONS, "max": wf_mod.MAX_WORKFLOWS,
+            "rules": [{"id": r["id"], "name": r["name"]} for r in user_rules.load(DATA_DIR)],
+            "monitor": automation.status(), "decision_use": False}
+
+
+@app.post("/api/automation", dependencies=[Depends(_local_only)])
+def automation_save(body: WorkflowsIn) -> dict:
+    try:
+        saved = wf_mod.save(DATA_DIR, body.workflows, {r["id"] for r in user_rules.load(DATA_DIR)})
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    gov.audit(DATA_DIR, "Automation workflows saved",
+              "; ".join(f"{w['name']} ({'on' if w['enabled'] else 'off'})" for w in saved), gov.profile(DATA_DIR)["name"])
+    return automation_get()
+
+
+class ReviewIn(BaseModel):
+    job_id: str
+    status: str
+    note: str = ""
+
+
+@app.get("/api/governance")
+def governance_get() -> dict:
+    """Research governance: review register for backtests and the audit of settings changes."""
+    reviews = gov.load(DATA_DIR)
+    pending = []
+    for j in backtests.list():
+        if j["state"] == "FINISHED" and j["id"] not in reviews:
+            full = backtests.get(j["id"])
+            if full:
+                pending.append({**gov.snapshot(full), "status": "PENDING REVIEW"})
+    return {"reviews": sorted(reviews.values(), key=lambda r: -r["ts"]), "pending": pending,
+            "statuses": list(gov.STATUSES), "audit": gov.audit_tail(DATA_DIR), "decision_use": False,
+            "rules": ["Results that include simulated days cannot be accepted as evidence.",
+                      f"A signal sample under {bt.MIN_SAMPLE} cannot be accepted as evidence.",
+                      "Accepting or rejecting needs a note.",
+                      "Accepting a result changes nothing in the engine; changes still go through the review gates."]}
+
+
+@app.post("/api/governance/review", dependencies=[Depends(_local_only)])
+def governance_review(body: ReviewIn) -> dict:
+    job = backtests.get(body.job_id)
+    if job is None:
+        raise HTTPException(404, "That backtest is no longer in memory; run it again to review it.")
+    who = gov.profile(DATA_DIR)["name"]
+    try:
+        rec = gov.review(DATA_DIR, job, body.status, body.note, who)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    gov.audit(DATA_DIR, f"Research review: {body.status}", f"backtest {body.job_id}: {rec['note'][:200]}", who)
+    return governance_get()
+
+
+class ProfileIn(BaseModel):
+    name: str
+
+
+@app.get("/api/user")
+def user_get() -> dict:
+    """Local user management: one local user (Owner); settings changes are accepted only from this PC."""
+    return {"profile": gov.profile(DATA_DIR), "mode": "SINGLE LOCAL USER", "audit": gov.audit_tail(DATA_DIR, 50),
+            "access": ["The app serves this PC; settings, credentials and lists can only be changed from it.",
+                       "There is no login: anyone using this PC's browser is the Owner.",
+                       "Live order placement is locked for every user."]}
+
+
+@app.post("/api/user", dependencies=[Depends(_local_only)])
+def user_save(body: ProfileIn) -> dict:
+    old = gov.profile(DATA_DIR)["name"]
+    try:
+        p = gov.save_profile(DATA_DIR, body.name)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    gov.audit(DATA_DIR, "Profile name changed", f"{old} -> {p['name']}", p["name"])
+    return user_get()
 
 
 # ---- static dashboard -----------------------------------------------------------

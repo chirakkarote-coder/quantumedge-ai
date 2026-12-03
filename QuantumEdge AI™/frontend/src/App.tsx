@@ -13,6 +13,7 @@ import { IndicatorStudio } from "./studio";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
+import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
 const VERSION = "0.2.0";
@@ -86,7 +87,7 @@ const NAV: Section[] = [
     { name: "Portfolio Dashboard", view: () => stack(<PortfolioSummary />, <AnalyticsWs sub="P&L" />) },
     { name: "Risk Engine", view: (c) => <ExecutionWs sub="Decisions" dtype="RISK" st={c.st} /> },
     { name: "Position Sizing", view: (c) => <PositionSizing st={c.st} /> },
-    { name: "Portfolio Optimizer", view: NA("Portfolio optimizer", "A multi-position optimiser; v1 trades at most the configured number of independent positions.", "Phase 3") },
+    { name: "Portfolio Optimizer", view: () => <PortfolioOptimizer /> },
     { name: "Risk Limits", view: (c) => <ExecutionWs sub="Risk limits" st={c.st} /> },
     { name: "Supervisory Coordination", view: (c) => <ExecutionWs sub="Decisions" dtype="SUPERVISOR" st={c.st} /> },
     { name: "Safety Controls", view: (c) => <SafetyPanel st={c.st} /> },
@@ -95,7 +96,7 @@ const NAV: Section[] = [
     { name: "Indicator Explorer", view: (c) => <IndicatorExplorer focus={c.focus} /> },
     { name: "Signal Fusion", view: () => <RegimeWs sub="Evidence & scores" /> },
     { name: "Indicator Scoring", view: () => <IndicatorScoring /> },
-    { name: "Custom Indicator Builder", view: NA("Custom indicator builder", "A formula editor with validation and a sandbox so custom indicators cannot affect live scoring.", "Phase 3") },
+    { name: "Custom Indicator Builder", view: () => <CustomIndicatorBuilder /> },
     { name: "Signal Validation", view: () => <SignalValidationPage /> },
   ] },
   { id: "charts", n: "09", icon: "📉", name: "Advanced Charts", items: [
@@ -116,8 +117,8 @@ const NAV: Section[] = [
   { id: "alerts", n: "11", icon: "🔔", name: "Alerts & Automation", items: [
     { name: "Smart Alerts", view: () => <AlertsView /> },
     { name: "Rule Engine", view: () => <RulesPage /> },
-    { name: "Automation Workflows", view: NA("Automation workflows", "A workflow runner with approval steps.", "Phase 3", "Automation stays off while the platform is paper only.", "DISABLED (PAPER MODE)") },
-    { name: "Automation Monitoring", view: NA("Automation monitoring", "Automation workflows (above).", "Phase 3", undefined, "DISABLED (PAPER MODE)") },
+    { name: "Automation Workflows", view: () => <AutomationWorkflows /> },
+    { name: "Automation Monitoring", view: () => <AutomationMonitoring /> },
   ] },
   { id: "learning", n: "12", icon: "🤖", name: "AI Learning", items: [
     { name: "Trading Journal", view: () => <AuditPage /> },
@@ -135,10 +136,10 @@ const NAV: Section[] = [
     { name: "AI Research", view: NA("AI research", "Model training infrastructure.", "Phase 3", undefined, "NEEDS AI MODEL") },
     { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Trade Research", view: () => <div className="grid two"><TradeResearch /></div> },
-    { name: "Research Governance", view: NA("Research governance", "The research lab above.", "Phase 3") },
+    { name: "Research Governance", view: () => <ResearchGovernance /> },
   ] },
   { id: "admin", n: "14", icon: "⚙", name: "Administration", items: [
-    { name: "User Management", view: NA("User management", "User accounts and roles. Phase 1 is a single local user.", "a multi-user phase") },
+    { name: "User Management", view: () => <UserManagement /> },
     { name: "Broker Integration", view: (c) => <DhanHQ st={c.st} admin /> },
     { name: "DhanHQ Administration", view: (c) => <DhanHQ st={c.st} /> },
     { name: "Context Data Sources", view: () => <ContextSources /> },

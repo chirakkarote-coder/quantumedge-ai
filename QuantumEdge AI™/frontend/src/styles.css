@@ -330,3 +330,4 @@ ul.reasons { margin: 2px 0; padding-left: 16px; font-size: 13px; line-height: 1.
 ul.reasons code { opacity: 0.65; font-size: 10.5px; }
 .logbox { max-height: 420px; overflow: auto; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-word; }
+.review-row{border-bottom:1px solid var(--line,#333);padding:6px 0}

@@ -13,8 +13,9 @@ export async function post<T = any>(path: string, body: unknown): Promise<T> {
 }
 
 /** Poll an endpoint; the spec's event-to-render target is 2 s (Section 13.1). */
-export function usePoll<T = any>(path: string, ms = 2000): { data: T | null; error: string | null } {
+export function usePoll<T = any>(path: string, ms = 2000): { data: T | null; error: string | null; reload: () => void } {
   const [data, setData] = useState<T | null>(null);
+  const [n, setN] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const alive = useRef(true);
   useEffect(() => {
@@ -31,8 +32,8 @@ export function usePoll<T = any>(path: string, ms = 2000): { data: T | null; err
     };
     tick();
     return () => { alive.current = false; if (t) clearTimeout(t); };
-  }, [path, ms]);
-  return { data, error };
+  }, [path, ms, n]);
+  return { data, error, reload: () => setN((x) => x + 1) };
 }
 
 export const fmt = (v: any, d = 2) =>
