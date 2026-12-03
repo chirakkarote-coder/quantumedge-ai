@@ -1,0 +1,495 @@
+"""The decision chain, wired end to end (spec Sections 2 and 9).
+
+`Platform` consumes a time-ordered stream of observations and option chain
+snapshots (from a recorded DhanHQ session or the simulator) and runs:
+
+  CVMD -> candles/features -> regime -> ORACLE -> strategy engines ->
+  selection -> supervisor -> entry validation -> risk -> paper order ->
+  fill model -> exit manager / ratchet -> reconciliation -> journal
+
+In production these are separate services joined by Redis Streams; here they
+run in one process so a replay is deterministic and testable. Every step still
+publishes its versioned event to the bus (topics in common/events.py).
+"""
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Iterable
+
+from .common.clock import in_window, minutes_since_open, ms_to_ist
+from .common.enums import OperatingState, Provenance, Quality
+from .common.events import TOPICS, Envelope
+from .common.ids import DeterministicIds, uuid7
+from .common.models import ChainSnapshot, Instrument, Observation
+from .config import Config
+from .p00_platform.mode import verify_live_lock
+from .p00_platform.state import PlatformState
+from .p03_cvmd.service import CVMD
+from .p04_features.candles import CandleBook
+from .p04_features.features import FeatureEngine
+from .p05_regime.classifier import RegimeClassifier
+from .p06_oracle.oracle import Oracle
+from .p07_strategy.engine import ENGINES, MarketContext, StrategyService
+from .p07_strategy.costs import round_trip
+from .p08_authorisation.authorise import EntryValidator, RiskService, Supervisor
+from .p09_execution.paper import ExitManager, FillLedger, FillModel, OrderLeg, PaperOrder, Position
+from .p10_reconciliation.reconcile import analytics, reconcile
+from .p11_learning.journal import Journal, learning_eligibility
+from .store.bus import EventBus
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Trade:
+    trade_id: str
+    candidate: Any
+    risk: dict[str, Any]
+    authorisation: dict[str, Any]
+    entry_order: PaperOrder
+    status: str = "ORDERED"
+    position: Position | None = None
+    exit_order: PaperOrder | None = None
+    record: dict[str, Any] = field(default_factory=dict)
+
+
+class Platform:
+    def __init__(self, cfg: Config, universe: dict[str, Instrument], session_date: date,
+                 bus: EventBus | None = None, deterministic_seed: str | None = None,
+                 allow_synthetic: bool = False) -> None:
+        self.cfg = cfg
+        if allow_synthetic:
+            self.cfg = Config({**cfg, "allow_synthetic": True})
+        self.universe = universe
+        self.session_date = session_date
+        self.bus = bus or EventBus()
+        self.new_id = DeterministicIds(deterministic_seed) if deterministic_seed else uuid7
+        self.lock = verify_live_lock(self.cfg)
+        self.state = PlatformState()
+        if not self.lock.engaged:
+            self.state.set(OperatingState.HALTED, "LIVE_LOCK_CHECK_FAILED")
+        self.cvmd = CVMD(self.cfg, universe)
+        self.candles = CandleBook((1, 5, 15))
+        self.features = FeatureEngine(self.cfg, self.candles)
+        self.regime = RegimeClassifier(self.cfg)
+        self.oracle = Oracle(self.new_id)
+        self.strategy = StrategyService(self.cfg, self.new_id)
+        self.entry = EntryValidator(self.cfg, self.cvmd, self.new_id)
+        self.risk = RiskService(self.cfg, self.new_id)
+        self.supervisor = Supervisor(self.cfg, self.new_id)
+        self.ledger = FillLedger()
+        self.fills = FillModel(self.cfg, self.new_id, self.ledger)
+        self.exits = ExitManager(self.cfg, self.new_id)
+        self.journal = Journal()
+        self.engine_status = {e: "ACTIVE" for e in ENGINES}
+
+        self.now_ms = 0
+        self.last_lock_check_ms = 0
+        self.last_exit_eval_s = 0
+        self.last_spot_by_s: dict[str, tuple[int, float]] = {}
+        self.fast_market: dict[str, bool] = defaultdict(bool)
+        self.trades: dict[str, Trade] = {}
+        self.latest_regime: dict[str, dict] = {}
+        self.latest_features: dict[str, dict] = {}
+        self.latest_candidates: dict[str, list[dict]] = {}
+        self.selections: list[dict] = []
+        self.no_trades: list[dict] = []
+        self.decisions: list[dict] = []
+        self.alerts: list[dict] = []
+        self.closed_1m: dict[str, float] = {}
+        self.underlyings = list(self.cfg.markets["underlyings"])
+        self.fut_ids = {u: self._current_future(u) for u in self.underlyings}
+        self.provenance_seen: set[str] = set()
+
+    # ---- helpers -------------------------------------------------------------
+    def _current_future(self, u: str) -> str | None:
+        today = self.session_date.isoformat()
+        futs = sorted((i for i in self.universe.values() if i.underlying == u and i.kind == "FUT"
+                       and (i.expiry or "") >= today), key=lambda i: i.expiry or "")
+        return futs[0].instrument_id if futs else None
+
+    def publish(self, key: str, payload: dict[str, Any], process: str, instrument_id: str | None = None,
+                corr: str | None = None) -> dict:
+        env = Envelope(event_id=self.new_id(self.now_ms), event_type=TOPICS[key].rsplit(".v", 1)[0],
+                       process=process, config_version=self.cfg["config_version"],
+                       instrument_id=instrument_id, exchange_ms=self.now_ms, event_ms=self.now_ms,
+                       payload=payload, correlation_id=corr)
+        doc = self.bus.publish(TOPICS[key], env)
+        if corr:
+            self.journal.record(corr, key, {"event_id": doc["event_id"], "ts_ms": self.now_ms, "payload": payload})
+        return doc
+
+    def alert(self, severity: str, code: str, detail: dict | None = None) -> None:
+        a = {"severity": severity, "code": code, "ts_ms": self.now_ms, **(detail or {})}
+        self.alerts.append(a)
+        self.publish("alert", a, "P00")
+
+    def minutes_left(self) -> float:
+        return max(0.0, 375 - minutes_since_open(self.now_ms))
+
+    # ---- event loop ------------------------------------------------------------
+    def run(self, events: Iterable[tuple[int, str, Any]]) -> None:
+        for ts, kind, item in events:
+            self.step(ts, kind, item)
+        self.end_of_session()
+
+    def step(self, ts: int, kind: str, item: Any) -> None:
+        self.now_ms = ts
+        if ts - self.last_lock_check_ms >= 60_000:
+            self.last_lock_check_ms = ts
+            if not self.lock.engaged:
+                self.state.set(OperatingState.HALTED, "LIVE_LOCK_CHECK_FAILED")
+        if kind == "chain":
+            self.cvmd.ingest_chain(item)
+            return
+        if kind != "obs":
+            return  # depth: stored by the recorder; book-walking fills are a later step
+        obs: Observation = self.cvmd.ingest(item)
+        self.provenance_seen.add(obs.provenance.value)
+        if obs.quality not in (Quality.VALID, Quality.DEGRADED):
+            return
+        inst = self.universe[obs.instrument_id]
+        if inst.kind == "IDX":
+            self._track_fast_market(inst.underlying, obs)
+            closed = self.candles.update(obs.instrument_id, ts, obs.ltp)
+            for c in closed:
+                self.publish("candle", c.to_dict(), "P04", obs.instrument_id)
+                if c.timeframe == 1:
+                    self.closed_1m[inst.underlying] = c.close
+                if c.timeframe == 5 and inst.underlying in self.underlyings:
+                    self.decision_cycle(inst.underlying)
+        elif inst.kind == "FUT":
+            self.candles.update(obs.instrument_id, ts, obs.ltp or obs.mid, obs.volume, obs.oi)
+        self._work_orders()
+        if ts // 1000 > self.last_exit_eval_s:
+            self.last_exit_eval_s = ts // 1000
+            self._manage_positions()
+            self.closed_1m.clear()
+
+    def _track_fast_market(self, u: str, obs: Observation) -> None:
+        s = obs.exchange_ms // 1000
+        prev = self.last_spot_by_s.get(u)
+        if prev and s > prev[0]:
+            self.fast_market[u] = abs(obs.ltp / prev[1] - 1) * 100 > self.cfg.execution["fast_market_move_pct"]
+        if not prev or s > prev[0]:
+            self.last_spot_by_s[u] = (s, obs.ltp)
+
+    # ---- Stages 03–14 on each closed 5-minute bar --------------------------------
+    def decision_cycle(self, u: str) -> None:
+        now = self.now_ms
+        corr = self.new_id(now)
+        und_id = f"NSE_IDX_{u}"
+        g4 = self.cvmd.gate("DQ-04", und_id, now)
+        if not g4.ok:
+            self.state.halted_underlyings[u] = "DQ_UNDERLYING_" + "_".join(g4.reasons)
+        else:
+            self.state.halted_underlyings.pop(u, None)
+        expiries = self.strategy.tradeable_expiries(self._ctx_stub(u))
+        chains = {e: self.cvmd.chains[(u, e)] for e in expiries if (u, e) in self.cvmd.chains}
+        chain = chains.get(expiries[0]) if expiries else None
+        if chain and not self.cvmd.chain_gate(u, chain.expiry, now).ok:
+            chain = None
+        und_obs = self.cvmd.latest.get(und_id)
+        src_prov = und_obs.provenance if und_obs else Provenance.UNAVAILABLE
+        fs = self.features.compute(u, now, self.fut_ids.get(u), chain, src_prov)
+        fs.ctx["liquidity_state"] = self._liquidity_state(u, expiries, fs)
+        self.latest_features[u] = fs.to_dict()
+        self.publish("feature", {"underlying": u, "D": fs.D, "coverage": fs.coverage,
+                                 "families": fs.families, "limitations": fs.limitations}, "P04", und_id, corr)
+
+        days = 1.0
+        if expiries:
+            days = max((date.fromisoformat(expiries[0]) - self.session_date).days, 0) + self.minutes_left() / 375
+        regime = self.regime.evaluate(fs, minutes_left=self.minutes_left(), days_to_expiry=days,
+                                      mandatory_blocked=not g4.ok, any_degraded=g4.result.value == "PASS_WITH_RESTRICTIONS")
+        rd = regime.to_dict()
+        self.latest_regime[u] = rd
+        self.publish("regime", rd, "P05", und_id, corr)
+
+        spot = fs.ctx.get("close")
+        self.oracle.mark_to_market(u, now, spot or 0)
+        fcs = self.oracle.forecast(u, now, spot, fs.ctx.get("closes") or [], fs.ctx.get("atm_iv"),
+                                   self.minutes_left(), regime.invalidation.get("level"),
+                                   fs.ctx.get("chain_id")) if spot else []
+        for f in fcs:
+            self.publish("forecast", f.to_dict(), "P06", und_id, corr)
+
+        ctx = MarketContext(u, now, regime, fs, fcs, chains, self.cvmd.latest, self.universe, self.session_date,
+                            risk_precheck=lambda und: self._precheck(und), engine_status=self.engine_status)
+        cands = self.strategy.discover(ctx)
+        for c in cands:
+            self.strategy.evaluate(c, ctx)
+        sel, proposals = self.strategy.select(cands, ctx)
+        sel["correlation_id"] = corr
+        self.latest_candidates[u] = [c.to_dict() for c in cands]
+        for c in cands:
+            self.publish("candidate", c.to_dict(), "P07", und_id, corr)
+        self.publish("selection", sel, "P07", und_id, corr)
+        self.selections.append(sel)
+
+        if sel["decision"] != "SELECTED":
+            if sel["decision"] == "NO_TRADE":
+                self.no_trades.append(sel)
+            return
+
+        open_dirs = {t.candidate.underlying: t.candidate.direction for t in self.trades.values()
+                     if t.status in ("ORDERED", "OPEN", "EXITING")}
+        sup_recs, keep = self.supervisor.coordinate(proposals, now, self.lock.engaged, open_dirs, self.engine_status)
+        for r in sup_recs:
+            self._decision(r, corr)
+        if keep is None:
+            self.no_trades.append({**sel, "decision": "NO_TRADE",
+                                   "no_trade_reasons": sorted({c for r in sup_recs for c in r["reason_codes"]})})
+            return
+        allowed, why = self.state.new_entries_allowed(u)
+        ent = self.entry.validate(keep, regime, now, now, self.risk.daily_halted())
+        if not allowed:
+            ent["outcome"], ent["reason_codes"] = "REJECTED", ent["reason_codes"] + [why]
+        self._decision(ent, corr)
+        if ent["outcome"] != "ENTRY_VALID":
+            keep.state = "REJECTED"
+            self.no_trades.append({**sel, "decision": "NO_TRADE", "no_trade_reasons": ent["reason_codes"]})
+            return
+        keep.state = "ENTRY_VALID"
+        rsk = self.risk.approve(keep, regime, now)
+        self._decision(rsk, corr)
+        if rsk["outcome"] not in ("APPROVED", "REDUCED"):
+            keep.state = "RISK_REJECTED"
+            self.no_trades.append({**sel, "decision": "NO_TRADE", "no_trade_reasons": rsk["reason_codes"]})
+            return
+        keep.state = "RISK_APPROVED"
+        auth = self.supervisor.authorise(keep, rsk, now)
+        self._decision(auth, corr)
+        self.publish("authorisation", auth, "P08", und_id, corr)
+        keep.state = "AUTHORISED_FOR_PAPER"
+        self._place_entry(keep, rsk, auth, corr)
+
+    def _ctx_stub(self, u: str) -> MarketContext:
+        return MarketContext(u, self.now_ms, None, None, [], {}, {}, self.universe, self.session_date)  # type: ignore[arg-type]
+
+    def _precheck(self, u: str):
+        ok, why = self.risk.precheck(u, self.now_ms)
+        if not ok:
+            return ok, why
+        return self.state.new_entries_allowed(u)
+
+    def _liquidity_state(self, u: str, expiries: list[str], fs) -> str:
+        """SDD guess: deep = spread <= 0.5% and depth >= 5 lots; adequate = within
+        the contract filters (<= 1.0%, >= 3 lots); thin = otherwise."""
+        spot = fs.ctx.get("close")
+        if not expiries or spot is None:
+            return "UNKNOWN"
+        ctx = MarketContext(u, self.now_ms, None, fs, [], {e: self.cvmd.chains[(u, e)] for e in expiries
+                                                             if (u, e) in self.cvmd.chains},
+                            self.cvmd.latest, self.universe, self.session_date)  # type: ignore[arg-type]
+        step = self.strategy._strike_step(ctx, expiries[0])
+        q = self.strategy.quote(ctx, expiries[0], round(spot / step) * step, "CE")
+        if q is None or q.spread_pct is None:
+            return "UNKNOWN"
+        depth = min(q.bid_qty or 0, q.ask_qty or 0) / q.lot_size
+        if q.spread_pct <= 0.5 and depth >= 5:
+            return "DEEP"
+        if q.spread_pct <= self.cfg.contract["max_spread_pct"] and depth >= self.cfg.contract["min_depth_multiple"]:
+            return "ADEQUATE"
+        return "THIN"
+
+    def _decision(self, rec: dict, corr: str) -> None:
+        rec["correlation_id"] = corr
+        rec["config_hash"] = self.cfg.hash
+        self.decisions.append(rec)
+        self.journal.record(corr, "decision", rec)
+
+    # ---- Stage 15: paper execution -----------------------------------------------
+    def _place_entry(self, c, rsk: dict, auth: dict, corr: str) -> None:
+        trade_id = self.new_id(self.now_ms)
+        qty = rsk["quantity"]
+        limit = c.design.get("entry_price_limit")
+        legs = []
+        for l in c.legs:
+            lim = (limit if len(c.legs) == 1 else None)
+            legs.append(OrderLeg(l.instrument_id, l.side, qty, lim, lot_size=l.lot_size))
+        order = PaperOrder(self.new_id(self.now_ms), trade_id, "ENTRY", legs, self.now_ms,
+                           self.now_ms + self.cfg.execution["latency_ms"],
+                           fill_model_version=self.fills.version)
+        t = Trade(trade_id, c, rsk, auth, order)
+        t.record = {"trade_id": trade_id, "correlation_id": corr, "candidate_id": c.candidate_id,
+                    "strategy_id": c.strategy_id, "engine_id": c.engine_id, "underlying": c.underlying,
+                    "direction": c.direction, "regime_code": c.regime_code, "status": "ORDERED",
+                    "snapshot_refs": {"regime_ts": c.regime_eval_ts, "forecasts": c.forecast_ids}}
+        self.trades[trade_id] = t
+        self.publish("order", order.to_dict(), "P09", c.legs[0].instrument_id, corr)
+
+    def _work_orders(self) -> None:
+        for t in self.trades.values():
+            for order in (t.entry_order, t.exit_order):
+                if order is None or order.closed:
+                    continue
+                fast = self.fast_market[t.candidate.underlying]
+                new = self.fills.try_fill(order, self.cvmd.latest, self.now_ms, fast)
+                corr = t.record["correlation_id"]
+                for f in new:
+                    self.publish("fill", f, "P09", f["instrument_id"], corr)
+                if order is t.entry_order and order.closed:
+                    self._on_entry_done(t)
+                if order is t.exit_order and new:
+                    self._maybe_close(t)
+
+    def _on_entry_done(self, t: Trade) -> None:
+        c = t.candidate
+        filled = {l.instrument_id: l for l in t.entry_order.legs}
+        if not any(l.filled for l in t.entry_order.legs):
+            t.status = "UNFILLED"
+            t.record.update(status="UNFILLED", reason=t.entry_order.reason)
+            self.publish("position", {"trade_id": t.trade_id, "status": "UNFILLED"}, "P09", None,
+                         t.record["correlation_id"])
+            return
+        qty = min(l.filled for l in t.entry_order.legs)
+        entry_value = 0.0
+        for l in t.entry_order.legs:
+            avg = sum(f["price"] * f["qty"] for f in l.fills) / l.filled
+            entry_value += avg if l.side == "BUY" else -avg
+        eco = c.economics
+        stop = eco.get("initial_stop_premium")
+        target = eco.get("target_premium")
+        if stop is None or stop >= entry_value:
+            stop = entry_value - (eco.get("max_loss_per_lot") or entry_value * c.legs[0].lot_size * 0.3) / c.legs[0].lot_size
+        if target is None or target <= entry_value:
+            target = entry_value + 1.5 * (entry_value - stop)
+        rt = sum(round_trip(self.cfg, l.ref_ask, l.ref_bid, qty).total for l in c.legs) / max(qty, 1)
+        pos = Position(self.new_id(self.now_ms), t.trade_id, c.candidate_id, c.strategy_id, c.engine_id,
+                       c.underlying, c.direction,
+                       [{"instrument_id": l.instrument_id, "side": l.side, "qty": filled[l.instrument_id].filled,
+                         "lot_size": l.lot_size} for l in c.legs],
+                       self.now_ms, entry_value=round(entry_value, 2), initial_stop=round(max(stop, 0.0), 2),
+                       target=round(target, 2), R=round(entry_value - max(stop, 0.0), 2),
+                       stop=round(max(stop, 0.0), 2), peak_value=entry_value,
+                       invalidation_level=eco.get("invalidation_level"),
+                       max_hold_min=c.design.get("time_stop_min", 30), round_trip_cost_per_unit=rt,
+                       regime_code_at_entry=c.regime_code)
+        t.position, t.status = pos, "OPEN"
+        t.record.update(status="OPEN", position_id=pos.position_id, entry_value=pos.entry_value,
+                        quantity=qty, entry_status=t.entry_order.status)
+        self.risk.on_open(t.trade_id, c, t.risk["risk_rupees"], t.risk["premium_at_risk"])
+        self.publish("position", pos.to_dict(), "P09", c.legs[0].instrument_id, t.record["correlation_id"])
+
+    # ---- Stage 16: position management ---------------------------------------------
+    def _manage_positions(self) -> None:
+        stale_with_open = False
+        for t in self.trades.values():
+            pos = t.position
+            if pos is None or t.status != "OPEN":
+                continue
+            regime_dir = None
+            r = self.regime.current.get(pos.underlying)
+            if r is not None and r.as_of_ms == self.now_ms:
+                regime_dir = r.direction if r.status != "TRANSITIONAL" else None
+            u1 = self.closed_1m.get(pos.underlying)
+            reason, events = self.exits.evaluate(pos, self.cvmd.latest, self.now_ms, self.state.state.value,
+                                                 u1, regime_dir, bar_closed=u1 is not None)
+            for e in events:
+                if e["type"] == "RATCHET":
+                    self.publish("ratchet", e, "P09", None, t.record["correlation_id"])
+                else:
+                    self.alert(e.get("alert", "P2"), e["type"], {"position_id": e["position_id"]})
+                    stale_with_open = stale_with_open or e["type"] == "VALUATION_UNKNOWN"
+            if reason:
+                self._exit(t, reason)
+        if stale_with_open and self.state.state == OperatingState.NORMAL:
+            self.state.set(OperatingState.PROTECT_ONLY, "HELD_CONTRACT_FEED_STALE")
+        elif not stale_with_open and self.state.state == OperatingState.PROTECT_ONLY:
+            self.state.set(OperatingState.NORMAL, "FEED_RECOVERED")
+
+    def _exit(self, t: Trade, reason: str) -> None:
+        pos = t.position
+        pos.status, pos.exit_reason = "EXITING", reason
+        t.status = "EXITING"
+        open_q = self.ledger.open_qty(t.trade_id)
+        legs = [OrderLeg(l["instrument_id"], "SELL" if l["side"] == "BUY" else "BUY",
+                         open_q.get(l["instrument_id"], 0), None, lot_size=l["lot_size"]) for l in pos.legs]
+        t.exit_order = PaperOrder(self.new_id(self.now_ms), t.trade_id, "EXIT", legs, self.now_ms,
+                                  self.now_ms + self.cfg.execution["latency_ms"],
+                                  fill_model_version=self.fills.version)
+        exit_evt = {"trade_id": t.trade_id, "position_id": pos.position_id, "reason": reason,
+                    "reference_value": pos.last_value, "stop": pos.stop, "ratchet": pos.ratchet,
+                    "label": pos.exit_label, "ts_ms": self.now_ms}
+        self.publish("exit", exit_evt, "P09", None, t.record["correlation_id"])
+        if pos.exit_label == "ESTIMATED_EXIT":
+            # Outage close at the last valid bid; excluded from verified learning.
+            for leg in legs:
+                px = pos.last_valid_bids.get(leg.instrument_id)
+                if px is None or leg.qty <= 0:
+                    continue
+                f = {"fill_id": self.new_id(self.now_ms), "order_id": t.exit_order.order_id, "trade_id": t.trade_id,
+                     "purpose": "EXIT", "instrument_id": leg.instrument_id, "side": leg.side, "qty": leg.qty,
+                     "price": px, "fill_ms": self.now_ms, "label": "ESTIMATED_EXIT",
+                     "fill_model_version": self.fills.version}
+                leg.filled = leg.qty
+                self.ledger.add(f)
+            t.exit_order.status, t.exit_order.closed = "FILLED", True
+            self._maybe_close(t)
+        else:
+            self._work_orders()
+
+    def _maybe_close(self, t: Trade) -> None:
+        rec = reconcile(self.cfg, t.trade_id, self.ledger, t.position.legs)
+        if rec["status"] != "CLOSED":
+            t.record.update(reconciliation=rec)
+            return
+        pos = t.position
+        pos.status, pos.ratchet = "CLOSED", "R7_CLOSED"
+        t.status = "CLOSED"
+        provs = {f["quote"]["provenance"] for f in self.ledger.for_trade(t.trade_id) if "quote" in f}
+        prov = "REAL" if provs == {"REAL"} else ",".join(sorted(provs)) or "ESTIMATED"
+        t.record.update(status="CLOSED", gross_pnl=rec["gross_pnl"], net_pnl=rec["net_pnl"], costs=rec["costs"],
+                        exit_reason=pos.exit_reason, exit_label=pos.exit_label, ratchet_final=pos.ratchet,
+                        mfe=round(pos.mfe, 2), mae=round(pos.mae, 2), closed_ms=self.now_ms,
+                        held_min=round((self.now_ms - pos.opened_ms) / 60000, 1), provenance=prov,
+                        reconciliation=rec)
+        t.record["learning"] = learning_eligibility(t.record)
+        self.risk.on_close(t.trade_id, rec["net_pnl"], self.now_ms)
+        self.publish("reconciled", t.record, "P10", None, t.record["correlation_id"])
+
+    # ---- end of session -----------------------------------------------------------
+    def end_of_session(self) -> None:
+        for t in self.trades.values():
+            if t.status == "OPEN":
+                t.position.exit_label = t.position.exit_label or None
+                self._exit(t, "EXIT_SESSION_END")
+            if t.status in ("ORDERED",) and not t.entry_order.closed:
+                t.entry_order.closed, t.entry_order.status = True, "UNFILLED"
+                self._on_entry_done(t)
+        # Any exit still unfilled after the feed ends is closed at the last valid
+        # bid and labelled ESTIMATED_EXIT (spec 6.5 outage policy).
+        for t in self.trades.values():
+            if t.status == "EXITING" and t.exit_order and not t.exit_order.closed:
+                t.position.exit_label = "ESTIMATED_EXIT"
+                t.exit_order.closed = True
+                self._exit(t, t.position.exit_reason or "EXIT_SESSION_END")
+
+    # ---- read models for the API ---------------------------------------------------
+    def trade_records(self) -> list[dict]:
+        return [t.record for t in self.trades.values()]
+
+    def positions(self) -> list[dict]:
+        out = []
+        for t in self.trades.values():
+            if t.position is not None:
+                d = t.position.to_dict()
+                d["open_qty"] = self.ledger.open_qty(t.trade_id)
+                out.append(d)
+        return out
+
+    def analytics(self) -> dict:
+        return analytics(self.trade_records(), self.no_trades)
+
+    def status(self) -> dict:
+        return {"operating_mode": "PAPER", **self.lock.to_dict(), "platform": self.state.to_dict(),
+                "now_ms": self.now_ms, "now_ist": ms_to_ist(self.now_ms).isoformat() if self.now_ms else None,
+                "data_health": self.cvmd.health(self.now_ms) if self.now_ms else {},
+                "risk": self.risk.book.to_dict(), "daily_loss_limit": self.risk.limits["daily"],
+                "config_version": self.cfg["config_version"], "config_hash": self.cfg.hash,
+                "provenance_seen": sorted(self.provenance_seen),
+                "open_positions": sum(1 for t in self.trades.values() if t.status in ("OPEN", "EXITING"))}

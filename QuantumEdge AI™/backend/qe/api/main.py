@@ -1,0 +1,313 @@
+"""FastAPI service: runs a session (simulated day or recorded DhanHQ session)
+through the platform and serves the six dashboard workspaces (spec Section 11).
+
+    uvicorn qe.api.main:app --port 8000
+
+PAPER TRADING ONLY. There is no endpoint that places, modifies or routes an
+order to a broker, and none can be added without failing the live-lock check.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from ..common.clock import ist_iso
+from ..config import env, get_config
+from ..p01_acquisition.recorder_source import iter_session, load_manifest, load_universe
+from ..pipeline import Platform
+from ..sim.synthetic import SCRIPTS, SimSession
+from ..store.bus import EventBus
+from ..store.db import EventStore
+
+log = logging.getLogger("qe.api")
+logging.basicConfig(level=os.environ.get("QE_LOG_LEVEL", "INFO"))
+
+APP_ROOT = Path(__file__).resolve().parents[3]           # .../QuantumEdge AI™
+FRONTEND_DIST = APP_ROOT / "frontend" / "dist"
+
+
+def _data_dir() -> Path:
+    """Where recorded sessions live: QE_DATA_DIR, else the first existing of
+    <app>/data, <app>/../data, <app>/../recorder/data."""
+    if env("QE_DATA_DIR"):
+        return Path(env("QE_DATA_DIR"))
+    for c in (APP_ROOT / "data", APP_ROOT.parent / "data", APP_ROOT.parent / "recorder" / "data"):
+        if (c / "sessions").is_dir():
+            return c
+    return APP_ROOT / "data"
+
+
+DATA_DIR = _data_dir()
+
+
+class RunRequest(BaseModel):
+    mode: str = "simulate"          # simulate | replay
+    script: str = "staircase"
+    seed: int = 7
+    session: str | None = None      # folder name under <data>/sessions for replay
+    speed: float = 120.0            # x real time; 0 = as fast as possible
+
+
+class Runner:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.platform: Platform | None = None
+        self.thread: threading.Thread | None = None
+        self.stop_flag = threading.Event()
+        self.info: dict[str, Any] = {"state": "IDLE"}
+        self.bus = EventBus(env("REDIS_URL"))
+        self.store = EventStore(env("DATABASE_URL"))
+        if self.store.conn is not None:
+            self.bus.subscribe(self.store)
+
+    def start(self, req: RunRequest) -> dict[str, Any]:
+        self.stop()
+        cfg = get_config()
+        self.bus.clear()
+        if req.mode == "simulate":
+            if req.script not in SCRIPTS:
+                raise HTTPException(400, f"unknown script; choose from {sorted(SCRIPTS)}")
+            d = date.today()
+            sim = SimSession(d, seed=req.seed, script=req.script)
+            platform = Platform(cfg, sim.universe, d, bus=self.bus,
+                                deterministic_seed=f"sim/{d}/{req.seed}/{req.script}", allow_synthetic=True)
+            events = sim.events()
+            label = f"Simulated day ({req.script}, seed {req.seed}) - SYNTHETIC data"
+        elif req.mode == "replay":
+            if not req.session:
+                raise HTTPException(400, "session is required for replay")
+            sdir = DATA_DIR / "sessions" / req.session
+            if not sdir.is_dir():
+                raise HTTPException(404, f"session not found: {sdir}")
+            manifest = load_manifest(sdir)
+            d = date.fromisoformat(manifest.get("trading_date") or req.session[:10])
+            platform = Platform(cfg, load_universe(sdir), d, bus=self.bus,
+                                deterministic_seed=f"replay/{req.session}",
+                                allow_synthetic=bool(manifest.get("simulated")))
+            events = iter_session(sdir)
+            label = f"Replay of recorded session {req.session}" + (" (simulated)" if manifest.get("simulated") else "")
+        else:
+            raise HTTPException(400, "mode must be simulate or replay")
+        self.platform = platform
+        self.stop_flag.clear()
+        self.info = {"state": "RUNNING", "label": label, "mode": req.mode, "speed": req.speed,
+                     "started_wall": time.time()}
+        self.thread = threading.Thread(target=self._loop, args=(events, req.speed), daemon=True)
+        self.thread.start()
+        return self.info
+
+    def _loop(self, events, speed: float) -> None:
+        p = self.platform
+        first_ts = wall0 = None
+        try:
+            for ts, kind, item in events:
+                if self.stop_flag.is_set():
+                    break
+                if speed > 0:
+                    if first_ts is None:
+                        first_ts, wall0 = ts, time.monotonic()
+                    due = wall0 + (ts - first_ts) / 1000 / speed
+                    delay = due - time.monotonic()
+                    if delay > 0:
+                        time.sleep(min(delay, 1.0))
+                with self.lock:
+                    p.step(ts, kind, item)
+            with self.lock:
+                p.end_of_session()
+            self.info["state"] = "STOPPED" if self.stop_flag.is_set() else "FINISHED"
+        except Exception as exc:  # noqa: BLE001
+            log.exception("run failed")
+            self.info.update(state="FAILED", error=str(exc))
+
+    def stop(self) -> None:
+        if self.thread and self.thread.is_alive():
+            self.stop_flag.set()
+            self.thread.join(timeout=5)
+
+    def p(self) -> Platform:
+        if self.platform is None:
+            raise HTTPException(409, "No session running. POST /api/run first.")
+        return self.platform
+
+
+runner = Runner()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if (env("QE_AUTOSTART", "1") or "1") != "0":
+        runner.start(RunRequest())
+    yield
+    runner.stop()
+
+
+app = FastAPI(title="QuantumEdge AI", version="0.1.0", lifespan=lifespan,
+              description="Intraday NIFTY/BANKNIFTY options decision platform. PAPER TRADING ONLY.")
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+                   allow_methods=["*"], allow_headers=["*"])
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"ok": True, "operating_mode": "PAPER", "run": runner.info.get("state")}
+
+
+@app.get("/api/status")
+def status() -> dict:
+    if runner.platform is None:
+        return {"run": runner.info, "operating_mode": "PAPER"}
+    with runner.lock:
+        s = runner.p().status()
+        s["run"] = runner.info
+        s["daily_pnl"] = round(runner.p().risk.book.realised_today, 2)
+        return s
+
+
+@app.post("/api/run")
+def run(req: RunRequest) -> dict:
+    return runner.start(req)
+
+
+@app.post("/api/stop")
+def stop() -> dict:
+    runner.stop()
+    return runner.info
+
+
+@app.get("/api/sessions")
+def sessions() -> dict:
+    root = DATA_DIR / "sessions"
+    items = []
+    if root.is_dir():
+        for d in sorted(root.iterdir()):
+            if (d / "universe.json").exists():
+                m = load_manifest(d)
+                items.append({"name": d.name, "trading_date": m.get("trading_date"),
+                              "simulated": bool(m.get("simulated")), "counts": m.get("counts")})
+    return {"data_dir": str(DATA_DIR), "sessions": items, "scripts": sorted(SCRIPTS)}
+
+
+@app.get("/api/market")
+def market() -> dict:
+    """Workspace 1: market data and data quality."""
+    with runner.lock:
+        p = runner.p()
+        now = p.now_ms
+        quotes = []
+        for u in p.underlyings:
+            for iid in (f"NSE_IDX_{u}", p.fut_ids.get(u)):
+                o = p.cvmd.latest.get(iid) if iid else None
+                if o:
+                    quotes.append({"instrument_id": iid, "ltp": o.ltp, "bid": o.bid, "ask": o.ask,
+                                   "volume": o.volume, "oi": o.oi, "age_ms": now - o.exchange_ms,
+                                   "provenance": o.provenance.value, "quality": o.quality.value})
+        chains = []
+        for (u, e), ch in p.cvmd.chains.items():
+            spot = ch.spot or 0
+            rows = sorted(ch.rows, key=lambda r: (r.strike, r.kind))
+            near = [r for r in rows if abs(r.strike - spot) <= 6 * (50 if u == "NIFTY" else 100)]
+            chains.append({"underlying": u, "expiry": e, "age_ms": now - ch.captured_ms, "spot": ch.spot,
+                           "provenance": ch.provenance.value,
+                           "rows": [r.__dict__ for r in near]})
+        return {"now_ms": now, "quotes": quotes, "chains": chains, "health": p.cvmd.health(now),
+                "features": p.latest_features, "gaps": p.cvmd.gaps[-20:]}
+
+
+@app.get("/api/candles/{underlying}")
+def candles(underlying: str, tf: int = 5) -> dict:
+    with runner.lock:
+        p = runner.p()
+        s = p.candles.get(f"NSE_IDX_{underlying.upper()}", tf)
+        bars = [c.to_dict() for c in (s.closed if s else [])]
+        if s and s.current:
+            bars.append(s.current.to_dict())
+        return {"underlying": underlying, "tf": tf, "bars": bars}
+
+
+@app.get("/api/regime")
+def regime() -> dict:
+    """Workspace 2: regime and ORACLE."""
+    with runner.lock:
+        p = runner.p()
+        fc = {u: [v.to_dict() for v in p.oracle.latest(u)] for u in p.underlyings}
+        hist = {u: [h for h in p.regime.history.get(u, []) if not h.get("same")][-30:] for u in p.underlyings}
+        return {"regime": p.latest_regime, "forecasts": fc, "transitions": hist,
+                "forecast_accuracy": p.oracle.tracker.summary()}
+
+
+@app.get("/api/strategy")
+def strategy() -> dict:
+    """Workspace 3: strategy intelligence."""
+    with runner.lock:
+        p = runner.p()
+        return {"candidates": p.latest_candidates, "selections": p.selections[-40:][::-1]}
+
+
+@app.get("/api/execution")
+def execution() -> dict:
+    """Workspace 4: trade execution and positions."""
+    with runner.lock:
+        p = runner.p()
+        orders = []
+        for t in p.trades.values():
+            for o in (t.entry_order, t.exit_order):
+                if o is not None:
+                    orders.append({"order_id": o.order_id, "trade_id": o.trade_id, "purpose": o.purpose,
+                                   "status": o.status, "reason": o.reason, "created": ist_iso(o.created_ms),
+                                   "legs": [{"instrument_id": l.instrument_id, "side": l.side, "qty": l.qty,
+                                             "filled": l.filled, "limit": l.limit} for l in o.legs]})
+        ratchet = [e["payload"] for e in p.bus.latest("qe.ratchet.event.v1", 200)]
+        exits = [e["payload"] for e in p.bus.latest("qe.exit.event.v1", 200)]
+        return {"positions": p.positions(), "orders": orders[::-1], "fills": p.ledger.fills[-100:][::-1],
+                "ratchet_events": ratchet[::-1], "exits": exits[::-1], "decisions": p.decisions[-60:][::-1]}
+
+
+@app.get("/api/analytics")
+def analytics_ep() -> dict:
+    """Workspace 5: reconciliation and analytics."""
+    with runner.lock:
+        p = runner.p()
+        return {"trades": p.trade_records()[::-1], "analytics": p.analytics()}
+
+
+@app.get("/api/learning")
+def learning() -> dict:
+    """Workspace 6: AI learning and governance (read-only; promotion is a stub)."""
+    from ..p11_learning.journal import NEVER_SELF_CHANGED, PROMOTION_STEPS
+    with runner.lock:
+        p = runner.p()
+        trades = p.trade_records()
+        elig = [{"trade_id": t["trade_id"], **t["learning"]} for t in trades if "learning" in t]
+        return {"eligibility": elig, "forecast_accuracy": p.oracle.tracker.summary(),
+                "promotion_steps": PROMOTION_STEPS, "never_self_changed": NEVER_SELF_CHANGED,
+                "models": [{"model": "regime", "version": "rule-1.0.0", "stage": "PAPER_CHAMPION"},
+                           {"model": "forecast", "version": "rw-baseline-1.0.0", "stage": "PAPER_CHAMPION"},
+                           {"model": "forecast-qgbm", "version": None, "stage": "NOT_BUILT"}],
+                "decision_fingerprint": p.journal.fingerprint()[:16], "alerts": p.alerts[-50:][::-1]}
+
+
+@app.get("/api/lifecycle/{correlation_id}")
+def lifecycle(correlation_id: str) -> dict:
+    with runner.lock:
+        return {"correlation_id": correlation_id, "records": runner.p().journal.lifecycle(correlation_id)}
+
+
+# ---- static dashboard -----------------------------------------------------------
+if FRONTEND_DIST.is_dir():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(FRONTEND_DIST / "index.html")

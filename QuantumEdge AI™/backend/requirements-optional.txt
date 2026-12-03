@@ -1,0 +1,3 @@
+# Only needed when Redis / PostgreSQL-TimescaleDB are running (docker compose up).
+redis>=5,<7
+psycopg[binary]>=3.2,<4

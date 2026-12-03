@@ -1,0 +1,158 @@
+# QuantumEdge AI(TM) platform configuration.
+#
+# Every number here is a STARTING VALUE from the Technical Specification v1.0
+# (03-12-2026) or a default from the Score Data Dictionary. None of them is
+# validated. Changing any value creates a new configuration hash, which is
+# stored on every decision record (spec Section 12).
+#
+# Values marked "SDD default" are the Score Data Dictionary's answer to an
+# open question; they stand until Manoj answers that question.
+
+config_version: cfg-2026-12-03.1
+
+operating_mode: PAPER          # The only mode this build supports. See p00_platform/mode.py.
+
+markets:
+  underlyings: [NIFTY, BANKNIFTY]
+  # Manoj, 2026-12-03: BANKNIFTY trades its current monthly expiry only.
+  tradeable_expiries:
+    NIFTY: 2                   # nearest two weekly expiries
+    BANKNIFTY: 1               # current monthly only
+  strike_window: 15            # ATM +/- 15 strikes subscribed
+
+session:
+  open: "09:15"
+  close: "15:30"
+  no_entry_before: "09:20"
+  no_entry_after: "15:00"
+  expiry_day_entry_cutoff: "13:00"
+  square_off: "15:15"
+  outage_close: "15:20"
+
+cvmd:
+  futures_basis_max_pct: 3.0
+  outlier_tick_vol_multiple: 8.0
+  continuity_gap_multiple: 2.0
+  # Max quote age in ms by gate profile (spec 3.2). null = not applicable.
+  profiles:
+    DQ-01: {max_age_ms: 10000, provenance: [REAL, DERIVED, ESTIMATED, PROXY, STATIC]}
+    DQ-02: {max_age_ms: null, provenance: [REAL, DERIVED, ESTIMATED, PROXY, STATIC]}
+    DQ-03: {max_age_ms: null, provenance: [REAL, DERIVED]}
+    DQ-04: {max_age_ms: 5000, provenance: [REAL, DERIVED]}
+    DQ-05: {max_age_ms: 5000, provenance: [REAL, DERIVED]}
+    DQ-06: {max_age_ms: 5000, chain_max_age_ms: 20000, provenance: [REAL]}
+    DQ-07: {max_age_ms: 2000, provenance: [REAL]}
+    DQ-08: {max_age_ms: 3000, provenance: [REAL]}
+    DQ-09: {max_age_ms: 3000, provenance: [REAL]}
+    DQ-10: {max_age_ms: null, provenance: [REAL, DERIVED, ESTIMATED, PROXY, STATIC]}
+    DQ-11: {max_age_ms: null, provenance: [REAL]}
+    DQ-12: {max_age_ms: 5000, provenance: [REAL, DERIVED]}
+
+evidence:
+  c_min: 0.60                  # SDD default (Q02)
+  # Family weights in D (spec 3.4, from v3.1). SDD defaults applied:
+  #  - volatility weight 0 in D (K7: no rule gives volatility a sign)
+  #  - weights renormalised over families that are present (Context is optional)
+  family_weights:
+    trend: 30
+    momentum: 15
+    volatility: 0
+    participation: 10
+    options: 10
+    global: 15
+    institutional: 10
+
+regime:
+  # SDD default for open question 1: gates raised to 0.65 so that a passing
+  # regime never sizes to zero lots.
+  min_confidence_gate: 0.65
+  confidence_bands: {high: 0.80, moderate: 0.65, weak: 0.50}
+  hysteresis_bars: 2
+  hysteresis_margin: 0.15
+  direction_bands: {strong: 50, normal: 20, weak: 8}
+  adx_bands: {strong: 30, moderate: 20, weak: 15}
+  atr_pct_percentile: {high: 80, low: 20, abnormal: 95}
+  rvol_bands: {expanding: 1.5, normal: 0.8}
+  chop_threshold: 61.8
+  vwap_cross_max: 4
+  vwap_cross_window: 12
+  efficiency_ratio_min: 0.3
+  neutral_agreement_abs_f: 2.0 # SDD default: agreement when D is neutral
+
+strategy:
+  min_select_score: 65
+  min_net_rr: 1.5
+  max_cost_share: 0.25
+  max_move_multiple: 1.2
+  min_expected_hold_min: 3
+  weights:
+    regime_suitability: 15
+    forecast_alignment: 15
+    market_structure: 10
+    momentum: 10
+    participation: 10
+    entry_quality: 10
+    remaining_opportunity: 10
+    option_suitability: 10
+    execution_feasibility: 5
+    net_risk_reward: 5
+
+contract:
+  max_spread_pct: 1.0
+  min_depth_multiple: 3
+  activity_percentile: 30
+  max_quote_age_ms: 2000
+  delta_target: 0.50           # SDD default (open question 9)
+  delta_band: [0.40, 0.60]
+  weights: {delta_fit: 0.30, liquidity: 0.20, spread_quality: 0.20, theta: 0.15, iv_fit: 0.15}
+  anti_chase_pct: 1.5
+
+risk:
+  paper_capital: 1000000
+  max_loss_per_trade_pct: 0.5
+  daily_loss_limit_pct: 1.5
+  weekly_loss_limit_pct: 4.0
+  max_concurrent_positions: 2
+  max_positions_per_underlying: 1
+  aggregate_premium_at_risk_pct: 2.0
+  same_direction_correlation_factor: 1.5
+  consecutive_losses_cooldown: 3
+  cooldown_minutes: 30
+  confidence_multiplier: {high: 1.0, moderate: 0.75, weak: 0.0, unreliable: 0.0}
+
+supervisor:
+  duplicate_window_s: 300
+
+execution:
+  fill_model_version: fill-1.0.0
+  latency_ms: 250
+  fast_market_move_pct: 0.1
+  rest_timeout_s: 10
+  slippage_ticks: 1
+
+ratchet:
+  activate_r: 0.75
+  lock_r: 1.5
+  lock_stop_r: 0.5
+  strong_r: 3.0
+  strong_keep_share: 0.60
+  trail_atr_multiple: 2.0
+  confirm_quotes: 2
+  confirm_gap_ms: 500
+  partial_booking_r: 2.0
+
+data_outage:
+  degraded_ms: 3000
+  unknown_ms: 10000
+  frozen_ms: 30000
+
+# Charges table (versioned, spec 5.2). PLACEHOLDER RATES: they must be set from
+# Dhan's and NSE's published schedules before any result is trusted.
+costs:
+  version: costs-PLACEHOLDER-2026-12
+  brokerage_per_order: 20.0
+  stt_sell_pct: 0.1
+  exchange_txn_pct: 0.03503
+  sebi_fee_per_crore: 10.0
+  stamp_buy_pct: 0.003
+  gst_pct: 18.0

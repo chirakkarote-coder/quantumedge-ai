@@ -1,0 +1,108 @@
+# QuantumEdge AI™ (v1 skeleton, paper trading only)
+
+An intraday NIFTY / BANK NIFTY options decision platform built from
+*QuantumEdge AI™ — Complete Technical Specification v1.0* (03‑12‑2026), the
+Appendix E data plan and the Score Data Dictionary.
+
+> **Live execution is locked.** No code path can send an order to a broker.
+> The live-lock check (P00) runs before every start and halts the platform if
+> `QE_OPERATING_MODE` is anything but `PAPER` or if order-routing code appears
+> in the package. All fills are simulated and labelled `PAPER_FILL`.
+
+## Run it on Windows
+
+1. Put this folder at
+   `C:\MU\OT\Option Trading\Doc for Consolidation\QuantumEdge AI™\QuantumEdge AI™`
+   (the outer folder holds the spec documents; this inner folder is the app).
+   Any other folder works too: `run.bat` only uses paths relative to itself.
+2. Install **Python 3.12** (or 3.11) from python.org if it is not there. Python
+   3.13/3.14 may also be installed; `run.bat` ignores them.
+3. Double-click **`run.bat`**. On the first run it builds a private `.venv`
+   inside this folder and installs the dependencies (a few minutes). It then
+   runs the live-lock check, starts the server and opens
+   <http://127.0.0.1:8000> in the browser. Close the window to stop.
+4. Optional: copy `.env.example` to `.env` to point at recorded sessions
+   (`QE_DATA_DIR`) or at Redis / PostgreSQL. `.env` is git-ignored. The app
+   needs **no DhanHQ credentials**; only the recorder does, in its own `.env`.
+
+`run-tests.bat` runs the test suite in the same environment.
+
+Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
+
+## What you see
+
+The dashboard has six workspaces: 1 Market data (5‑minute candles, CVMD quotes,
+data health), 2 Regime & ORACLE (20-regime label, 10 dimensions, family
+evidence, D, and the UNCALIBRATED P10/P50/P90 band), 3 Strategy (three engines,
+candidates, gates, economics), 4 Execution (paper orders, fills, positions,
+ratchet), 5 Reconciliation (reconciled trades, bootstrap CI) and 6 AI learning
+(journal and eligibility). The header picks the source: a **simulated day** (clearly
+labelled SYNTHETIC) or a **recorded session** from the DhanHQ recorder.
+
+## Process map (spec P00–P11)
+
+| Process | Code |
+| --- | --- |
+| P00 live lock, operating states | `backend/qe/p00_platform/` |
+| P01/P02 acquisition | `backend/qe/p01_acquisition/` (replays recorder sessions; live feed stays in `recorder/`) |
+| P03 CVMD, DQ-01…DQ-12 profiles | `backend/qe/p03_cvmd/` |
+| P04 candles, indicators, structure, AIET/AUIDS evidence | `backend/qe/p04_features/` |
+| P05 20-regime classifier, C = A×K×Q, hysteresis | `backend/qe/p05_regime/` |
+| P06 ORACLE baseline (UNCALIBRATED) | `backend/qe/p06_oracle/` |
+| P07 engines, catalogue S00–S13, gates G04–G09, contract choice, economics | `backend/qe/p07_strategy/` |
+| P08 entry validation, risk sizing, supervisor | `backend/qe/p08_authorisation/` |
+| P09 paper fill model, exit manager, ratchet R0–R7 | `backend/qe/p09_execution/` |
+| P10 reconciliation and analytics | `backend/qe/p10_reconciliation/` |
+| P11 journal, learning eligibility | `backend/qe/p11_learning/` |
+| Event bus (Redis Streams or in-memory), event store | `backend/qe/store/` |
+| Orchestration | `backend/qe/pipeline.py` |
+| API + dashboard | `backend/qe/api/`, `frontend/` |
+
+All starting values (risk limits, gates, ratchet, costs, DQ profiles) live in
+`backend/config/qe_config.yaml`. Every decision records the config hash.
+
+## Decisions and defaults applied
+
+- Dhan Data API plan is active; recorded data comes from the recorder (`recorder/`, package `qe_recorder`), which this app reads directly.
+- NIFTY trades the nearest two weekly expiries; **BANKNIFTY v1 uses only the current monthly expiry**.
+- 12-month validation will run on modelled spreads.
+- Score Data Dictionary defaults, until Manoj answers its open questions: G04 confidence gate 0.65; volatility weight 0 in D; D renormalised over the families present; optional families (global, institutional) excluded from coverage when absent; c_min 0.60; delta target 0.50 (band 0.40–0.60); agreement neutral when |F| ≤ 2.
+- Simulated or recorder-simulated data is labelled `SYNTHETIC` and is never eligible for verified learning.
+- Transaction cost rates are **PLACEHOLDERS** pending the real Dhan/exchange schedule.
+
+## Stubs (clearly marked in code)
+
+- Live DhanHQ feed inside the app (`p01_acquisition/live_source.py`): the recorder owns the live connection.
+- ORACLE champion model (quantile GBM) and calibration: only the random-walk baseline runs, marked UNCALIBRATED.
+- Model promotion pipeline (`p11_learning/journal.py`): records requests, promotes nothing.
+- PostgreSQL read path and typed entity tables: v1 writes the `event_log` hypertable only.
+
+## Developer use
+
+```bash
+cd backend
+python -m venv .venv && . .venv/bin/activate      # Python 3.11 or 3.12
+pip install -r requirements.txt -r requirements-dev.txt
+pip install -e ../../recorder                       # optional: reuse qe_recorder's reader
+python -m pytest -q                                 # tests
+python -m qe.cli lock                               # live-lock check
+python -m qe.cli simulate --script staircase        # one simulated day, prints the summary
+python -m qe.cli replay ../data/sessions/<name>     # replay a recorder session
+uvicorn qe.api.main:app --reload                    # API on :8000
+cd ../frontend && npm ci && npm run dev             # dashboard dev server on :5173
+```
+
+After changing the dashboard, run `npm run build` and commit `frontend/dist`.
+
+### Optional full stack (Docker)
+
+`docker compose up --build` starts TimescaleDB (schema in `db/schema.sql`),
+Redis and the API on <http://127.0.0.1:8000>. Put recorded sessions in
+`./data/sessions/`. The database password in the compose file is a
+local-only placeholder; the ports bind to 127.0.0.1 only.
+
+## Safety rules
+
+- Paper trading only; there is no setting that enables live orders.
+- Never commit credentials. `.env` is git-ignored and the app does not need broker keys.
+- Learning uses only reconciled, REAL-data, eligible trades.
