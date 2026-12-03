@@ -57,7 +57,7 @@ export const INDICATORS: Indicator[] = [
   // Context (never a decision input)
   { family: "Context", name: "Other Indian indices (VIX, FINNIFTY, MIDCPNIFTY, SENSEX, sectors)", params: "DhanHQ", shown: "Indian Markets, header ticker", use: "DISPLAY", status: "CONTEXT ONLY" },
   { family: "Context", name: "Global indices, FX, commodities", params: "Yahoo, delayed", shown: "Global Markets, Intermarket", use: "DISPLAY", status: "CONTEXT ONLY" },
-  { family: "Context", name: "US 2- and 10-year yields", params: "FRED, daily", shown: "Global Markets, Intermarket", use: "DISPLAY", status: "CONTEXT ONLY" },
+  { family: "Context", name: "US 2-, 10- and 30-year yields", params: "FRED, daily", shown: "Global Markets, Intermarket", use: "DISPLAY", status: "CONTEXT ONLY" },
   { family: "Context", name: "GIFT NIFTY gap", params: "—", shown: "evidence family 'global'", use: "EVIDENCE", status: "UNAVAILABLE" },
   { family: "Context", name: "FII / DII flows and participant OI", params: "—", shown: "evidence family 'institutional'", use: "EVIDENCE", status: "UNAVAILABLE" },
 ];

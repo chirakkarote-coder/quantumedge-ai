@@ -1,4 +1,4 @@
-"""Start the DhanHQ data recorder from the app folder (used by record.bat).
+"""Start the DhanHQ data recorder from the app folder (used by run.bat, options 2 and 3).
 
 The recorder lives in the `recorder` folder next to this app (shipped in the
 zip). It reads DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN from the app's .env, writes

@@ -52,10 +52,16 @@ export function Codes({ codes }: { codes?: string[] }) {
 }
 
 /** Standard panel for a section whose data source or model does not exist yet. Never shows numbers. */
-export function Unavailable({ title, needs, phase = "a later phase", note, className }: { title: string; needs: string; phase?: string; note?: string; className?: string }) {
+/** Status register categories (adopted 4 Dec 2026): why a panel has no data. */
+export type GapStatus = "UNAVAILABLE" | "NO PERMITTED SOURCE" | "COLLECTOR NOT BUILT" | "INSUFFICIENT HISTORY" | "NEEDS AI MODEL" | "DISABLED (PAPER MODE)" | "NOT BUILT";
+const GAP_KIND: Record<GapStatus, string> = {
+  "UNAVAILABLE": "bad", "NO PERMITTED SOURCE": "bad", "COLLECTOR NOT BUILT": "warn", "INSUFFICIENT HISTORY": "warn",
+  "NEEDS AI MODEL": "muted", "DISABLED (PAPER MODE)": "info", "NOT BUILT": "muted",
+};
+export function Unavailable({ title, needs, phase = "a later phase", note, className, status = "UNAVAILABLE" }: { title: string; needs: string; phase?: string; note?: string; className?: string; status?: GapStatus }) {
   return (
     <section className={`card unavail ${className ?? ""}`}>
-      <header><h3>{title}</h3><Badge kind="bad">UNAVAILABLE</Badge></header>
+      <header><h3>{title}</h3><Badge kind={GAP_KIND[status] as any} title="Status register category">{status}</Badge></header>
       <div className="card-body">
         <p><b>Needs:</b> {needs}</p>
         <p className="small muted">Planned for {phase}. This panel never shows placeholder or zero values.{note ? ` ${note}` : ""}</p>

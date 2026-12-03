@@ -29,7 +29,19 @@ Appendix E data plan and the Score Data Dictionary.
    (`QE_DATA_DIR`) or at Redis / PostgreSQL. `.env` is git-ignored. DhanHQ
    credentials are only needed for real-time data (next section).
 
-`run-tests.bat` runs the test suite in the same environment.
+`run.bat` is the only launcher. It shows a menu (it picks for you after 15 seconds):
+
+| Option | What it does | Shortcut |
+|---|---|---|
+| 1 | Start the app (simulated day; replay recorded sessions from it) | `run.bat app` |
+| 2 | Start the app with LIVE DhanHQ data: opens the recorder in a second window and the app follows it automatically | `run.bat live` |
+| 3 | Recorder only | `run.bat record` |
+| 4 | Run the tests | `run.bat test` |
+| 5 | Test the DhanHQ connection (downloads the instrument master) | `run.bat record fetch-master` |
+
+On a weekday between 08:30 and 15:30 with a DhanHQ token in `.env`, the default is option 2;
+otherwise option 1. The old `record.bat` and `run-tests.bat` are gone; delete them if they are still
+in your folder.
 
 Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
 
@@ -42,20 +54,20 @@ Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
    data only). This saves them to `.env`, which stays on this PC and is never committed. The
    token is shown masked and is never sent back to the browser or written to logs. You can
    also edit `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN` in `.env` by hand.
-4. Run `run.bat` once so Python is set up. Then, each trading day before 09:15 IST, run
-   `record.bat` and leave its window open. It records NIFTY and BANK NIFTY (feed, 20-level depth and
-   option chains) into `data\sessions\` and never places orders. `record.bat fetch-master` tests the
-   connection.
-5. In the app, open **Session…**, choose **LIVE: follow the DhanHQ recorder** and press Start.
-   The app reads the session as it is written, about 2 seconds behind the market. After the close,
-   the same session can be replayed from **Session…**.
+4. Each trading day before 09:15 IST, start `run.bat` and choose option 2 (the default in market
+   hours). The recorder window records NIFTY and BANK NIFTY (feed, 20-level depth and option chains)
+   plus the extra indices into `data\sessions\` and never places orders; keep it open until 15:35.
+   Option 5 tests the connection.
+5. The app follows the recording as soon as it starts writing, about 2 seconds behind the market.
+   It never falls back to simulated data in this mode. After the close, the same session can be
+   replayed from **Session…**.
 
 ## Context data (display only)
 
 These panels never feed the regime, strategy, risk or supervisor services:
 
 - **Other Indian indices** (INDIA VIX, FINNIFTY, MIDCPNIFTY, SENSEX, sectors): recorded from DhanHQ by
-  `record.bat` alongside NIFTY and BANK NIFTY. Security IDs are looked up by name in the instrument master.
+  the recorder (`run.bat` option 2) alongside NIFTY and BANK NIFTY. Security IDs are looked up by name in the instrument master.
 - **Global markets, FX, commodities** (Yahoo Finance, delayed, personal use only, unofficial endpoint).
 - **US 2- and 10-year yields** (FRED). Needs a free key: Administration > **Context Data Sources**.
 - **Headlines** (Google News and publisher RSS): headline and link only, no scoring.

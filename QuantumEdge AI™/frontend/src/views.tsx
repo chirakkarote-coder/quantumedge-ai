@@ -24,7 +24,7 @@ export function RunPanel({ onClose }: { onClose: () => void }) {
       {mode === "live" ? (
         <p className="small">{(data?.sessions ?? []).some((s: any) => s.recording)
           ? <>Recording in progress: <b>{(data.sessions.filter((s: any) => s.recording).slice(-1)[0] ?? {}).name}</b>. Start follows it in real time.</>
-          : <span className="neg">No recording in progress. Run record.bat first (DhanHQ credentials go in .env).</span>}</p>
+          : <span className="neg">No recording in progress. Start run.bat option 2 (LIVE) first (DhanHQ credentials go in .env).</span>}</p>
       ) : mode === "simulate" ? (
         <label>Script <select value={script} onChange={(e) => setScript(e.target.value)}>
           {(data?.scripts ?? ["staircase"]).map((s: string) => <option key={s}>{s}</option>)}

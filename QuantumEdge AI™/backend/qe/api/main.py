@@ -106,7 +106,7 @@ class Runner:
             sdir = (DATA_DIR / "sessions" / req.session) if req.session else latest_recording(DATA_DIR)
             if sdir is None or not sdir.is_dir() or not is_recording(sdir):
                 raise HTTPException(409, f"No recording in progress in {DATA_DIR / 'sessions'}. "
-                                         "Start record.bat first (it needs DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env).")
+                                         "Start run.bat option 2 (LIVE) first (it needs DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env).")
             if not (sdir / "universe.json").exists():
                 raise HTTPException(409, "The recorder has not written universe.json yet; try again in a few seconds.")
             d = date.today()
@@ -167,9 +167,28 @@ class Runner:
 runner = Runner()
 
 
+def _autostart_live(wait_s: float = 180.0, step_s: float = 3.0, clock=time.monotonic, sleep=time.sleep) -> bool:
+    """QE_AUTOSTART=live (set by run.bat option 2): follow the recorder as soon as it is writing.
+    Never falls back to simulated data, so a LIVE launch can't quietly show synthetic prices."""
+    runner.info = {"state": "WAITING", "mode": "live", "label": "Waiting for the DhanHQ recorder to start writing"}
+    end = clock() + wait_s
+    while clock() < end:
+        try:
+            runner.start(RunRequest(mode="live"))
+            return True
+        except HTTPException:
+            sleep(step_s)
+    runner.info = {"state": "IDLE", "mode": "live",
+                   "label": "No live recording found. Check the recorder window, then pick LIVE in the Session panel."}
+    return False
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if (env("QE_AUTOSTART", "1") or "1") != "0":
+    auto = (env("QE_AUTOSTART", "1") or "1").strip().lower()
+    if auto == "live":
+        threading.Thread(target=_autostart_live, name="autostart-live", daemon=True).start()
+    elif auto != "0":
         runner.start(RunRequest())
     if (env("QE_CONTEXT_FEEDS", "1") or "1") != "0":
         context.start()      # Yahoo, FRED and RSS polling (display only)

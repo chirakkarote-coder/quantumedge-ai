@@ -15,7 +15,9 @@ YAHOO_LICENCE = ("RESTRICTED: Yahoo Finance data is for personal, informational 
                  "Not for trading decisions and must not be redistributed (Yahoo help SLN2310). "
                  "Fetched through Yahoo's unofficial chart endpoint, which can change or stop without notice.")
 FRED_LICENCE = ("This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank "
-                "of St. Louis. Terms: https://fred.stlouisfed.org/docs/api/terms_of_use.html")
+                "of St. Louis. Fetched through the API with your free key (FRED's terms bar scraping its pages). "
+                "Personal, non-commercial use; values are not stored and never used to train a model. "
+                "Terms: https://fred.stlouisfed.org/docs/api/terms_of_use.html")
 RSS_LICENCE = "Headline and link only; the article belongs to its publisher. No text is copied or summarised."
 
 # (symbol, label, group, stated delay in minutes or None if the provider does not state it)
@@ -30,6 +32,7 @@ YAHOO_SYMBOLS: list[tuple[str, str, str, int | None]] = [
     ("^N225", "Nikkei 225", "Asian indices", None),
     ("^HSI", "Hang Seng", "Asian indices", None),
     ("000001.SS", "Shanghai Composite", "Asian indices", None),
+    ("^VIX", "CBOE VIX", "US indices", None),          # Yahoo labels it "Delayed Quote"; delay not stated
     ("ES=F", "S&P 500 futures", "US futures", 10),
     ("NQ=F", "Nasdaq 100 futures", "US futures", 10),
     ("YM=F", "Dow futures", "US futures", 10),
@@ -48,6 +51,7 @@ YAHOO_SYMBOLS: list[tuple[str, str, str, int | None]] = [
 FRED_SERIES: list[tuple[str, str, str]] = [
     ("DGS2", "US 2-year Treasury yield", "US yields"),
     ("DGS10", "US 10-year Treasury yield", "US yields"),
+    ("DGS30", "US 30-year Treasury yield", "US yields"),
 ]
 
 _GN = "https://news.google.com/rss/search?hl=en-IN&gl=IN&ceid=IN:en&q="

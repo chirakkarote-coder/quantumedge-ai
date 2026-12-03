@@ -41,7 +41,7 @@ export function OtherIndices({ compact }: { compact?: boolean }) {
           { k: "age", label: "Age", num: true, r: (r) => r.status === "OK" ? ageText(r.age_ms) : "—" },
           { k: "src", label: "Source / reason", r: (r) => r.status === "OK" ? <Badge kind={r.provenance === "REAL" ? "ok" : "synthetic"}>{r.provenance}</Badge> : <span className="small muted">{r.reason}</span> },
         ]} rows={rows} />
-        {!any && <p className="small muted">None of these are in the current session. They arrive in real time when <b>record.bat</b> runs (it now subscribes them through your DhanHQ Data API plan) and the app follows it in LIVE mode. Simulated days contain NIFTY and BANK NIFTY only.</p>}
+        {!any && <p className="small muted">None of these are in the current session. They arrive in real time when the recorder runs (<b>run.bat</b> option 2) (it now subscribes them through your DhanHQ Data API plan) and the app follows it in LIVE mode. Simulated days contain NIFTY and BANK NIFTY only.</p>}
         <p className="small muted">{data.note}</p>
       </>}
     </Card>
@@ -111,7 +111,7 @@ export function UsYields() {
 }
 
 export function GiftNiftyUnavailable() {
-  return <Unavailable title="GIFT NIFTY" needs="A permitted machine-readable feed from NSE IX or an authorised vendor. No free licensed source was found; websites that display it are not a licensed source." phase="when a licensed feed is chosen" />;
+  return <Unavailable status="NO PERMITTED SOURCE" title="GIFT NIFTY" needs="A permitted machine-readable feed from NSE IX or an authorised vendor. No free licensed source was found; websites that display it are not a licensed source." phase="when a licensed feed is chosen" />;
 }
 
 /* ---------- News headlines (RSS) ---------- */

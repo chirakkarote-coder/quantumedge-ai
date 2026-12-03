@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { fmt, inr, istTime, usePoll } from "./api";
-import { Badge, Codes, Unavailable } from "./ui";
+import { Badge, Codes, GapStatus, Unavailable } from "./ui";
 import {
   AnalyticsWs, ExecutionWs, LearningWs, MarketWs, RegimeWs, RunPanel, SettingsView, StrategyWs, pickFeatured,
 } from "./views";
@@ -17,8 +17,8 @@ type Ctx = { st: any; focus: string; go: Go };
 type Item = { name: string; view: (c: Ctx) => React.ReactNode };
 type Section = { id: string; n: string; icon: string; name: string; items: Item[] };
 
-const NA = (title: string, needs: string, phase = "Phase 2", note?: string) => () => (
-  <div className="grid two"><Unavailable className="span2" title={title} needs={needs} phase={phase} note={note} /></div>
+const NA = (title: string, needs: string, phase = "Phase 2", note?: string, status: GapStatus = "NOT BUILT") => () => (
+  <div className="grid two"><Unavailable className="span2" title={title} needs={needs} phase={phase} note={note} status={status} /></div>
 );
 const stack = (...xs: React.ReactNode[]) => <div className="stack">{xs.map((x, i) => <React.Fragment key={i}>{x}</React.Fragment>)}</div>;
 
@@ -37,7 +37,7 @@ const NAV: Section[] = [
     { name: "Global Markets", view: () => stack(<GlobalMarkets />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
     { name: "Indian Markets", view: (c) => <IndianMarkets focus={c.focus} /> },
     { name: "Economic Calendar", view: () => <EconomicCalendar /> },
-    { name: "News Intelligence", view: () => stack(<NewsPanel />, <div className="grid two"><Unavailable className="span2" title="Headline tagging and sentiment scoring" needs="A validated NLP model. Headlines are shown as links only and are never scored." phase="Phase 3" /></div>) },
+    { name: "News Intelligence", view: () => stack(<NewsPanel />, <div className="grid two"><Unavailable className="span2" status="NEEDS AI MODEL" title="Headline tagging and sentiment scoring" needs="A validated NLP model. Headlines are shown as links only and are never scored." phase="Phase 3" /></div>) },
     { name: "Sentiment Engine", view: () => <SentimentView /> },
     { name: "Intermarket Intelligence", view: () => <Intermarket /> },
   ] },
@@ -59,7 +59,7 @@ const NAV: Section[] = [
     { name: "Strategy Evaluation", view: () => <StrategyWs sub="Calculation" /> },
     { name: "Strategy Comparison", view: () => stack(<StrategyWs sub="Candidates" />, <StrategyWs sub="Contract selection" />) },
     { name: "Strategy Builder", view: NA("Strategy builder", "A leg editor with its own pricing and validation, kept separate from the engines that trade.") },
-    { name: "Backtesting", view: NA("Backtesting", "A historical options dataset (bid/ask per strike) and a backtest runner over recorded sessions.", "Phase 2", "Recorded sessions can already be replayed from “Session…”.") },
+    { name: "Backtesting", view: NA("Backtesting", "A historical options dataset (bid/ask per strike) and a backtest runner over recorded sessions.", "Phase 2", "Recorded sessions can already be replayed from “Session…”.", "INSUFFICIENT HISTORY") },
     { name: "Strategy Research", view: NA("Strategy research", "A research dataset and notebooks.", "Phase 3") },
     { name: "Strategy Decision", view: () => <StrategyWs sub="Decision log" /> },
   ] },
@@ -89,42 +89,42 @@ const NAV: Section[] = [
     { name: "Signal Fusion", view: () => <RegimeWs sub="Evidence & scores" /> },
     { name: "Indicator Scoring", view: () => <IndicatorScoring /> },
     { name: "Custom Indicator Builder", view: NA("Custom indicator builder", "A formula editor with validation and a sandbox so custom indicators cannot affect live scoring.", "Phase 3") },
-    { name: "Signal Validation", view: NA("Signal validation", "Labelled outcomes per signal over recorded sessions (hit rate, decay, stability).", "Phase 2", "ORACLE accuracy is already tracked in AI Analysis › Forecast Center.") },
+    { name: "Signal Validation", view: NA("Signal validation", "Labelled outcomes per signal over recorded sessions (hit rate, decay, stability).", "Phase 2", "ORACLE accuracy is already tracked in AI Analysis › Forecast Center.", "INSUFFICIENT HISTORY") },
   ] },
   { id: "charts", n: "09", icon: "📉", name: "Advanced Charts", items: [
     { name: "Chart Gallery (by category)", view: (c) => <ChartGallery {...c} /> },
     { name: "Chart Workspace", view: () => <MarketWs sub="Price & indicators" /> },
     { name: "Smart Overlays", view: () => <MarketWs sub="Market structure" /> },
-    { name: "AI Chart Analysis", view: NA("AI chart analysis", "A chart-pattern recognition model.", "Phase 3") },
+    { name: "AI Chart Analysis", view: NA("AI chart analysis", "A chart-pattern recognition model.", "Phase 3", undefined, "NEEDS AI MODEL") },
     { name: "Forecast Charts", view: () => <RegimeWs sub="ORACLE forecast" /> },
     { name: "Trade Charts", view: (c) => <ExecutionWs sub="Positions" st={c.st} /> },
   ] },
   { id: "events", n: "10", icon: "📅", name: "Event Intelligence", items: [
-    { name: "Corporate Events", view: NA("Corporate events", "A corporate actions and results calendar for index constituents.") },
+    { name: "Corporate Events", view: NA("Corporate events", "A permitted corporate-actions source. NSE's website terms bar automated collection, so this needs NSE permission, a licensed vendor, or a file you download and import by hand.", "Phase 2", undefined, "NO PERMITTED SOURCE") },
     { name: "Economic Events", view: () => <EconomicCalendar upcomingOnly /> },
-    { name: "Event Impact Engine", view: NA("Event impact engine", "Event history with measured index reactions.", "Phase 3") },
+    { name: "Event Impact Engine", view: NA("Event impact engine", "Event history with measured index reactions.", "Phase 3", undefined, "NEEDS AI MODEL") },
     { name: "Event Risk Dashboard", view: NA("Event risk dashboard", "The two feeds above, plus event-day risk rules.", "Phase 3") },
   ] },
   { id: "alerts", n: "11", icon: "🔔", name: "Alerts & Automation", items: [
     { name: "Smart Alerts", view: () => <AlertsView /> },
-    { name: "Rule Engine", view: NA("User rule engine", "A user rule editor. The trading gates G04–G09 are fixed rules, shown in Strategy Center.") },
-    { name: "Automation Workflows", view: NA("Automation workflows", "A workflow runner with approval steps.", "Phase 3", "Automation stays off while the platform is paper only.") },
-    { name: "Automation Monitoring", view: NA("Automation monitoring", "Automation workflows (above).", "Phase 3") },
+    { name: "Rule Engine", view: NA("User rule engine", "A user rule editor. The trading gates G04–G09 are fixed rules, shown in Strategy Center.", "Phase 2", undefined, "NOT BUILT") },
+    { name: "Automation Workflows", view: NA("Automation workflows", "A workflow runner with approval steps.", "Phase 3", "Automation stays off while the platform is paper only.", "DISABLED (PAPER MODE)") },
+    { name: "Automation Monitoring", view: NA("Automation monitoring", "Automation workflows (above).", "Phase 3", undefined, "DISABLED (PAPER MODE)") },
   ] },
   { id: "learning", n: "12", icon: "🤖", name: "AI Learning", items: [
     { name: "Trading Journal", view: () => <AuditPage /> },
     { name: "Performance Analytics", view: () => <AnalyticsWs sub="Attribution" /> },
-    { name: "Mistake Analytics", view: NA("Mistake analytics", "At least 30 reconciled trades per strategy and regime, plus a labelling of avoidable losses.") },
-    { name: "AI Trade Review", view: NA("AI trade review", "A review model trained on reconciled trades.", "Phase 3") },
+    { name: "Mistake Analytics", view: NA("Mistake analytics", "At least 30 reconciled trades per strategy and regime, plus a labelling of avoidable losses.", "Phase 2", undefined, "INSUFFICIENT HISTORY") },
+    { name: "AI Trade Review", view: NA("AI trade review", "A review model trained on reconciled trades.", "Phase 3", undefined, "NEEDS AI MODEL") },
     { name: "Behaviour Analysis", view: () => <AnalyticsWs sub="NO TRADE analysis" /> },
-    { name: "Recommendation Engine", view: NA("Recommendation engine", "Enough reconciled outcomes to propose parameter changes for human approval.", "Phase 3") },
+    { name: "Recommendation Engine", view: NA("Recommendation engine", "Enough reconciled outcomes to propose parameter changes for human approval.", "Phase 3", undefined, "INSUFFICIENT HISTORY") },
     { name: "Self-Learning", view: () => <LearningWs sub="Learning" /> },
     { name: "Champion/Challenger", view: () => <ModelsView /> },
     { name: "Learning Audit", view: () => <LearningWs sub="Learning" /> },
   ] },
   { id: "research", n: "13", icon: "🔬", name: "Research Lab", items: [
     { name: "Quant Research", view: NA("Quant research", "A research dataset and notebook environment.", "Phase 3") },
-    { name: "AI Research", view: NA("AI research", "Model training infrastructure.", "Phase 3") },
+    { name: "AI Research", view: NA("AI research", "Model training infrastructure.", "Phase 3", undefined, "NEEDS AI MODEL") },
     { name: "Strategy Research", view: NA("Strategy research", "Backtesting (Strategy Center).", "Phase 3") },
     { name: "Trade Research", view: NA("Trade research", "A query tool over the event store (PostgreSQL).", "Phase 3") },
     { name: "Research Governance", view: NA("Research governance", "The research lab above.", "Phase 3") },
@@ -315,7 +315,7 @@ const CHART_CATEGORIES: GalleryCategory<Ctx>[] = [
     { name: "Data quality", open: ["system", "Data Governance"], render: () => <MarketWs sub="Data quality" />, charts: [ch("DQ check counters", "Bars", ENG)] },
   ] },
   { group: "Global context", cat: "Global markets", note: "Display only: never used by the regime, strategy, risk or supervisor services.", views: [
-    { name: "Global markets with intraday trend", open: ["market", "Global Markets"], render: () => <><GlobalMarkets /><UsYields /></>, charts: [ch("Intraday sparkline per instrument (22 instruments)", "Sparkline", "Yahoo, delayed")] },
+    { name: "Global markets with intraday trend", open: ["market", "Global Markets"], render: () => <><GlobalMarkets /><UsYields /></>, charts: [ch("Intraday sparkline per instrument (23 instruments)", "Sparkline", "Yahoo, delayed")] },
   ] },
 ];
 

@@ -53,7 +53,7 @@ export function Dashboard({ st, focus, go }: { st: any; focus: string; go: Go })
         <ExecutiveSummary st={st} r={r} fc={fc} best={best} sel={sel} alerts={lg?.alerts ?? []} />
       </div>
 
-      <Unavailable className="c3" title="Market breadth" needs="NSE advance/decline, sector indices and volume breadth feeds." phase="Phase 2" />
+      <Unavailable className="c3" status="COLLECTOR NOT BUILT" title="Market breadth" needs="NSE advance/decline, sector indices and volume breadth feeds." phase="Phase 2" />
       <Card title={`Greeks overview · ${focus} ATM`} className="c3" right={ch && <span className="muted small">{ch.expiry}</span>}>
         {!ch ? <Empty>No option chain yet.</Empty> : (() => {
           const a = ch.rows.find((x: any) => x.strike === ch.atm) ?? {};
@@ -277,7 +277,7 @@ export function SentimentView() {
           </Card>
         );
       })}
-      <Unavailable className="span2" title="News, social and institutional-flow sentiment" needs="A validated NLP sentiment model, social data, and FII/DII flow data. Headline links are in Market Intelligence › News Intelligence, unscored." phase="Phase 3" />
+      <Unavailable className="span2" status="NEEDS AI MODEL" title="News, social and institutional-flow sentiment" needs="A validated NLP sentiment model, social data, and FII/DII flow data. Headline links are in Market Intelligence › News Intelligence, unscored." phase="Phase 3" />
     </div>
   );
 }
@@ -323,7 +323,7 @@ export function ModelsView({ ensemble }: { ensemble?: boolean }) {
   const { data } = usePoll<any>("/api/learning", 8000);
   return (
     <div className="grid two">
-      {ensemble && <Unavailable className="span2" title="Ensemble AI models" needs="Trained models (gradient boosting, LSTM/transformer, regime HMM) with a calibration dataset of recorded sessions." phase="Phase 3, after 12 months of recorded validation data" />}
+      {ensemble && <Unavailable className="span2" status="NEEDS AI MODEL" title="Ensemble AI models" needs="Trained models (gradient boosting, LSTM/transformer, regime HMM) with a calibration dataset of recorded sessions." phase="Phase 3, after 12 months of recorded validation data" />}
       <Card title="Model registry" className="span2">
         <Table dense cols={[{ k: "model", label: "Model" }, { k: "version", label: "Version", r: (m) => m.version ?? <Badge kind="bad">NOT BUILT</Badge> }, { k: "stage", label: "Stage", r: (m) => <Badge kind={m.stage === "NOT_BUILT" ? "bad" : "info"}>{m.stage}</Badge> }]} rows={data?.models ?? []} />
         <p className="small muted">Champion = the model in use on paper. A challenger is promoted only through the human-approved promotion pipeline (AI Learning).</p>
@@ -401,7 +401,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
               <div><span>Highest PE OI (put wall)</span><b className="pos">{fmt([...R].sort((a, b) => (b.pe_oi ?? 0) - (a.pe_oi ?? 0))[0]?.strike, 0)}</b></div>
             </div>
           </Card>
-          <Unavailable title="OI change and build-up by strike" needs="Previous-day OI snapshot per strike (the recorder will store it)." phase="Phase 2" />
+          <Unavailable status="INSUFFICIENT HISTORY" title="OI change and build-up by strike" needs="Previous-day OI snapshot per strike (the recorder will store it)." phase="Phase 2" />
         </>}
         {sub === "Volume Analytics" && <>
           {missing("volume") ? <Unavailable className="span2" title="Option volume" needs="Volume per strike in the option chain feed." phase="Phase 2" /> : <>
@@ -410,7 +410,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
             </Card>
             <Card title="Volume to OI ratio">{pair("ce_volume", "pe_volume", ["CE volume", "PE volume"], (v) => fmt(v / 1000, 0) + "k")}
               <p className="small muted">Totals: CE {fmt(ch.totals.volume_ce, 0)} · PE {fmt(ch.totals.volume_pe, 0)}.</p></Card>
-            <Unavailable title="Unusual volume detection" needs="Intraday volume history per strike." phase="Phase 2" />
+            <Unavailable status="INSUFFICIENT HISTORY" title="Unusual volume detection" needs="Intraday volume history per strike." phase="Phase 2" />
           </>}
         </>}
         {sub === "Greeks Dashboard" && <>
@@ -428,7 +428,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
           <Card title="PE ÷ CE open interest by strike" className="span2">
             <Bars valueFmt={(v) => fmt(v, 2)} items={R.map((x) => ({ label: String(x.strike), value: x.ce_oi ? (x.pe_oi ?? 0) / x.ce_oi : null }))} />
           </Card>
-          <Unavailable className="span2" title="PCR history and trend" needs="Stored PCR by time; the recorder snapshot history will provide it." phase="Phase 2" />
+          <Unavailable className="span2" status="INSUFFICIENT HISTORY" title="PCR history and trend" needs="Stored PCR by time; the recorder snapshot history will provide it." phase="Phase 2" />
         </>}
         {sub === "Max Pain" && <>
           <Card title="Max pain curve" className="span2" right={<span className="small">max pain <b>{fmt(ch.max_pain, 0)}</b> · spot {fmt(ch.spot, 0)}</span>}>
@@ -447,7 +447,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
               <div><span>Straddle-implied move (0.85 × straddle)</span><b>± {fmt(ch.expected_move_straddle, 0)} pts</b></div>
             </div>
           </Card>
-          <Unavailable title="IV rank, IV percentile and term structure" needs="Stored ATM IV history and chains for several expiries." phase="Phase 2" />
+          <Unavailable status="INSUFFICIENT HISTORY" title="IV rank, IV percentile and term structure" needs="Stored ATM IV history and chains for several expiries." phase="Phase 2" />
         </>}
         {sub === "Liquidity Analytics" && <>
           <Card title="Bid–ask spread % by strike" className="span2" right={<span className="small">median {fmt(ch.median_spread_pct, 2)}% · contract filter ≤ 1.0%</span>}>
@@ -547,18 +547,18 @@ export function DhanHQ({ st, admin }: { st: any; admin?: boolean }) {
           <div><span>Market data</span><b>{run.mode === "live" ? "LIVE: following the DhanHQ recorder" : run.mode === "replay" ? "Recorded DhanHQ session (replay)" : run.mode === "simulate" ? "Simulated day (SYNTHETIC)" : "No session"}</b></div>
           <div><span>Session</span><b>{run.label ?? "—"} · {run.state}</b></div>
           <div><span>Order endpoint</span><b className="neg">LOCKED: this app has no broker order route</b></div>
-          <div><span>Data access</span><b>DhanHQ market feed, 20-level depth and option chain via the recorder (record.bat)</b></div>
+          <div><span>Data access</span><b>DhanHQ market feed, 20-level depth and option chain via the recorder (run.bat option 2 or 3)</b></div>
           <div><span>Credentials</span><b>DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in the local .env (set them below); the token is never sent back to the browser, logged or committed</b></div>
           <div><span>Live lock</span><b className={st?.live_lock === "ENGAGED" ? "pos" : "neg"}>{st?.live_lock ?? "—"}</b></div>
         </div>
       </Card>
       <DhanCredentials />
-      <Unavailable title="Account information (funds, margin, holdings)" needs="DhanHQ account API access, which is deliberately not used while the platform is paper only." phase="the live phase, after approval" />
+      <Unavailable status="DISABLED (PAPER MODE)" title="Account information (funds, margin, holdings)" needs="DhanHQ account API access, which is deliberately not used while the platform is paper only." phase="the live phase, after approval" />
       <Card title={`Recorded sessions in ${data?.data_dir ?? "data folder"}`} className="span2">
-        {!data?.sessions?.length ? <Empty>No recorded sessions yet. Run record.bat during market hours; the session appears here, can be followed live from “Session…”, and can be replayed later.</Empty> :
+        {!data?.sessions?.length ? <Empty>No recorded sessions yet. Start run.bat option 2 (LIVE) during market hours; the session appears here, can be followed live from “Session…”, and can be replayed later.</Empty> :
           <Table dense cols={[{ k: "name", label: "Session" }, { k: "trading_date", label: "Date" }, { k: "simulated", label: "Type", r: (s) => s.recording ? <Badge kind="ok">RECORDING NOW</Badge> : s.simulated ? <Badge kind="synthetic">SIMULATED</Badge> : <Badge kind="info">RECORDED</Badge> }]} rows={data.sessions} />}
       </Card>
-      {admin && <Unavailable className="span2" title="Other brokers" needs="Broker adapters (Zerodha, Upstox, ICICI and others). Only DhanHQ market data is supported." phase="a later phase" />}
+      {admin && <Unavailable className="span2" status="DISABLED (PAPER MODE)" title="Other brokers" needs="Broker adapters (Zerodha, Upstox, ICICI and others). Only DhanHQ market data is supported." phase="a later phase" />}
     </div>
   );
 }
@@ -601,7 +601,7 @@ export function SafetyPanel({ st }: { st: any }) {
           { c: "Live execution lock", s: st?.live_lock ?? "—", ok, d: "Re-verified every minute; a failure halts the platform." },
           { c: "Broker order endpoint lock", s: "NO ROUTE", ok: true, d: "The API has no endpoint that can place, modify or route a broker order." },
           { c: "Execution permission audit", s: `${sys?.engine_status ? Object.keys(sys.engine_status).length : 3} engines`, ok: true, d: "Every paper order needs a supervisor AUTHORISED_FOR_PAPER record (see AI Decision Trace)." },
-          { c: "Safety regression tests", s: "IN TEST SUITE", ok: true, d: "The live-lock tests (backend/tests/test_live_lock.py) run with run-tests.bat." },
+          { c: "Safety regression tests", s: "IN TEST SUITE", ok: true, d: "The live-lock tests (backend/tests/test_live_lock.py) run with run.bat option 4." },
           { c: "Platform state", s: st?.platform?.state ?? "—", ok: st?.platform?.state === "NORMAL", d: (st?.platform?.reasons ?? []).join(", ") || "No halts." },
         ]} />
       </Card>
@@ -763,7 +763,7 @@ export function DhanCredentials() {
       const body = clear ? { client_id: "", access_token: "" } : { client_id: cid.trim() || null, access_token: tok.trim() || null };
       const r = await post("/api/dhan/credentials", body);
       setSt(r); setTok(""); setCid("");
-      setMsg({ kind: "ok", text: clear ? "Credentials removed from .env." : "Saved to the local .env. If record.bat is already running, restart it to use the new token." });
+      setMsg({ kind: "ok", text: clear ? "Credentials removed from .env." : "Saved to the local .env. If the recorder is already running, restart it to use the new token." });
     } catch (e) { setMsg({ kind: "bad", text: err(e) }); } finally { setBusy(false); }
   };
   const runTest = async () => {

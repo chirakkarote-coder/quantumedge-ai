@@ -1,23 +1,25 @@
 @echo off
 rem ======================================================================
-rem  QuantumEdge AI - one-click launcher (Windows)
-rem  PAPER TRADING ONLY. LIVE EXECUTION LOCKED.
+rem  QuantumEdge AI - the one launcher (Windows)
+rem  PAPER TRADING ONLY. LIVE EXECUTION LOCKED. Nothing here places orders.
 rem
-rem  Double-click this file. It:
-rem    1. finds a Python 3.12 or 3.11 it can use (3.13+/3.14 are skipped)
-rem       - a normal install  -> private environment in .venv
-rem       - otherwise a portable "embeddable" Python in .python
-rem         (copied from %LocalAppData%\Programs\PythonEmbed312 or
-rem          downloaded from python.org; no installer, no admin rights)
-rem    2. installs the dependencies (first run only needs internet)
-rem    3. starts the platform and opens the dashboard in your browser
-rem  Close this window (or press Ctrl+C) to stop.
+rem  Double-click this file and pick from the menu (it picks for you after
+rem  15 seconds: option 2 on a weekday in market hours when .env holds a
+rem  DhanHQ token, otherwise option 1):
+rem    1  Start the app (simulated day; replay recorded sessions from it)
+rem    2  Start the app with LIVE DhanHQ data: opens the recorder in a
+rem       second window and the app follows it automatically
+rem    3  Recorder only (no app)
+rem    4  Run the tests
+rem    5  Test the DhanHQ connection (downloads the instrument master)
 rem
-rem  To force a particular Python, put a line like this in .env:
-rem    QE_PYTHON=C:\path\to\python.exe
+rem  Shortcuts without the menu:  run.bat app | live | record [args] | test
+rem  (this replaces the old record.bat and run-tests.bat)
 rem
-rem  The folder may contain spaces and the TM sign: every path is quoted
-rem  and taken from this file's own location, never typed in.
+rem  First run: finds a Python 3.12 or 3.11 (3.13+/3.14 are skipped), sets
+rem  up .venv (or a portable Python in .python), installs dependencies.
+rem  To force a particular Python, put QE_PYTHON=C:\path\to\python.exe in .env.
+rem  The folder may contain spaces and the TM sign: every path is quoted.
 rem ======================================================================
 setlocal EnableExtensions
 chcp 65001 >nul
@@ -32,11 +34,17 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "RPY="
 set "BASE="
+set "MODE=%~1"
+set "ARGS="
+if not "%~1"=="" for /f "tokens=1,*" %%A in ("%*") do set "ARGS=%%B"
 
 echo.
 echo  QuantumEdge AI  -  PAPER TRADING ONLY
 echo  Folder: %APP%
 echo.
+if not defined MODE call :menu
+if /i "%MODE%"=="record" title QuantumEdge AI - DhanHQ recorder (market data only, no orders)
+if /i "%MODE%"=="test" title QuantumEdge AI - tests
 
 rem ---- 1a. Already set up? ------------------------------------------------
 if exist "%VENV%\Scripts\python.exe" call :ok "%VENV%\Scripts\python.exe" && set "RPY=%VENV%\Scripts\python.exe"
@@ -141,7 +149,54 @@ if not exist "%APP%frontend\dist\index.html" (
 )
 if not exist "%APP%frontend\dist\index.html" echo [!] Dashboard files are missing; the API will still run at http://127.0.0.1:%PORT%/docs
 
-rem ---- 3. Live-lock check, then start ---------------------------------------
+rem ---- 3. What to run ------------------------------------------------------------
+if /i "%MODE%"=="record" goto :mode_record
+if /i "%MODE%"=="test" goto :mode_test
+if /i "%MODE%"=="live" goto :mode_live
+goto :mode_app
+
+:mode_live
+call :hastoken || (
+  echo [!] LIVE needs DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env. Starting the app without the recorder.
+  echo     Add them in the app: Administration ^> DhanHQ Administration, then choose option 2 again.
+  goto :mode_app
+)
+echo  Opening the DhanHQ recorder in a second window ...
+start "QuantumEdge AI - DhanHQ recorder (no orders)" cmd /c ""%~f0" record"
+set "QE_AUTOSTART=live"
+echo  The app will follow the recording as soon as it starts writing.
+goto :mode_app
+
+:mode_record
+call :hastoken || (
+  echo  .env has no DhanHQ token. Copy .env.example to .env and fill in DHAN_CLIENT_ID and
+  echo  DHAN_ACCESS_TOKEN, or save them in the app ^(Administration ^> DhanHQ Administration^).
+  goto :fail
+)
+"%RPY%" -m pip install --disable-pip-version-check --no-warn-script-location -q "websockets>=12" "httpx>=0.27"
+if errorlevel 1 (
+  echo [!] Could not install the recorder dependencies. Check the internet connection.
+  goto :fail
+)
+echo.
+echo  DhanHQ recorder starting. Data goes to %APP%data\sessions
+echo  Keep this window open until 15:35 IST. Ctrl+C stops early and still saves.
+echo.
+"%RPY%" "%APP%tools\record.py" %ARGS%
+echo.
+pause
+goto :end
+
+:mode_test
+"%RPY%" -m pip install --disable-pip-version-check --no-warn-script-location -q -r "%APP%backend\requirements-dev.txt"
+pushd "%APP%backend"
+"%RPY%" -m pytest -q -p no:cacheprovider
+popd
+pause
+goto :end
+
+:mode_app
+rem ---- Live-lock check, then start the app ------------------------------------
 pushd "%APP%backend"
 "%RPY%" -m qe.cli lock >nul 2>&1
 if errorlevel 1 (
@@ -158,6 +213,30 @@ popd
 goto :end
 
 rem ---- helpers ---------------------------------------------------------------
+:menu
+set "DEF=1"
+set "MKT=0"
+for /f "usebackq delims=" %%H in (`powershell -NoProfile -Command "$d=Get-Date; if($d.DayOfWeek -ge 1 -and $d.DayOfWeek -le 5 -and $d.TimeOfDay -ge [TimeSpan]'08:30' -and $d.TimeOfDay -le [TimeSpan]'15:30'){'1'}else{'0'}" 2^>nul`) do set "MKT=%%H"
+call :hastoken && if "%MKT%"=="1" set "DEF=2"
+echo   1  Start the app (simulated day; replay recorded sessions from it)
+echo   2  Start the app with LIVE DhanHQ data (opens the recorder too)
+echo   3  Recorder only
+echo   4  Run the tests
+echo   5  Test the DhanHQ connection
+echo.
+choice /c 12345 /t 15 /d %DEF% /n /m " Choose 1-5 (option %DEF% starts in 15 seconds): "
+if errorlevel 5 (set "MODE=record" & set "ARGS=fetch-master" & exit /b 0)
+if errorlevel 4 (set "MODE=test" & exit /b 0)
+if errorlevel 3 (set "MODE=record" & exit /b 0)
+if errorlevel 2 (set "MODE=live" & exit /b 0)
+set "MODE=app"
+exit /b 0
+
+:hastoken
+rem  .env has a non-empty DHAN_ACCESS_TOKEN (the value itself is never printed)
+findstr /r /b /c:"DHAN_ACCESS_TOKEN=..*" "%APP%.env" >nul 2>&1
+exit /b %errorlevel%
+
 :ok
 rem  %1 runs and is Python 3.11 or 3.12
 "%~1" -c "import sys; sys.exit(0 if sys.version_info[:2] in ((3,11),(3,12)) else 1)" >nul 2>&1
