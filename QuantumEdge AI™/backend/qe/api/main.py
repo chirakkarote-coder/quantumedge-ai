@@ -54,7 +54,7 @@ DATA_DIR = _data_dir()
 
 
 class RunRequest(BaseModel):
-    mode: str = "simulate"          # simulate | replay
+    mode: str = "simulate"          # simulate | replay | live
     script: str = "staircase"
     seed: int = 7
     session: str | None = None      # folder name under <data>/sessions for replay
@@ -99,8 +99,23 @@ class Runner:
                                 allow_synthetic=bool(manifest.get("simulated")))
             events = iter_session(sdir)
             label = f"Replay of recorded session {req.session}" + (" (simulated)" if manifest.get("simulated") else "")
+        elif req.mode == "live":
+            # Follow the session the DhanHQ recorder is writing right now (real time).
+            from ..p01_acquisition.live_source import follow_session, is_recording, latest_recording
+            sdir = (DATA_DIR / "sessions" / req.session) if req.session else latest_recording(DATA_DIR)
+            if sdir is None or not sdir.is_dir() or not is_recording(sdir):
+                raise HTTPException(409, f"No recording in progress in {DATA_DIR / 'sessions'}. "
+                                         "Start record.bat first (it needs DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env).")
+            if not (sdir / "universe.json").exists():
+                raise HTTPException(409, "The recorder has not written universe.json yet; try again in a few seconds.")
+            d = date.today()
+            platform = Platform(cfg, load_universe(sdir), d, bus=self.bus, deterministic_seed=None,
+                                allow_synthetic=bool(load_manifest(sdir).get("simulated")))
+            events = follow_session(sdir, stop=self.stop_flag.is_set)
+            label = f"LIVE: following DhanHQ recording {sdir.name}"
+            req.speed = 0
         else:
-            raise HTTPException(400, "mode must be simulate or replay")
+            raise HTTPException(400, "mode must be simulate, replay or live")
         self.platform = platform
         self.stop_flag.clear()
         self.info = {"state": "RUNNING", "label": label, "mode": req.mode, "speed": req.speed,
@@ -116,6 +131,11 @@ class Runner:
             for ts, kind, item in events:
                 if self.stop_flag.is_set():
                     break
+                if kind == "universe":          # live mode: recorder re-centred strikes
+                    with self.lock:
+                        for k, v in item.items():
+                            p.universe.setdefault(k, v)
+                    continue
                 if speed > 0:
                     if first_ts is None:
                         first_ts, wall0 = ts, time.monotonic()
@@ -196,6 +216,7 @@ def sessions() -> dict:
             if (d / "universe.json").exists():
                 m = load_manifest(d)
                 items.append({"name": d.name, "trading_date": m.get("trading_date"),
+                              "recording": (d / "observations.jsonl").exists() and not m.get("closed"),
                               "simulated": bool(m.get("simulated")), "counts": m.get("counts")})
     return {"data_dir": str(DATA_DIR), "sessions": items, "scripts": sorted(SCRIPTS)}
 

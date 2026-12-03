@@ -18,22 +18,27 @@ export function RunPanel({ onClose }: { onClose: () => void }) {
     <div className="popover">
       <label>Source <select value={mode} onChange={(e) => setMode(e.target.value)}>
         <option value="simulate">Simulated day (synthetic)</option>
-        <option value="replay">Recorded DhanHQ session</option>
+        <option value="replay">Recorded DhanHQ session (replay)</option>
+        <option value="live">LIVE: follow the DhanHQ recorder (real time)</option>
       </select></label>
-      {mode === "simulate" ? (
+      {mode === "live" ? (
+        <p className="small">{(data?.sessions ?? []).some((s: any) => s.recording)
+          ? <>Recording in progress: <b>{(data.sessions.filter((s: any) => s.recording).slice(-1)[0] ?? {}).name}</b>. Start follows it in real time.</>
+          : <span className="neg">No recording in progress. Run record.bat first (DhanHQ credentials go in .env).</span>}</p>
+      ) : mode === "simulate" ? (
         <label>Script <select value={script} onChange={(e) => setScript(e.target.value)}>
           {(data?.scripts ?? ["staircase"]).map((s: string) => <option key={s}>{s}</option>)}
         </select></label>
       ) : (
         <label>Session <select value={session} onChange={(e) => setSession(e.target.value)}>
           <option value="">Choose…</option>
-          {(data?.sessions ?? []).map((s: any) => <option key={s.name} value={s.name}>{s.name}{s.simulated ? " (simulated)" : ""}</option>)}
+          {(data?.sessions ?? []).filter((s: any) => !s.recording).map((s: any) => <option key={s.name} value={s.name}>{s.name}{s.simulated ? " (simulated)" : ""}</option>)}
         </select></label>
       )}
       {mode === "replay" && !data?.sessions?.length && <p className="muted small">No sessions in {data?.data_dir}. Record one with the recorder first.</p>}
-      <label>Speed <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+      {mode !== "live" && <label>Speed <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
         {[1, 10, 60, 120, 600, 0].map((s) => <option key={s} value={s}>{s === 0 ? "As fast as possible" : `${s}×`}</option>)}
-      </select></label>
+      </select></label>}
       <div className="row"><button onClick={start}>Start</button><button className="ghost" onClick={() => post("/api/stop", {})}>Stop</button><button className="ghost" onClick={onClose}>Close</button></div>
       {err && <p className="neg small">{err}</p>}
     </div>

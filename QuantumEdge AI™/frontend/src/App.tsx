@@ -225,7 +225,7 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
       </div>
       <span className="spacer" />
       <div className="chips">
-        <Badge kind={run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "replay" ? "REPLAY" : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
+        <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? "REPLAY" : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
         <Badge kind={allPass ? "ok" : anyH ? "warn" : "muted"} title={UNDERLYINGS.map((u) => `${u} ${health[u]?.result ?? "—"}`).join(", ")}>Data {allPass ? "VALID" : anyH ? "DEGRADED" : "—"}</Badge>
         <Badge kind={nReg ? "ok" : "muted"} title="Regime classifier and ORACLE (uncalibrated)">AI {nReg ? "ACTIVE" : "WAITING"}</Badge>
         <Badge kind={st?.platform?.state === "NORMAL" ? "ok" : st?.platform?.state ? "bad" : "muted"}>Risk {st?.platform?.state ?? "—"}</Badge>

@@ -541,17 +541,18 @@ export function DhanHQ({ st, admin }: { st: any; admin?: boolean }) {
     <div className="grid two">
       <Card title="DhanHQ connectivity">
         <div className="kv small">
-          <div><span>Market data</span><b>{run.mode === "replay" ? "Recorded DhanHQ session (replay)" : run.mode === "simulate" ? "Simulated day (SYNTHETIC)" : "No session"}</b></div>
+          <div><span>Market data</span><b>{run.mode === "live" ? "LIVE: following the DhanHQ recorder" : run.mode === "replay" ? "Recorded DhanHQ session (replay)" : run.mode === "simulate" ? "Simulated day (SYNTHETIC)" : "No session"}</b></div>
           <div><span>Session</span><b>{run.label ?? "—"} · {run.state}</b></div>
           <div><span>Order endpoint</span><b className="neg">LOCKED: this app has no broker order route</b></div>
-          <div><span>Credentials</span><b>Read only by the recorder, from the local .env file; never stored in the app or the repository</b></div>
+          <div><span>Data access</span><b>DhanHQ market feed, 20-level depth and option chain via the recorder (record.bat)</b></div>
+          <div><span>Credentials</span><b>DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in the local .env, read only by the recorder; never sent to the browser or committed</b></div>
           <div><span>Live lock</span><b className={st?.live_lock === "ENGAGED" ? "pos" : "neg"}>{st?.live_lock ?? "—"}</b></div>
         </div>
       </Card>
       <Unavailable title="Account information (funds, margin, holdings)" needs="DhanHQ account API access, which is deliberately not used while the platform is paper only." phase="the live phase, after approval" />
       <Card title={`Recorded sessions in ${data?.data_dir ?? "data folder"}`} className="span2">
-        {!data?.sessions?.length ? <Empty>No recorded sessions yet. Record a live session with the recorder (recorder/README) and it will appear here for replay.</Empty> :
-          <Table dense cols={[{ k: "name", label: "Session" }, { k: "trading_date", label: "Date" }, { k: "simulated", label: "Type", r: (s) => s.simulated ? <Badge kind="synthetic">SIMULATED</Badge> : <Badge kind="ok">RECORDED</Badge> }]} rows={data.sessions} />}
+        {!data?.sessions?.length ? <Empty>No recorded sessions yet. Run record.bat during market hours; the session appears here, can be followed live from “Session…”, and can be replayed later.</Empty> :
+          <Table dense cols={[{ k: "name", label: "Session" }, { k: "trading_date", label: "Date" }, { k: "simulated", label: "Type", r: (s) => s.recording ? <Badge kind="ok">RECORDING NOW</Badge> : s.simulated ? <Badge kind="synthetic">SIMULATED</Badge> : <Badge kind="info">RECORDED</Badge> }]} rows={data.sessions} />}
       </Card>
       {admin && <Unavailable className="span2" title="Other brokers" needs="Broker adapters (Zerodha, Upstox, ICICI and others). Only DhanHQ market data is supported." phase="a later phase" />}
     </div>

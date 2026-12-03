@@ -33,6 +33,20 @@ Appendix E data plan and the Score Data Dictionary.
 
 Node.js is not needed: the dashboard is shipped pre-built in `frontend/dist`.
 
+## Real-time DhanHQ data (paper trading only)
+
+1. Subscribe to the DhanHQ Data API on web.dhan.co (Profile > DhanHQ Trading APIs).
+2. Generate an access token there. It is valid for 24 hours, so renew it each trading day.
+3. Copy `.env.example` to `.env` and fill in `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN`.
+   `.env` stays on this PC and is never committed. These credentials are used for market data only.
+4. Run `run.bat` once so Python is set up. Then, each trading day before 09:15 IST, run
+   `record.bat` and leave its window open. It records NIFTY and BANK NIFTY (feed, 20-level depth and
+   option chains) into `data\sessions\` and never places orders. `record.bat fetch-master` tests the
+   connection.
+5. In the app, open **Session…**, choose **LIVE: follow the DhanHQ recorder** and press Start.
+   The app reads the session as it is written, about 2 seconds behind the market. After the close,
+   the same session can be replayed from **Session…**.
+
 ## What you see
 
 The workstation follows QEA-UI-001 (dark-first, light theme toggle): a global
