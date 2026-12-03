@@ -5,6 +5,7 @@ import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { AuditView, Legs, PnlChart, pickFeatured } from "./views";
 import { GlobalMarkets, OtherIndices, UsYields } from "./context";
+import { BreadthCard } from "./board";
 
 export const UNDERLYINGS = ["NIFTY", "BANKNIFTY"];
 export type Go = (section: string, item: string) => void;
@@ -53,7 +54,7 @@ export function Dashboard({ st, focus, go }: { st: any; focus: string; go: Go })
         <ExecutiveSummary st={st} r={r} fc={fc} best={best} sel={sel} alerts={lg?.alerts ?? []} />
       </div>
 
-      <Unavailable className="c3" status="COLLECTOR NOT BUILT" title="Market breadth" needs="NSE advance/decline, sector indices and volume breadth feeds." phase="Phase 2" />
+      <BreadthCard className="c3" compact />
       <Card title={`Greeks overview · ${focus} ATM`} className="c3" right={ch && <span className="muted small">{ch.expiry}</span>}>
         {!ch ? <Empty>No option chain yet.</Empty> : (() => {
           const a = ch.rows.find((x: any) => x.strike === ch.atm) ?? {};
@@ -188,6 +189,10 @@ export function TransitionMatrix() {
                 <tbody>{labels.map((a) => <tr key={a}><th>{a}</th>{labels.map((b) => { const v = m.counts?.[a]?.[b] ?? 0; return <td key={b} className="num" style={{ background: v ? `color-mix(in srgb, var(--ai) ${Math.round((v / max) * 60)}%, transparent)` : undefined }}>{v || ""}</td>; })}</tr>)}</tbody>
               </table></div>
             )}
+            {m?.commentary && <div className="commentary" aria-live="polite">
+              <h4>What it says now <Badge kind="info">INTERPRETATION · NOT A SIGNAL</Badge>{!m.commentary.judged && <> <Badge kind="warn">TOO FEW TRANSITIONS</Badge></>}</h4>
+              <ul>{m.commentary.lines.map((l: string, i: number) => <li key={i}>{l}</li>)}</ul>
+            </div>}
             <p className="small muted">Counts of consecutive 5-minute evaluations. The diagonal is a regime that persisted. Regime probability distribution: UNAVAILABLE (the rule classifier gives evidence scores, not probabilities).</p>
           </Card>
         );

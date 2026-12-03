@@ -31,6 +31,8 @@ from ..sim.synthetic import SCRIPTS, SimSession
 from ..store.bus import EventBus
 from ..store.db import EventStore
 from ..context.service import ContextService
+from ..board import board as board_mod
+from ..board.board import Board
 from . import dhan_credentials, views
 
 log = logging.getLogger("qe.api")
@@ -69,6 +71,8 @@ class Runner:
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.info: dict[str, Any] = {"state": "IDLE"}
+        self.session_dir: Path | None = None     # recorder session behind the run (None when simulated)
+        self.board: Board | None = None
         self.bus = EventBus(env("REDIS_URL"))
         self.store = EventStore(env("DATABASE_URL"))
         if self.store.conn is not None:
@@ -78,6 +82,7 @@ class Runner:
         self.stop()
         cfg = get_config()
         self.bus.clear()
+        sdir = None
         if req.mode == "simulate":
             if req.script not in SCRIPTS:
                 raise HTTPException(400, f"unknown script; choose from {sorted(SCRIPTS)}")
@@ -118,6 +123,8 @@ class Runner:
         else:
             raise HTTPException(400, "mode must be simulate, replay or live")
         self.platform = platform
+        self.session_dir = sdir
+        self.board = Board(sdir) if sdir is not None else None
         self.stop_flag.clear()
         self.info = {"state": "RUNNING", "label": label, "mode": req.mode, "speed": req.speed,
                      "started_wall": time.time()}
@@ -338,6 +345,8 @@ def regime() -> dict:
         full = {u: [{"ts_ms": h["ts_ms"], "code": h.get("code"), "D": h.get("D"), "confidence": h.get("confidence")}
                     for h in p.regime.history.get(u, [])][-120:] for u in p.underlyings}
         mats = {u: views.transition_matrix(p.regime.history.get(u, [])) for u in p.underlyings}
+        for u in p.underlyings:
+            mats[u]["commentary"] = views.transition_commentary(p.regime.history.get(u, []), p.latest_regime.get(u))
         return {"regime": p.latest_regime, "forecasts": fc, "transitions": hist, "history": full, "transition_matrix": mats,
                 "forecast_accuracy": p.oracle.tracker.summary()}
 
@@ -503,6 +512,64 @@ def dhan_test() -> dict:
     r = dhan_credentials.test_connection(ENV_FILE)
     log.info("DhanHQ market-data test: %s", r.get("result"))
     return r
+
+
+# ---- Market board: stocks, ETFs, MCX and monthly options from the recorder (display only) ----
+def _board() -> Board | None:
+    with runner.lock:
+        b = runner.board
+        if b is None:
+            return None
+        # a replay in progress shows only what was known at the replay clock; live and finished runs show all
+        replaying = runner.info.get("mode") == "replay" and runner.info.get("state") == "RUNNING"
+        now = runner.platform.now_ms if replaying and runner.platform is not None else None
+    b.advance(now)
+    return b
+
+
+@app.get("/api/board/options/{group}")
+def board_options(group: str) -> dict:
+    """Monthly index options (group=index) or stock options (group=stock), ATM +/- 5, calls and puts."""
+    if group not in ("index", "stock"):
+        raise HTTPException(404, "group must be index or stock")
+    b = _board()
+    if b is None:
+        return {"group": group, "blocks": [], "available": False, "decision_use": False,
+                "note": "Simulated session: no DhanHQ data. " + board_mod.UNAVAILABLE_NOTE}
+    with b.lock:
+        return board_mod.options_view(b, group)
+
+
+@app.get("/api/board/markets")
+def board_markets() -> dict:
+    """NIFTY 50 stocks with breadth, ETFs and MCX futures."""
+    b = _board()
+    if b is None:
+        return {"stocks": [], "etfs": [], "mcx": [], "available": False, "decision_use": False,
+                "breadth": board_mod.breadth([]), "missing": {}, "limits": {},
+                "note": "Simulated session: no DhanHQ data. " + board_mod.UNAVAILABLE_NOTE}
+    with b.lock:
+        return board_mod.markets_view(b)
+
+
+class OptionStocksIn(BaseModel):
+    stocks: list[str]
+
+
+@app.get("/api/board/option_stocks")
+def board_option_stocks() -> dict:
+    return {"stocks": board_mod.read_option_stocks(DATA_DIR), "max": board_mod.MAX_OPTION_STOCKS,
+            "defaults": board_mod.DEFAULT_OPTION_STOCKS}
+
+
+@app.post("/api/board/option_stocks", dependencies=[Depends(_local_only)])
+def board_save_option_stocks(body: OptionStocksIn) -> dict:
+    """Save the stock-option list; a running recorder picks it up within a minute."""
+    try:
+        stocks = board_mod.save_option_stocks(DATA_DIR, body.stocks)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return {"stocks": stocks, "max": board_mod.MAX_OPTION_STOCKS, "defaults": board_mod.DEFAULT_OPTION_STOCKS}
 
 
 # ---- Context data (display only; never a decision input) -------------------------

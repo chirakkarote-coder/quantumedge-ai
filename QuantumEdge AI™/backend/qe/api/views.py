@@ -236,6 +236,62 @@ def transition_matrix(history: list[dict]) -> dict[str, Any]:
     return {"labels": labels, "counts": m, "evaluations": len(codes)}
 
 
+MIN_TRANSITIONS = 10    # below this many evaluations from the current regime, say it is too early to judge
+
+
+def _rlabel(code: Any) -> str:
+    from ..common.enums import Regime
+    try:
+        return f"REG{int(code):02d} {Regime(int(code)).label}"
+    except (TypeError, ValueError):
+        return "Unclassified"
+
+
+def transition_commentary(history: list[dict], state: dict | None, step_min: int = 5) -> dict[str, Any]:
+    """Plain-words reading of the transition matrix for the current regime (interpretation, not a signal)."""
+    codes = [h.get("code") for h in history if h.get("code")]
+    if not codes:
+        return {"lines": ["No regime evaluations yet in this session, so there is nothing to interpret."], "judged": False}
+    cur = codes[-1]
+    run = 0
+    for c in reversed(codes):
+        if c != cur:
+            break
+        run += 1
+    row: dict[int, int] = {}
+    for a, b in zip(codes, codes[1:]):
+        if a == cur:
+            row[b] = row.get(b, 0) + 1
+    n = sum(row.values())
+    stay = row.get(cur, 0)
+    lines = [f"Current regime: {_rlabel(cur)}, unchanged for the last {run} evaluation{'s' if run != 1 else ''} "
+             f"(about {run * step_min} minutes)."]
+    if n == 0:
+        lines.append("This regime has not been followed by another evaluation yet, so there is no transition data for it.")
+    else:
+        lines.append(f"Persistence: of {n} evaluation{'s' if n != 1 else ''} that started in this regime, {stay} stayed in it "
+                     f"({stay / n:.0%}). " + ("It has been sticky so far." if stay / n >= 0.7 else
+                                             "It has changed often so far." if stay / n < 0.4 else "It has been moderately stable."))
+        moves = sorted(((c, k) for c, k in row.items() if c != cur), key=lambda x: -x[1])[:3]
+        if moves:
+            lines.append("When it changed, it went to " + "; ".join(f"{_rlabel(c)} {k} time{'s' if k != 1 else ''} ({k / n:.0%})"
+                                                                   for c, k in moves) + ".")
+        else:
+            lines.append("It has not changed into any other regime yet.")
+    judged = n >= MIN_TRANSITIONS
+    if not judged:
+        lines.append(f"Too few transitions to judge: {n} from this regime (at least {MIN_TRANSITIONS} needed). "
+                     "Read the numbers above as a description of today, not as odds.")
+    inv = (state or {}).get("invalidation") or {}
+    if inv.get("level") is not None:
+        lines.append(f"What would invalidate it: a {inv.get('rule')} at {inv['level']:,.2f}.")
+    else:
+        lines.append("What would invalidate it: no support or resistance level is set for this regime right now; "
+                     "a different classification at the next 5-minute evaluation would end it.")
+    return {"lines": lines, "judged": judged, "current": cur, "run": run, "from_current": n, "stayed": stay,
+            "decision_use": False, "note": "Interpretation of observed counts in this session only; not a forecast or a signal."}
+
+
 def intermarket(p: Any, tf: int = 5) -> dict[str, Any]:
     """NIFTY vs BANK NIFTY: % change from the first bar and correlation of bar returns."""
     series = {}

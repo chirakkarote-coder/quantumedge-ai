@@ -37,3 +37,14 @@ def test_catalogue_lists_all_strategies():
     c = views.catalogue()
     assert [s["strategy_id"] for s in c["strategies"]][:2] == ["S00", "S01"]
     assert len(c["strategies"]) == 14
+
+
+def test_transition_commentary_reads_the_current_row():
+    from qe.api.views import transition_commentary
+    h = [{"code": c} for c in [2, 2, 2, 14, 2, 2, 2]]
+    c = transition_commentary(h, {"invalidation": {"level": 26000.0, "rule": "5m close below nearest support zone"}})
+    text = " ".join(c["lines"])
+    assert "REG02" in text and "last 3 evaluations" in text
+    assert "of 5 evaluations that started in this regime, 4 stayed" in text and "REG14" in text
+    assert not c["judged"] and "Too few transitions" in text and "26,000.00" in text and c["decision_use"] is False
+    assert transition_commentary([], None)["judged"] is False

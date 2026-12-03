@@ -313,3 +313,16 @@ svg.spark { display: block; }
 .picker button.link { border: 0; background: none; color: var(--muted); text-decoration: underline; }
 .studio-h { margin: 8px 0 0; font-size: 15px; }
 .warnline { color: var(--warn, #d49a2a); margin: 0 0 6px; }
+
+/* market board (display only) */
+.th-sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; }
+th.num .th-sort { text-align: right; }
+.th-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.board-blocks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; }
+.board-chip { background: var(--bg); border-radius: 6px; padding: 4px 8px; font-size: 13px; }
+tr.atm-row td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.picker label { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+.picker input { font: inherit; padding: 5px 8px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; min-width: 0; max-width: 100%; }
+.commentary { border-left: 3px solid var(--ai, var(--accent)); padding: 6px 10px; margin: 8px 0; background: var(--bg); border-radius: 0 6px 6px 0; }
+.commentary h4 { margin: 0 0 4px; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.commentary ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }

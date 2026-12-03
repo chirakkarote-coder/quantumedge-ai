@@ -10,6 +10,7 @@ import {
   PositionSizing, ReleaseView, SafetyPanel, SecurityView, SentimentView, SystemHealth, TransitionMatrix, UNDERLYINGS,
 } from "./pages";
 import { IndicatorStudio } from "./studio";
+import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
@@ -37,6 +38,8 @@ const NAV: Section[] = [
   { id: "market", n: "02", icon: "📊", name: "Market Intelligence", items: [
     { name: "Global Markets", view: () => stack(<GlobalMarkets />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
     { name: "Indian Markets", view: (c) => <IndianMarkets focus={c.focus} /> },
+    { name: "Stocks, ETFs & Commodities", view: () => <MarketsBoard /> },
+    { name: "Market Breadth", view: () => <div className="grid two"><BreadthCard /></div> },
     { name: "Economic Calendar", view: () => <EconomicCalendar /> },
     { name: "News Intelligence", view: () => stack(<NewsPanel />, <div className="grid two"><Unavailable className="span2" status="NEEDS AI MODEL" title="Headline tagging and sentiment scoring" needs="A validated NLP model. Headlines are shown as links only and are never scored." phase="Phase 3" /></div>) },
     { name: "Sentiment Engine", view: () => <SentimentView /> },
@@ -52,6 +55,8 @@ const NAV: Section[] = [
   ] },
   { id: "options", n: "04", icon: "⚡", name: "Options Analytics", items: [
     { name: "Option Chain Pro", view: () => <MarketWs sub="Option chain" /> },
+    { name: "Index Options (monthly)", view: () => <OptionBoard group="index" /> },
+    { name: "Stock Options (monthly)", view: () => <OptionBoard group="stock" /> },
     ...["OI Analytics", "Volume Analytics", "Greeks Dashboard", "PCR Analytics", "Max Pain", "IV Analytics", "Liquidity Analytics"].map((s) => ({ name: s, view: (c: Ctx) => <OptionsPage key={s} sub={s} focus={c.focus} /> })),
   ] },
   { id: "strategy", n: "05", icon: "🎯", name: "Strategy Center", items: [
