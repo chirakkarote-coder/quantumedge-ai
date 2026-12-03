@@ -1,0 +1,63 @@
+# Data-quality rule thresholds for recorded sessions (spec section 3.2).
+# These are starting values to be tuned during Appendix E testing.
+# Bump rule_version whenever a value changes: every DQ report records it.
+
+rule_version = "dq-1.0.0"
+
+[session]
+market_open = "09:15:00"
+market_close = "15:30:00"
+pre_open_start = "09:00:00"
+# A session counts toward the M1 "5 recorded sessions" gate when the feed covered
+# at least this share of market hours.
+min_market_coverage = 0.95
+
+[completeness]
+max_incomplete_rate = 0.001          # FAIL above this share of records
+
+[freshness]
+# Age = process_ts - exchange_ts. LTT has 1 s resolution, so ages carry up to 1 s of rounding.
+index_max_age_ms = 5000              # DQ-04 Regime profile
+future_max_age_ms = 5000
+max_stale_rate_index = 0.01
+max_stale_rate_future = 0.05
+# A median age near +/-5h30m means the LTT time-zone assumption is wrong.
+clock_offset_alarm_ms = 3600000
+
+[accuracy]
+max_invalid_rate = 0.0005
+max_crossed_quotes = 0               # a crossed quote is never usable
+
+[consistency]
+max_basis_pct = 3.0                  # futures basis vs spot
+max_degraded_rate = 0.01
+
+[continuity]
+feed_silence_s = 2.0                 # whole-feed silence during market hours counts as a gap
+max_feed_gaps = 0
+expected_period_s_index = 1.0        # per-instrument gap = 2x expected period
+max_index_gap_s_total = 60.0         # WARN above this much index gap time in a session
+
+[duplicates]
+max_duplicate_rate = 0.01
+
+[instrument]
+max_unknown_rate = 0.0
+
+[outliers]
+window = 100
+sigma = 8.0
+max_quarantine_rate = 0.0005
+
+[source]
+max_reconnects_warn = 3
+max_reconnects_fail = 20
+max_rate_limited_warn = 5
+
+[chain]
+target_snapshot_age_s = 15.0         # spec 3.1 target
+max_late_share = 0.05
+
+[depth]
+max_unsorted_rate = 0.0
+max_crossed_book_rate = 0.0
