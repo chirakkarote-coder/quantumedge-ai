@@ -317,7 +317,7 @@ export function RegimeWs({ sub }: { sub: string }) {
             {sub === "ORACLE forecast" && <>
             <h4>ORACLE fan <Badge kind="warn">UNCALIBRATED</Badge></h4>
             <LineChart height={170} xFmt={(v) => `${v} m`} yFmt={(v) => fmt(v, 0)}
-              series={["p90", "p50", "p10"].map((k, i) => ({ name: k.toUpperCase(), color: "var(--c4)", dash: i !== 1, points: [{ x: 0, y: (data.forecasts?.[u] ?? [])[0]?.spot }, ...(data.forecasts?.[u] ?? []).filter((f: any) => f.horizon !== "close").map((f: any) => ({ x: f.horizon_min, y: f[k] }))] }))} />
+              series={["p90", "p50", "p10"].map((k, i) => ({ name: k.toUpperCase(), color: "var(--c4)", dash: i !== 1, bandTo: k === "p90" ? "P10" : undefined, points: [{ x: 0, y: (data.forecasts?.[u] ?? [])[0]?.spot }, ...(data.forecasts?.[u] ?? []).filter((f: any) => f.horizon !== "close").map((f: any) => ({ x: f.horizon_min, y: f[k] }))] }))} />
             <h4>ORACLE forecast <Badge kind="warn">UNCALIBRATED</Badge> <span className="muted small">random-walk baseline</span></h4>
             <Table dense cols={[
               { k: "horizon", label: "Horizon", r: (f) => f.horizon === "close" ? "close" : `${f.horizon} m` },

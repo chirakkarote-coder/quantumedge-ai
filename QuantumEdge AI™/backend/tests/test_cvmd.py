@@ -50,3 +50,19 @@ def test_entry_gate_rejects_non_real_provenance(cfg):
     c.ingest(obs(CE, t, ltp=100, bid=99.95, ask=100.05, prov=Provenance.SYNTHETIC))
     g = c.gate("DQ-07", CE, t)
     assert g.result == GateResult.BLOCKED and "DQ_PROVENANCE_SYNTHETIC" in g.reasons
+
+
+def test_freshness_uses_arrival_time_not_last_trade_time():
+    """DhanHQ's LTT is the last trade; a quote that just arrived is current even if the last trade was long ago."""
+    from qe.common.enums import Provenance
+    from qe.common.models import Instrument, Observation
+    from qe.config import get_config
+    from qe.p03_cvmd.service import CVMD
+    T = 1_796_360_000_000            # 2026-12-04 10:43 IST
+    u = {"NSE_IDX_NIFTY": Instrument("NSE_IDX_NIFTY", "13", "IDX_I", "NIFTY", "IDX")}
+    c = CVMD(get_config(), u)
+    c.ingest(Observation("NSE_IDX_NIFTY", exchange_ms=T - 30_000, receive_ms=T, process_ms=T, ltp=25000.05, provenance=Provenance.REAL))
+    g = c.gate("DQ-04", "NSE_IDX_NIFTY", T + 1000)
+    assert g.ok and g.age_ms == 1000
+    assert c.gate("DQ-04", "NSE_IDX_NIFTY", T + 6000).reasons == ["DQ_STALE"]
+    assert c.health(T + 1000)["clock"]["median_lag_ms"] == 30_000

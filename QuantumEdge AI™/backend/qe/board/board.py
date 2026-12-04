@@ -16,8 +16,8 @@ INDEX_OPTION_ORDER = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"]
 _FIELDS = ("ltp", "volume", "oi", "open", "high", "low", "close", "prev_close", "prev_oi", "bid", "ask")
 _MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 _SYMBOL = re.compile(r"^[A-Z0-9&\-]{1,20}$")
-UNAVAILABLE_NOTE = ("No segment data in this session. Start run.bat option 2 (LIVE) with this version: the "
-                    "recorder then subscribes the stocks, ETFs, MCX futures and monthly options.")
+UNAVAILABLE_NOTE = ("No segment data in this session. During market hours the app starts the DhanHQ recorder by "
+                    "itself, which streams the stocks, ETFs, MCX futures and monthly options.")
 
 
 class Board:

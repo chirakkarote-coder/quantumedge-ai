@@ -36,7 +36,7 @@ def test_transition_matrix_counts_consecutive_codes():
 def test_catalogue_lists_all_strategies():
     c = views.catalogue()
     assert [s["strategy_id"] for s in c["strategies"]][:2] == ["S00", "S01"]
-    assert len(c["strategies"]) == 14
+    assert len(c["strategies"]) == 16 and c["strategies"][-1]["strategy_id"] == "S15"
 
 
 def test_transition_commentary_reads_the_current_row():

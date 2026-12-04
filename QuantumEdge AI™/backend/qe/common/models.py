@@ -60,6 +60,13 @@ class Observation:
         return None
 
     @property
+    def quote_ms(self) -> int:
+        """When this state was last known: the time the packet arrived. DhanHQ's LTT is the time of
+        the last *trade*, which for an index or a quiet option can be many seconds old while the
+        quote itself is current, so freshness gates use arrival time (clock lag is tracked apart)."""
+        return self.receive_ms or self.exchange_ms
+
+    @property
     def age_ms(self) -> int:
         return self.process_ms - self.exchange_ms
 

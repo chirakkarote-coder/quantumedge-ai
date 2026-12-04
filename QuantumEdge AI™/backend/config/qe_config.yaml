@@ -83,6 +83,9 @@ strategy:
   min_select_score: 65
   min_net_rr: 1.5
   max_cost_share: 0.25
+  # Debit spread width in strikes. BANK NIFTY trades the monthly expiry, where a 2-strike spread
+  # barely moves in an intraday hold; a wider spread has more delta and still fits the premium cap.
+  spread_width_strikes: {NIFTY: 2, BANKNIFTY: 8}
   max_move_multiple: 1.2
   min_expected_hold_min: 3
   weights:

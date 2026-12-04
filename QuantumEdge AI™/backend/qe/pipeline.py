@@ -81,10 +81,12 @@ def _scale_payoff(pf: dict | None, qty: int) -> dict | None:
 class Platform:
     def __init__(self, cfg: Config, universe: dict[str, Instrument], session_date: date,
                  bus: EventBus | None = None, deterministic_seed: str | None = None,
-                 allow_synthetic: bool = False) -> None:
+                 allow_synthetic: bool = False, allow_modelled: bool = False) -> None:
         self.cfg = cfg
-        if allow_synthetic:
-            self.cfg = Config({**cfg, "allow_synthetic": True})
+        if allow_synthetic or allow_modelled:
+            # SYNTHETIC (simulator) or ESTIMATED (DhanHQ history with modelled bid/ask) data may pass
+            # REAL-only gates in research runs; every record keeps its own provenance label.
+            self.cfg = Config({**cfg, "allow_synthetic": allow_synthetic, "allow_modelled": allow_modelled})
         self.universe = universe
         self.session_date = session_date
         self.bus = bus or EventBus()

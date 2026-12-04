@@ -21,7 +21,7 @@ from ..context.dhan_quotes import IST, _latest_master, index_ids, market_open
 from .board import Board, read_option_stocks
 
 QUOTE_URL = "https://api.dhan.co/v2/marketfeed/quote"
-CACHE_OPEN_S = 60
+CACHE_OPEN_S = 10     # DhanHQ market quote: 1 request/s, 1,000 instruments each
 CACHE_CLOSED_S = 900
 MAX_PER_REQUEST = 1000
 MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master-detailed.csv"   # DhanHQ's public instrument list
@@ -205,7 +205,7 @@ class RestBoardService:
         except OSError:
             pass
         status = {**base, "status": "OK", "master": master.name,
-                  "message": ("Market open: DhanHQ quote snapshot, refreshed every minute. Start run.bat option 2 (LIVE) for streaming prices."
+                  "message": ("Market open: DhanHQ quote snapshot, refreshed every 10 seconds. The live feed streams faster once the recorder is running."
                               if base["market_open"] else
                               "Market closed: last prices of the previous session from the DhanHQ quote API (LAST CLOSE). OI change needs the live feed.")}
         return b, status

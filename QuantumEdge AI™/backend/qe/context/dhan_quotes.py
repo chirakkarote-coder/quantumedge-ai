@@ -18,7 +18,7 @@ from typing import Any, Callable
 from ..api import dhan_credentials as dc
 
 OHLC_URL = "https://api.dhan.co/v2/marketfeed/ohlc"
-CACHE_S = 60
+CACHE_S = 10
 IST = timezone(timedelta(hours=5, minutes=30))
 BASE = {"NIFTY": ("13", "NIFTY 50"), "BANKNIFTY": ("25", "NIFTY Bank")}
 
@@ -134,6 +134,6 @@ class DhanQuotes:
         except OSError:
             pass
         return {**base, "status": "OK", "rows": rows, "ids_note": ids_note,
-                "message": ("Market open: REST snapshot, refreshed every minute; the live feed is faster (run.bat option 2)."
+                "message": ("Market open: REST snapshot, refreshed every 10 seconds; the live feed is faster."
                             if base["market_open"] else "Market closed: last traded prices from the previous session."),
                 "change_note": "Change is against the 'close' DhanHQ reports in the OHLC block."}

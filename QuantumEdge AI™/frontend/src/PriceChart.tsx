@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CandlestickSeries, ColorType, createChart, HistogramSeries, IChartApi, ISeriesApi, LineSeries, LineStyle, UTCTimestamp } from "lightweight-charts";
 import { fmt, get, istTime } from "./api";
 import { barLength, dayPad, useChartWindow } from "./charts";
+import { Band, bandPts } from "./band";
 
 /** Chart intervals in seconds. 1, 5 and 15 minutes come from the main candle book; the others are
  * built from the recorded index prints (DhanHQ sends several prints a second while the market is open). */
@@ -38,6 +39,7 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
   const chart = useRef<IChartApi | null>(null);
   const S = useRef<Record<string, ISeriesApi<any>>>({});
   const fc = useRef<ISeriesApi<"Line">[]>([]);
+  const bands = useRef<{ bb?: Band; fc?: Band }>({});
   const [last, setLast] = useState<any>(null);
   const [iv, setIvState] = useState<number>(loadIv);
   const [info, setInfo] = useState<{ n: number; asOf?: number; first?: number; lastT?: number }>({ n: 0 });
@@ -60,6 +62,10 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
     const line = (color: string, pane = 0, extra: any = {}) =>
       c.addSeries(LineSeries, { color, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, ...extra }, pane);
     S.current.candles = c.addSeries(CandlestickSeries, { upColor: "#2e9e6a", downColor: "#d4553f", borderVisible: false, wickUpColor: "#2e9e6a", wickDownColor: "#d4553f" });
+    bands.current.bb = new Band("rgba(128,128,128,0.10)");
+    bands.current.fc = new Band("rgba(125,107,224,0.16)");
+    S.current.candles.attachPrimitive(bands.current.bb);
+    S.current.candles.attachPrimitive(bands.current.fc);
     S.current.bbu = line(C.bb, 0, { lineStyle: LineStyle.Dotted });
     S.current.bbl = line(C.bb, 0, { lineStyle: LineStyle.Dotted });
     S.current.ema20 = line(C.ema20, 0, { lineWidth: 2 });
@@ -102,6 +108,7 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
         const ser = (k: string) => (ind.t ?? []).map((t: number, i: number) => ind[k]?.[i] == null ? { time: T(t) } : { time: T(t), value: ind[k][i] });
         S.current.ema20.setData(ser("ema20")); S.current.ema50.setData(ser("ema50")); S.current.vwap.setData(ser("vwap"));
         S.current.bbu.setData(ser("bb_up")); S.current.bbl.setData(ser("bb_lo"));
+        bands.current.bb?.setData(bandPts((ind.t ?? []).map(T), ind.bb_up ?? [], ind.bb_lo ?? []));
         S.current.rsi.setData(ser("rsi")); S.current.macd.setData(ser("macd")); S.current.sig.setData(ser("macd_signal"));
         S.current.adx.setData(ser("adx")); S.current.dip.setData(ser("di_plus")); S.current.dim.setData(ser("di_minus"));
         S.current.vol.setData((ind.t ?? []).map((t: number, i: number) => ({ time: T(t), value: ind.volume?.[i] ?? 0 })));
@@ -122,6 +129,7 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
     ["p90", "p50", "p10"].forEach((k, i) => {
       fc.current[i].setData([{ time: T(pts[0].vintage_ms), value: pts[0].spot }, ...pts.map((p) => ({ time: T(p.valid_until_ms), value: p[k] }))]);
     });
+    bands.current.fc?.setData([{ time: T(pts[0].vintage_ms), hi: pts[0].spot, lo: pts[0].spot }, ...pts.map((p) => ({ time: T(p.valid_until_ms), hi: p.p90, lo: p.p10 }))]);
   }, [forecasts]);
 
   const sw = (c: string, dash = false) => <i className="sw" style={{ background: c, opacity: dash ? 0.7 : 1 }} />;

@@ -86,8 +86,8 @@ def mistakes(trades: list[dict]) -> dict[str, Any]:
 
 
 def _run_one(cfg, label: str, universe, d: date, events: Iterable, seed: str, allow_synthetic: bool,
-             stop: Callable[[], bool]) -> dict[str, Any]:
-    p = Platform(cfg, universe, d, deterministic_seed=seed, allow_synthetic=allow_synthetic)
+             stop: Callable[[], bool], allow_modelled: bool = False) -> dict[str, Any]:
+    p = Platform(cfg, universe, d, deterministic_seed=seed, allow_synthetic=allow_synthetic, allow_modelled=allow_modelled)
     n = 0
     for ts, kind, item in events:
         if stop():
@@ -139,9 +139,11 @@ class BacktestJobs:
                 sdir = self.data_dir / "sessions" / s
                 man = load_manifest(sdir)
                 d = date.fromisoformat(man.get("trading_date") or s[:10])
-                job["runs"].append(_run_one(cfg, f"Recorded {s}" + (" (simulated)" if man.get("simulated") else ""),
+                hist = man.get("source") == "DHANHQ_HISTORY"
+                job["runs"].append(_run_one(cfg, (f"DhanHQ history {s} (1-minute candles, modelled bid/ask)" if hist else f"Recorded {s}")
+                                            + (" (simulated)" if man.get("simulated") else ""),
                                             load_universe(sdir), d, iter_session(sdir), f"bt/{s}",
-                                            bool(man.get("simulated")), stop))
+                                            bool(man.get("simulated")), stop, allow_modelled=bool(man.get("modelled_spreads"))))
                 job["done"] += 1
             for sm in job["sims"]:
                 seed = int(sm.get("seed", 7))
@@ -173,6 +175,9 @@ class BacktestJobs:
         out["decision_use"] = False
         out["note"] = ("Results from SYNTHETIC days test the machinery only and are not evidence of an edge."
                        if any("SYNTHETIC" in r["provenance"] for r in runs) else
+                       "Includes DhanHQ history days: real 1-minute prices with MODELLED bid/ask, so fills and costs are estimates. "
+                       "Treat results as indicative; under 30 closed trades is not evidence of an edge."
+                       if any("ESTIMATED" in r["provenance"] for r in runs) else
                        "Paper fills on recorded quotes; one session is not evidence of an edge.")
         return out
 

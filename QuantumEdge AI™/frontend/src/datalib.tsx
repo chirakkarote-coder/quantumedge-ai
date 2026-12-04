@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { fmt, post, usePoll } from "./api";
 import { LineChart, timeFmt } from "./charts";
-import { Badge, Card, Empty, Tile } from "./ui";
+import { Badge, Card, Empty, Table, Tile } from "./ui";
 import { SortTable } from "./board";
 
 const errText = (e: any) => String(e?.message || e).replace(/^\d+ /, "").replace(/^\{"detail":"(.*)"\}$/, "$1");
@@ -57,7 +57,7 @@ function RecordedDays({ data, reload }: { data: any; reload: () => void }) {
               <tr>
                 <td>{dayName(s.trading_date)}</td>
                 <td className="mono small">{s.name}</td>
-                <td>{s.recording ? <Badge kind="ok">RECORDING</Badge> : s.simulated ? <Badge kind="synthetic">SIMULATED</Badge> : <Badge kind="info">DhanHQ</Badge>}</td>
+                <td>{s.recording ? <Badge kind="ok">RECORDING</Badge> : s.simulated ? <Badge kind="synthetic">SIMULATED</Badge> : s.source === "DHANHQ_HISTORY" ? <Badge kind="warn" title="DhanHQ 1-minute candles with modelled bid/ask">HISTORY</Badge> : <Badge kind="info">DhanHQ</Badge>}</td>
                 <td>{s.recording ? <span className="small muted">After the day closes</span> : s.csv ? <><Badge kind={s.csv.current ? "ok" : "warn"}>{s.csv.current ? "SAVED" : "OUT OF DATE"}</Badge> <span className="small muted">{Object.keys(s.csv.files).length} files</span></> : <Badge kind="muted">NOT YET</Badge>}</td>
                 <td>{s.replayable && !s.recording ? <><button className="link" onClick={() => replay(s.name, 0)}>To the end</button> · <button className="link" onClick={() => replay(s.name, 60)}>60×</button> · <button className="link" onClick={() => replay(s.name, 1)}>Real time</button></> : "—"}</td>
                 <td>{!s.recording && <button className="link" onClick={() => exp(s.name)}>{s.csv ? "Export again" : "Export CSV"}</button>}{s.csv && <> · <button className="link" onClick={() => setOpen(open === s.name ? null : s.name)}>{open === s.name ? "Hide files" : "Files"}</button></>}</td>
@@ -174,6 +174,40 @@ function FetchOptions({ data, reload }: { data: any; reload: () => void }) {
   );
 }
 
+/** Build replayable, backtestable days from DhanHQ history (1-minute candles and expired options). */
+function HistoryDays({ reload }: { reload: () => void }) {
+  const { data, reload: again } = usePoll<any>("/api/datalib/history_days", 4000);
+  const [us, setUs] = useState(["NIFTY", "BANKNIFTY"]);
+  const [from, setFrom] = useState(daysAgo(7));
+  const [to, setTo] = useState(daysAgo(1));
+  const [msg, setMsg] = useState<string | null>(null);
+  const toggle = (u: string) => setUs(us.includes(u) ? us.filter((x) => x !== u) : [...us, u]);
+  const go = async () => {
+    try { await post("/api/datalib/history_days", { underlyings: us, from_date: from, to_date: to }); setMsg("Building; each finished day appears in Recorded days, ready to replay or backtest."); again(); setTimeout(reload, 5000); }
+    catch (e) { setMsg(errText(e)); }
+  };
+  const jobs = data?.jobs ?? [];
+  return (
+    <Card title="Backtest days from DhanHQ history" right={<Badge kind="warn">MODELLED BID/ASK</Badge>}>
+      <div className="picker">
+        <label><input type="checkbox" checked={us.includes("NIFTY")} onChange={() => toggle("NIFTY")} /> NIFTY (weekly expiry)</label>
+        <label><input type="checkbox" checked={us.includes("BANKNIFTY")} onChange={() => toggle("BANKNIFTY")} /> BANK NIFTY (monthly expiry)</label>
+        <label>From <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label>To <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <button className="chip" onClick={go} disabled={!us.length}>Build days</button>
+      </div>
+      {msg && <p className="small">{msg}</p>}
+      {jobs.length > 0 && <Table dense cols={[
+        { k: "s", label: "Started", r: (j) => at(new Date(j.started * 1000).toISOString()) }, { k: "spec", label: "Days", r: (j) => `${j.spec.underlyings.join(", ")} · ${j.spec.from} to ${j.spec.to}` },
+        { k: "st", label: "State", r: (j) => <Badge kind={j.state === "FINISHED" ? "ok" : j.state === "RUNNING" ? "info" : "warn"}>{j.state}</Badge> },
+        { k: "p", label: "Progress", r: (j) => `${j.done} / ${j.total}` }, { k: "d", label: "Days built", r: (j) => j.sessions.join(", ") || "—" },
+        { k: "e", label: "Notes", r: (j) => <span className="small">{[j.error, ...(j.errors ?? []).slice(-3)].filter(Boolean).join(" · ") || "—"}</span> },
+      ]} rows={jobs} />}
+      <p className="small muted">For each past trading day this fetches the index's 1-minute candles, the expired option prices ATM−10 to ATM+10 (calls and puts, near expiry) and, while the contract is still listed, the near-month futures, then writes a day in the recorder's format. About 45 DhanHQ requests per day and index (well under the 100,000 a day allowed). The bid/ask is modelled around each 1-minute close (0.3% near ATM, up to 1% far out), so these days test the rules on real prices but are not as precise as a recorded day. They are labelled HISTORY everywhere.</p>
+    </Card>
+  );
+}
+
 function Jobs({ jobs, reload }: { jobs?: any[]; reload: () => void }) {
   if (!jobs?.length) return null;
   return (
@@ -200,11 +234,12 @@ export function DataLibrary() {
       <RecordedDays data={data} reload={reload} />
       <FetchCandles data={data} reload={reload} />
       <FetchOptions data={data} reload={reload} />
+      <HistoryDays reload={reload} />
       <Jobs jobs={data?.jobs} reload={reload} />
       <FileList title="Fetched candles (data/csv/history)" files={data?.history} note="One file per instrument and fetch. Columns: time_ist, epoch_s, open, high, low, close, volume, oi." />
       <FileList title="Fetched option prices (data/csv/options_history)" files={data?.options_history} note="Columns: time_ist, epoch_s, strike_ref (ATM, ATM+1…), type, strike, spot, open, high, low, close, volume, oi, iv." />
       <FileList title="Saved quote snapshots (data/csv/quotes)" files={data?.quotes} previewCol="ltp" note="Every DhanHQ quote snapshot the app fetched, one file per day. When DhanHQ can't be reached, the app shows the newest snapshot saved here, marked SAVED." />
-      <p className="small muted">Fetched candles and option prices are for charts and research. Replay needs a recorded day, because the decision pipeline needs full option chain quotes that DhanHQ's history does not provide.</p>
+      <p className="small muted">Fetched candles and option prices are CSV files for charts and research. To replay or backtest past days, use "Backtest days from DhanHQ history" above: it turns DhanHQ's history into full days the decision pipeline can run.</p>
     </div>
   );
 }

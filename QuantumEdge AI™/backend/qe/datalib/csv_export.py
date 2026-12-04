@@ -213,7 +213,7 @@ def list_sessions(data_dir: Path) -> list[dict[str, Any]]:
             info = json.loads((out_dir(data_dir, d) / "export.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
-        out.append({"name": d.name, "trading_date": m.get("trading_date") or d.name[:10], "simulated": bool(m.get("simulated")),
+        out.append({"name": d.name, "trading_date": m.get("trading_date") or d.name[:10], "simulated": bool(m.get("simulated")), "source": m.get("source"),
                     "recording": rec, "counts": m.get("counts"), "replayable": (d / "universe.json").exists(),
                     "csv": None if not info else {"folder": str(out_dir(data_dir, d).relative_to(csv_root(data_dir))).replace("\\", "/"),
                                                   "files": info.get("files", {}), "exported": info.get("exported"),

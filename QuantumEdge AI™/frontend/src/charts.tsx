@@ -4,7 +4,7 @@ import { fmt, inr } from "./api";
 /* Small dependency-free SVG charts (light and dark via CSS variables). */
 
 export type Pt = { x: number; y: number | null | undefined };
-export type Series = { name: string; color: string; points: Pt[]; dash?: boolean; width?: number; fillZero?: boolean; step?: boolean };
+export type Series = { name: string; color: string; points: Pt[]; dash?: boolean; width?: number; fillZero?: boolean; step?: boolean; bandTo?: string; bandColor?: string };
 export type RefLine = { x?: number; y?: number; label: string; color?: string; dash?: boolean };
 
 /* ---------- intraday chart window: market open to close (default) or 09:00 to 16:00 ---------- */
@@ -137,6 +137,16 @@ export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt 
         ))}
         {(timeAxis ? timeTicks(x0, x1, Math.max(2, Math.floor(W / 70))) : ticks(x0, x1, Math.max(2, Math.floor(W / 110)))).map((v) => <text key={`x${v}`} x={sx(v)} y={H - 8} className="tk" textAnchor="middle">{xFmt(v)}</text>)}
         {zero && y0 < 0 && y1 > 0 && <line x1={L} x2={W - R} y1={sy(0)} y2={sy(0)} className="zero" />}
+        {series.filter((s) => s.bandTo).map((s) => {
+          const o = series.find((x) => x.name === s.bandTo);
+          if (!o) return null;
+          const lo = new Map(o.points.filter((p) => p.y != null).map((p) => [p.x, p.y as number]));
+          const pts = s.points.filter((p) => p.y != null && lo.has(p.x));
+          if (pts.length < 2) return null;
+          const d = pts.map((p, i) => `${i ? "L" : "M"}${sx(p.x)},${sy(p.y as number)}`).join("") +
+            [...pts].reverse().map((p) => `L${sx(p.x)},${sy(lo.get(p.x)!)}`).join("") + "Z";
+          return <path key={`b${s.name}`} d={d} fill={s.bandColor ?? s.color} fillOpacity={0.16} stroke="none" />;
+        })}
         {series.filter((s) => s.fillZero).map((s) => {
           const pts = s.points.filter((p) => p.y != null);
           if (pts.length < 2) return null;

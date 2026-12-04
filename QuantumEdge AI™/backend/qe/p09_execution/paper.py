@@ -137,7 +137,7 @@ class FillModel:
 
         def executable(leg: OrderLeg) -> tuple[float, int] | None:
             q = quotes.get(leg.instrument_id)
-            if q is None or q.bid is None or q.ask is None or now_ms - q.exchange_ms > max_age:
+            if q is None or q.bid is None or q.ask is None or now_ms - q.quote_ms > max_age:
                 return None
             tick = 0.05
             slip = self.cfg.execution["slippage_ticks"] * tick if fast_market else 0.0
@@ -189,8 +189,8 @@ class FillModel:
              "qty": qty, "price": px, "fill_ms": now_ms, "label": "PAPER_FILL",
              "fill_model_version": self.version, "fast_market_slippage": fast,
              "quote": {"bid": q.bid, "ask": q.ask, "bid_qty": q.bid_qty, "ask_qty": q.ask_qty,
-                       "exchange_ms": q.exchange_ms, "provenance": q.provenance.value},
-             "quote_age_ms": now_ms - q.exchange_ms}
+                       "exchange_ms": q.exchange_ms, "receive_ms": q.quote_ms, "provenance": q.provenance.value},
+             "quote_age_ms": now_ms - q.quote_ms}
         leg.fills.append(f)
         self.ledger.add(f)
         return f
@@ -209,7 +209,7 @@ class ExitManager:
             q = quotes.get(leg["instrument_id"])
             if q is None or q.bid is None or q.ask is None:
                 return None, None
-            age = now_ms - q.exchange_ms
+            age = now_ms - q.quote_ms
             worst_age = max(worst_age, age)
             total += q.bid if leg["side"] == "BUY" else -q.ask
             pos.last_valid_bids[leg["instrument_id"]] = q.bid if leg["side"] == "BUY" else q.ask

@@ -169,14 +169,14 @@ class StrategyService:
         max_q = self.cfg.cvmd["profiles"]["DQ-06"]["max_age_ms"]
         chain = ctx.chains.get(expiry)
         row: ChainRow | None = chain.row(strike, kind) if chain else None
-        if obs and obs.bid and obs.ask and ctx.now_ms - obs.exchange_ms <= max_q:
+        if obs and obs.bid and obs.ask and ctx.now_ms - obs.quote_ms <= max_q:
             g = obs.greeks or {}
             return Quote(inst.instrument_id, strike, kind, expiry, obs.bid, obs.ask, obs.bid_qty,
                          obs.ask_qty, obs.iv or (row.iv if row else None),
                          g.get("delta", row.delta if row else None), g.get("gamma", row.gamma if row else None),
                          g.get("theta", row.theta if row else None), g.get("vega", row.vega if row else None),
                          row.oi if row else obs.oi, row.volume if row else obs.volume,
-                         ctx.now_ms - obs.exchange_ms, "CVMD", obs.provenance.value,
+                         ctx.now_ms - obs.quote_ms, "CVMD", obs.provenance.value,
                          inst.lot_size, inst.tick_size)
         if row and row.bid and row.ask:
             return Quote(inst.instrument_id, strike, kind, expiry, row.bid, row.ask, row.bid_qty,
@@ -209,7 +209,8 @@ class StrategyService:
                              ctx.underlying, s.direction, r.as_of_ms, r.regime_code,
                              [f.forecast_id for f in ctx.forecasts])
 
-        enabled = [s for s in CATALOGUE.values() if s.enabled]
+        enabled = [s for s in CATALOGUE.values() if s.enabled
+                   and (s.underlyings is None or ctx.underlying in s.underlyings)]
         code = r.candidate_code or r.regime_code
         # Regime Commander: strategies whose eligibility list holds the regime.
         for s in enabled:
@@ -278,7 +279,8 @@ class StrategyService:
             bad.append("CON_DELTA")
         if expiry_day and not itm_or_atm:
             bad.append("CON_EXPIRY_DAY_OTM")
-        if q.provenance not in ("REAL", "DERIVED") and not self.cfg.get("allow_synthetic"):
+        if q.provenance not in ("REAL", "DERIVED") and not self.cfg.get("allow_synthetic") and not (
+                q.provenance == "ESTIMATED" and self.cfg.get("allow_modelled")):
             bad.append("CON_PROVENANCE")
         return bad
 
@@ -440,7 +442,8 @@ class StrategyService:
         legs = [Leg(q_long.instrument_id, "BUY", kind, q_long.strike, expiry, q_long.lot_size,
                     q_long.bid, q_long.ask, q_long.delta, q_long.iv)]
         if s.structure in ("BULL_CALL_SPREAD", "BEAR_PUT_SPREAD"):
-            short_strike = q_long.strike + (2 * step if kind == "CE" else -2 * step)
+            nw = int((cfg.strategy.get("spread_width_strikes") or {}).get(ctx.underlying, 2))
+            short_strike = q_long.strike + (nw * step if kind == "CE" else -nw * step)
             q_short = self.quote(ctx, expiry, short_strike, kind)
             if q_short is None or not q_short.bid:
                 c.gate("G08", False, "CON_SHORT_LEG_UNAVAILABLE")
@@ -466,6 +469,15 @@ class StrategyService:
             marks={"spot": spot, "target": spot + c.direction * dS_t, "stop": spot - c.direction * dS_s,
                    "invalidation": invalidation},
             basis=(fs.ctx.get("fut_close") or spot) - spot)
+
+        # One lot must fit the aggregate premium-at-risk cap, or risk will always reject it (BANK NIFTY
+        # monthly ATM options cost more than the cap); rank only candidates that can be traded.
+        rk = cfg.risk
+        cap = rk["paper_capital"] * rk["aggregate_premium_at_risk_pct"] / 100
+        lot_premium = sum(l.ref_ask * l.lot_size for l in legs if l.side == "BUY") - \
+            sum(l.ref_bid * l.lot_size for l in legs if l.side == "SELL")
+        eco["premium_per_lot"] = round(lot_premium, 2)
+        c.gate("RISK_FIT", lot_premium <= cap, "STR_PREMIUM_ABOVE_CAP", premium_per_lot=round(lot_premium, 2), cap=cap)
 
         rr = eco.get("net_rr")
         cost_share = eco.get("cost_share")

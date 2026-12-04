@@ -482,7 +482,7 @@ export function Marketplace() {
   if (!data) return <Empty>Loading…</Empty>;
   return (
     <div className="grid two">
-      <Card title="Strategy catalogue (S00–S13)" className="span2">
+      <Card title="Strategy catalogue (S00–S15)" className="span2">
         <Table dense cols={[
           { k: "strategy_id", label: "ID" }, { k: "name", label: "Strategy" }, { k: "structure", label: "Structure" }, { k: "direction", label: "Direction" },
           { k: "status", label: "Status", r: (s) => <Badge kind={s.status === "ENABLED" ? "ok" : s.status === "CONFIRMATION" ? "info" : s.status === "ALWAYS" ? "muted" : "warn"}>{s.status}</Badge> },

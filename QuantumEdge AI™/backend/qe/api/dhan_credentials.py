@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -151,7 +152,17 @@ def save_fred_key(env_path: Path, key: str, example: Path | None = None) -> None
     write_env(env_path, {"FRED_API_KEY": key}, example)
 
 
+_quote_gate = threading.Lock()
+_quote_last = [0.0]
+
+
 def _default_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
+    if "/marketfeed/" in url:                 # DhanHQ: one market-quote request per second, app-wide
+        with _quote_gate:
+            wait = _quote_last[0] + 1.05 - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            _quote_last[0] = time.monotonic()
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:

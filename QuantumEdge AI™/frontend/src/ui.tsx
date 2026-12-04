@@ -72,6 +72,7 @@ export const REASONS: Record<string, string> = {
   ENT_UNDERLYING_MOVED: "The index moved too far since the signal",
   ECO_RR: "Reward-to-risk is too low",
   ECO_COST_SHARE: "Costs would take more than 25% of the expected reward",
+  STR_PREMIUM_ABOVE_CAP: "One lot costs more than the 2% premium-at-risk cap (a spread fits it)",
   ECO_HOLD_TOO_SHORT: "Expected holding time is too short to cover costs",
   CON_ACTIVITY: "The option is not trading actively enough",
   CON_DELTA: "No strike with a suitable delta",

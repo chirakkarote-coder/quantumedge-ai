@@ -322,6 +322,9 @@ def _market(src: Src, u: str) -> tuple[list[dict], Any]:
     if h:
         out.append(L("Data", f"Market data {h.get('result', '—')}; last update {_f((h.get('age_ms') or 0) / 1000, 1)} s before the shown time.",
                      "pos" if h.get("result") in ("VALID", "PASS") else "warn", ts))
+    ck = (st.get("data_health") or {}).get("clock") or {}
+    if ck.get("note"):
+        out.append(L("Clock", ck["note"], "warn", ts))
     bl, _ = _breadth(src, u)
     out += bl[:1]
     sl, _ = _strategy(src, u)

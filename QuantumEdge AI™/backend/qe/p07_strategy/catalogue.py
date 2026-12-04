@@ -15,6 +15,7 @@ class StrategyDef:
     status: str             # ENABLED, CONFIRMATION, PHASE2, PROHIBITED, ALWAYS
     hold_min: int = 15      # expected hold in minutes (starting value)
     needs_pullback: bool = False
+    underlyings: tuple[str, ...] | None = None   # None = every underlying
 
     @property
     def enabled(self) -> bool:
@@ -36,6 +37,13 @@ CATALOGUE: dict[str, StrategyDef] = {s.sid: s for s in [
     StrategyDef("S11", "Iron condor / iron fly", "IRON_CONDOR", 0, (13, 14, 17), "PHASE2", 60),
     StrategyDef("S12", "Long straddle / strangle", "LONG_STRADDLE", 0, (16, 17), "PHASE2", 30),
     StrategyDef("S13", "Credit spread", "CREDIT_SPREAD", 0, (3, 9, 15), "PHASE2", 60),
+    # BANK NIFTY trades its monthly expiry (Manoj, 3 Dec 2026). One lot of a monthly ATM option costs more than
+    # the 2% premium-at-risk cap, so single options are always cut by risk; these defined-risk debit spreads fit it.
+    # Added 4 Dec 2026 at Manoj's request; unvalidated until back-tested on recorded BANK NIFTY days.
+    StrategyDef("S14", "BANK NIFTY bull call spread (monthly)", "BULL_CALL_SPREAD", 1, (1, 2, 3, 5, 6, 18), "ENABLED", 30,
+                underlyings=("BANKNIFTY",)),
+    StrategyDef("S15", "BANK NIFTY bear put spread (monthly)", "BEAR_PUT_SPREAD", -1, (7, 8, 9, 11, 12, 19), "ENABLED", 30,
+                underlyings=("BANKNIFTY",)),
 ]}
 
 PROHIBITED = ("NAKED_SHORT", "RATIO_SPREAD", "SYNTHETIC_FUTURE", "OPTION_PLUS_FUTURE")

@@ -111,7 +111,8 @@ class Runner:
             d = date.fromisoformat(manifest.get("trading_date") or req.session[:10])
             platform = Platform(cfg, load_universe(sdir), d, bus=self.bus,
                                 deterministic_seed=f"replay/{req.session}",
-                                allow_synthetic=bool(manifest.get("simulated")))
+                                allow_synthetic=bool(manifest.get("simulated")),
+                                allow_modelled=bool(manifest.get("modelled_spreads")))
             events = iter_session(sdir)
             label = f"Replay of recorded session {req.session}" + (" (simulated)" if manifest.get("simulated") else "")
         elif req.mode == "live":
@@ -299,7 +300,7 @@ def sessions() -> dict:
                 m = load_manifest(d)
                 items.append({"name": d.name, "trading_date": m.get("trading_date"),
                               "recording": (d / "observations.jsonl").exists() and not m.get("closed"),
-                              "simulated": bool(m.get("simulated")), "counts": m.get("counts")})
+                              "simulated": bool(m.get("simulated")), "counts": m.get("counts"), "source": m.get("source")})
     return {"data_dir": str(DATA_DIR), "sessions": items, "scripts": sorted(SCRIPTS)}
 
 
@@ -315,7 +316,7 @@ def market() -> dict:
                 o = p.cvmd.latest.get(iid) if iid else None
                 if o:
                     quotes.append({"instrument_id": iid, "ltp": o.ltp, "bid": o.bid, "ask": o.ask,
-                                   "volume": o.volume, "oi": o.oi, "age_ms": now - o.exchange_ms,
+                                   "volume": o.volume, "oi": o.oi, "age_ms": now - o.quote_ms, "trade_ms": o.exchange_ms,
                                    "provenance": o.provenance.value, "quality": o.quality.value})
         chains = []
         for (u, e), ch in p.cvmd.chains.items():
@@ -1252,7 +1253,33 @@ def datalib_fetch_options(body: OptionsIn) -> dict:
 @app.post("/api/datalib/jobs/{jid}/stop", dependencies=[Depends(_local_only)])
 def datalib_job_stop(jid: str) -> dict:
     history_jobs.stop(jid)
+    history_days.stop(jid)
     return {"ok": True}
+
+
+from ..datalib import history_session as hsess  # noqa: E402
+
+history_days = hsess.HistorySessions(ENV_FILE, DATA_DIR)
+
+
+class HistoryDaysIn(BaseModel):
+    underlyings: list[str] = ["NIFTY", "BANKNIFTY"]
+    from_date: str
+    to_date: str
+
+
+@app.post("/api/datalib/history_days", dependencies=[Depends(_local_only)])
+def datalib_history_days(body: HistoryDaysIn) -> dict:
+    """Build replayable days from DhanHQ history (1-minute index candles + expired options, modelled bid/ask)."""
+    try:
+        return history_days.start(body.underlyings, body.from_date, body.to_date)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@app.get("/api/datalib/history_days")
+def datalib_history_days_list() -> dict:
+    return {"jobs": history_days.list()}
 
 
 

@@ -47,6 +47,7 @@ class CVMD:
         self.counters: dict[str, int] = defaultdict(int)
         self.gaps: list[dict] = []
         self.last_update: dict[str, int] = {}
+        self.clock_lag: deque = deque(maxlen=300)      # receive_ms - exchange_ms (LTT) on index ticks
 
     # ---- validation -------------------------------------------------------
     def ingest(self, obs: Observation) -> Observation:
@@ -88,6 +89,8 @@ class CVMD:
             if not in_window(obs.exchange_ms, self.cfg.session["open"], self.cfg.session["close"]):
                 reasons.append("DQ_OUTSIDE_SESSION")
             self._continuity(obs)
+            if inst.kind == "IDX" and obs.receive_ms and obs.exchange_ms:
+                self.clock_lag.append(obs.receive_ms - obs.exchange_ms)
 
         obs.quality = quality
         obs.quality_reasons = reasons
@@ -148,9 +151,10 @@ class CVMD:
         prov = obs.provenance.value
         # The simulator's SYNTHETIC data is allowed through REAL-only gates only
         # when explicitly running a simulation; the label stays on every record.
-        if prov not in allowed and not (prov == "SYNTHETIC" and self.cfg.get("allow_synthetic")):
+        if prov not in allowed and not (prov == "SYNTHETIC" and self.cfg.get("allow_synthetic")) \
+                and not (prov == "ESTIMATED" and self.cfg.get("allow_modelled")):
             reasons.append(f"DQ_PROVENANCE_{prov}")
-        age = now_ms - obs.exchange_ms
+        age = now_ms - obs.quote_ms
         if prof.get("max_age_ms") is not None and age > prof["max_age_ms"]:
             reasons.append("DQ_STALE")
         if obs.quality not in (Quality.VALID, Quality.DEGRADED):
@@ -175,6 +179,12 @@ class CVMD:
         for und in self.cfg.markets["underlyings"]:
             g = self.gate("DQ-04", f"NSE_IDX_{und}", now_ms)
             out[und] = {"result": g.result.value, "age_ms": g.age_ms, "reasons": g.reasons}
+        lag = sorted(self.clock_lag)
+        med = lag[len(lag) // 2] if lag else None
+        out["clock"] = {"median_lag_ms": med, "samples": len(lag),
+                        "note": None if med is None or abs(med) < 60_000 else
+                        "This PC's clock and DhanHQ's trade times differ by more than a minute: sync the Windows clock "
+                        "(Settings > Time & language > Sync now)."}
         out["counters"] = dict(self.counters)
         out["rule_version"] = RULE_VERSION
         return out

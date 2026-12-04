@@ -8,6 +8,7 @@ import {
 import { fmt, istTime, usePoll } from "./api";
 import { Badge, Card, Empty, Table } from "./ui";
 import { LineChart, barLength, dayPad, useChartWindow } from "./charts";
+import { Band, BandPt } from "./band";
 
 const IST_OFFSET_S = 19800;
 const T = (ms: number) => (ms / 1000 + IST_OFFSET_S) as UTCTimestamp;
@@ -18,14 +19,16 @@ type Pane = { label: string; lines: Line[]; refs?: { price: number; title: strin
 type Extra = { label: string; color: string; points: { t: number; price: number }[]; dashed?: boolean };
 type Mark = { t: number; above: boolean; color: string; text: string; shape?: "arrowUp" | "arrowDown" | "circle" };
 type PLine = { price: number; title: string; color: string; dashed?: boolean };
+/** Shaded area between two lines: hi/lo values on `time` (default the bar times); color2 where lo > hi. */
+type BandSpec = { hi: (number | null)[] | { t: number; price: number }[]; lo: (number | null)[] | { t: number; price: number }[]; time?: number[]; color: string; color2?: string };
 
 /** One lightweight-charts canvas: candles, overlays, extra lines, markers, price lines and lower panes. */
-export function StudyChart({ d, overlays = [], panes = [], extras = [], marks = [], plines = [], height = 300 }: {
-  d: any; overlays?: Line[]; panes?: Pane[]; extras?: Extra[]; marks?: Mark[]; plines?: PLine[]; height?: number;
+export function StudyChart({ d, overlays = [], panes = [], extras = [], marks = [], plines = [], bands = [], height = 300 }: {
+  d: any; overlays?: Line[]; panes?: Pane[]; extras?: Extra[]; marks?: Mark[]; plines?: PLine[]; bands?: BandSpec[]; height?: number;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const cw = useChartWindow();
-  const sig = JSON.stringify([cw, d?.t?.length, d?.close?.[d.close.length - 1], overlays.map((o) => o.key), panes.map((p) => p.lines.map((l) => l.key)), extras.length, marks.length, plines.length]);
+  const sig = JSON.stringify([cw, d?.t?.length, d?.close?.[d.close.length - 1], overlays.map((o) => o.key), panes.map((p) => p.lines.map((l) => l.key)), extras.length, marks.length, plines.length, bands.length]);
   useEffect(() => {
     if (!el.current || !d?.t?.length) return;
     const css = getComputedStyle(document.documentElement);
@@ -41,6 +44,19 @@ export function StudyChart({ d, overlays = [], panes = [], extras = [], marks = 
     const pad = dayPad(d.t, barLength(d.t), cw);
     candles.setData([...d.t.map((t: number, i: number) => ({ time: T(t), open: d.open[i], high: d.high[i], low: d.low[i], close: d.close[i] })),
       ...pad.map((t) => ({ time: T(t) }))].sort((a: any, b: any) => a.time - b.time));
+    bands.forEach((b) => {
+      const band = new Band(b.color, b.color2);
+      candles.attachPrimitive(band);
+      let pts: BandPt[];
+      if (b.hi.length && typeof b.hi[0] === "object" && b.hi[0] !== null) {
+        const lo = new Map((b.lo as { t: number; price: number }[]).map((p) => [p.t, p.price]));
+        pts = (b.hi as { t: number; price: number }[]).filter((p) => lo.has(p.t)).map((p) => ({ time: T(p.t), hi: p.price, lo: lo.get(p.t)! }));
+      } else {
+        const tt = b.time ?? d.t;
+        pts = tt.map((t: number, i: number) => ({ time: T(t), hi: (b.hi as any)[i], lo: (b.lo as any)[i] })).filter((p: any) => p.hi != null && p.lo != null);
+      }
+      band.setData(pts.sort((a, b2) => (a.time as number) - (b2.time as number)).filter((p, i, a) => i === 0 || p.time !== a[i - 1].time));
+    });
     overlays.forEach((l) => c.addSeries(LineSeries, opts(l)).setData(ser(l)));
     extras.forEach((x) => {
       const pts = [...x.points].sort((a, b) => a.t - b.t).filter((p, i, a) => i === 0 || p.t !== a[i - 1].t);
@@ -152,7 +168,8 @@ function FamilyPanel({ f, d, u }: { f: typeof FAMILIES[number]; d: any; u: strin
   return (
     <Card title={`${f.fam} · ${f.picks.length} indicators`} className="span2">
       <Picker picks={f.picks} sel={sel} setSel={setSel} />
-      <StudyChart d={d} overlays={overlays} panes={panes} marks={marks} extras={extras} plines={plines} height={260} />
+      <StudyChart d={d} overlays={overlays} panes={panes} marks={marks} extras={extras} plines={plines} height={260}
+        bands={sel.includes("bbu") && sel.includes("bbl") ? [{ hi: d.series?.bb_up ?? [], lo: d.series?.bb_lo ?? [], color: "rgba(128,128,128,0.12)" }] : []} />
       <Commentary lines={d.commentary?.[f.fam]} asOf={lastT(d)} />
       <p className="small muted">{f.note} {f.fam === "Structure" && st.sequence ? `Swing sequence ${st.sequence.replace("_", ", ")}; trend ${st.trend}.` : ""}</p>
     </Card>
@@ -215,7 +232,9 @@ function ForecastFamily({ f, d, u, sel, setSel }: any) {
   return (
     <Card title={`Forecast · ${f.picks.length} indicators`} className="span2" right={<Badge kind="warn">UNCALIBRATED</Badge>}>
       <Picker picks={f.picks} sel={sel} setSel={setSel} />
-      {!fc.length ? <Empty>No ORACLE forecast yet.</Empty> : <StudyChart d={d} extras={extras} height={260} />}
+      {!fc.length ? <Empty>No ORACLE forecast yet.</Empty> : <StudyChart d={d} extras={extras} height={260}
+        bands={[{ hi: [{ t: fc[0].vintage_ms, price: fc[0].spot }, ...fc.map((x: any) => ({ t: x.valid_until_ms, price: x.p90 }))],
+                  lo: [{ t: fc[0].vintage_ms, price: fc[0].spot }, ...fc.map((x: any) => ({ t: x.valid_until_ms, price: x.p10 }))], color: "rgba(125,107,224,0.16)" }]} />}
       {fc.length > 0 && <Commentary lines={forecastLines(fc)} asOf={fc[0].vintage_ms} />}
       <p className="small muted">{f.note} Horizons from 1 minute to 60 minutes.</p>
     </Card>
@@ -264,6 +283,7 @@ function BollingerPanel({ d }: { d: any }) {
       <StudyChart d={d} height={240} overlays={[
         { key: "u", label: "upper", color: "#3aa0b8", values: s.bb_up, dashed: true }, { key: "m", label: "middle (SMA 20)", color: "#d49a2a", values: s.bb_mid },
         { key: "l", label: "lower", color: "#3aa0b8", values: s.bb_lo, dashed: true }]}
+        bands={[{ hi: s.bb_up ?? [], lo: s.bb_lo ?? [], color: "rgba(58,160,184,0.12)" }]}
         panes={[{ label: "Bandwidth", lines: [{ key: "bw", label: "bandwidth %", color: "#7d6be0", values: s.bandwidth }] }]} />
       <p className="small">%B <b>{fmt(pb, 2)}</b> (0 = lower band, 1 = upper band) · bandwidth <b>{fmt(lastOf(s.bandwidth), 2)}</b></p>
       <Commentary lines={d.commentary?.bollinger} asOf={lastT(d)} />
@@ -283,7 +303,8 @@ function IchimokuPanel({ d }: { d: any }) {
         { key: "tk", label: "Tenkan 9", color: "#d4553f", values: k.tenkan ?? [], width: 1 }, { key: "kj", label: "Kijun 26", color: "#3c5bd6", values: k.kijun ?? [], width: 1 },
         { key: "sa", label: "Span A", color: "rgba(46,158,106,0.9)", values: k.span_a ?? [], time: d.t_ext, dashed: true },
         { key: "sb", label: "Span B", color: "rgba(212,85,63,0.9)", values: k.span_b ?? [], time: d.t_ext, dashed: true },
-        { key: "ck", label: "Chikou", color: "#8a8f2a", values: k.chikou ?? [], width: 1 }]} />
+        { key: "ck", label: "Chikou", color: "#8a8f2a", values: k.chikou ?? [], width: 1 }]}
+        bands={[{ hi: k.span_a ?? [], lo: k.span_b ?? [], time: d.t_ext, color: "rgba(46,158,106,0.16)", color2: "rgba(212,85,63,0.16)" }]} />
       <p className="small">Now: <b>{pos}</b>. Tenkan {fmt(lastOf(k.tenkan), 1)} · Kijun {fmt(lastOf(k.kijun), 1)}. Spans are drawn 26 bars ahead, as in the standard method.</p>
       <Commentary lines={d.commentary?.ichimoku} asOf={lastT(d)} />
     </Card>

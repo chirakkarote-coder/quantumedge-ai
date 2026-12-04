@@ -351,7 +351,7 @@ def extra_indices(p) -> dict[str, Any]:
                                                      else "Subscribed, no valid tick yet"))
         else:
             row.update(status="OK", instrument_id=inst.instrument_id, ltp=o.ltp, exchange_ms=o.exchange_ms,
-                       receive_ms=o.receive_ms, age_ms=now - o.exchange_ms, provenance=o.provenance.value,
+                       receive_ms=o.receive_ms, age_ms=now - o.quote_ms, provenance=o.provenance.value,
                        quality=o.quality.value, session_first=first,
                        change_pct=(round((o.ltp / first - 1) * 100, 2) if first and o.ltp else None))
         rows.append(row)

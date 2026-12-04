@@ -75,8 +75,8 @@ export function BacktestPage() {
         <p className="small">Replays each session through the full paper pipeline (same gates, fills, costs and exits) in a separate engine. The running session is not touched.</p>
         {sessions.length ? <div className="picker">{sessions.map((x) => (
           <button key={x.name} className={pick.includes(x.name) ? "on" : ""} aria-pressed={pick.includes(x.name)} onClick={() => setPick(pick.includes(x.name) ? pick.filter((p) => p !== x.name) : [...pick, x.name])}>
-            {pick.includes(x.name) ? "✓ " : ""}{x.name}{x.simulated ? " (sim)" : ""}</button>))}</div>
-          : <p className="small muted">No finished recordings yet in {ss?.data_dir ?? "the data folder"}. Record a market day with run.bat option 2 or 3.</p>}
+            {pick.includes(x.name) ? "✓ " : ""}{x.name}{x.simulated ? " (sim)" : x.source === "DHANHQ_HISTORY" ? " (history)" : ""}</button>))}</div>
+          : <p className="small muted">No finished days yet in {ss?.data_dir ?? "the data folder"}. Days record themselves in market hours; past days can be built from DhanHQ history in Administration › Data Library.</p>}
         <div className="picker">
           <button className="chip" disabled={!pick.length} onClick={() => run([])}>Run on {pick.length} session(s)</button>
           <label>or a simulated day <select value={script} onChange={(e) => setScript(e.target.value)}><option value="">script…</option>{(list?.scripts ?? []).map((s: string) => <option key={s}>{s}</option>)}</select></label>
