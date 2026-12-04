@@ -85,7 +85,7 @@ class Position:
     mfe: float = 0.0
     mae: float = 0.0
     regime_code_at_entry: int | None = None
-    marks: list[dict[str, Any]] = field(default_factory=list)   # 15-second value/stop marks for charts
+    marks: list[dict[str, Any]] = field(default_factory=list)   # 10-second value/stop marks for charts
 
     def open_qty(self, ledger: "FillLedger") -> dict[str, int]:
         return ledger.open_qty(self.trade_id)
@@ -189,7 +189,8 @@ class FillModel:
              "qty": qty, "price": px, "fill_ms": now_ms, "label": "PAPER_FILL",
              "fill_model_version": self.version, "fast_market_slippage": fast,
              "quote": {"bid": q.bid, "ask": q.ask, "bid_qty": q.bid_qty, "ask_qty": q.ask_qty,
-                       "exchange_ms": q.exchange_ms, "provenance": q.provenance.value}}
+                       "exchange_ms": q.exchange_ms, "provenance": q.provenance.value},
+             "quote_age_ms": now_ms - q.exchange_ms}
         leg.fills.append(f)
         self.ledger.add(f)
         return f

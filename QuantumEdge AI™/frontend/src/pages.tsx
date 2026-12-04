@@ -3,7 +3,7 @@ import { fmt, get, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavailable } from "./ui";
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
-import { AuditView, Legs, PnlChart, pickFeatured } from "./views";
+import { AuditView, Legs, PnlChart, RealtimeCheck, pickFeatured } from "./views";
 import { DhanLastPrices, GlobalMarkets, OtherIndices, UsYields } from "./context";
 import { BreadthCard } from "./board";
 import { IvHistoryPanel, OiChangePanel, PcrHistoryPanel, UnusualVolumePanel } from "./options_history";
@@ -513,7 +513,8 @@ export function ExecutionOverview({ st }: { st: any }) {
           <Tile label="Open P&L" value={inr(last?.unrealised)} />
         </div>
       </Card>
-      <Card title="Today's P&L" className="span2"><PnlChart series={ex?.pnl_series ?? []} /></Card>
+      <RealtimeCheck rt={ex?.realtime} />
+      <Card title="Today's P&L (marked every 10 s)" className="span2"><PnlChart series={ex?.pnl_series ?? []} /></Card>
     </div>
   );
 }

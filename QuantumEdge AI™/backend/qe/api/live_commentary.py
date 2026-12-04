@@ -218,6 +218,20 @@ def _execution(src: Src, u: str) -> tuple[list[dict], Any]:
     if e.get("exits"):
         x = e["exits"][-1]
         out.append(L("Last exit", f"{x.get('exit_reason', 'exit').replace('_', ' ').lower()} at {_t(x.get('ts_ms'))} IST.", "neutral", x.get("ts_ms")))
+    rt = e.get("realtime") or {}
+    if rt:
+        fl, rules = rt.get("fills") or {}, rt.get("rules") or {}
+        txt = (f"Entries need option quotes at most {_f((rules.get('entry_quote_max_age_ms') or 0) / 1000, 0)} s old and exits "
+               f"{_f((rules.get('exit_quote_max_age_ms') or 0) / 1000, 0)} s; stops are checked every second and P&L is marked every "
+               f"{_f((rules.get('mark_every_ms') or 0) / 1000, 0)} s.")
+        if fl.get("n"):
+            txt += f" Across {fl['n']} fill(s) the quote was at most {_f(fl['max_quote_age_ms'] / 1000, 1)} s old."
+        rc = rt.get("recheck") or {}
+        if rules.get("entry_recheck_ms"):
+            txt += (f" Entries are also re-checked every {_f(rules['entry_recheck_ms'] / 1000, 0)} s between 5-minute signals "
+                    f"({rc.get('checks', 0)} checks, {rc.get('entered', 0)} paper entr{'y' if rc.get('entered') == 1 else 'ies'} so far; "
+                    "these are unvalidated until re-tested).")
+        out.append(L("Real time", txt, "pos" if rt.get("ok") else "neg", ts))
     if not e.get("orders"):
         out.append(L("Activity", "No paper orders yet: every proposal so far was stopped by a gate (see Strategy Decision).", "neutral", ts))
     return out, ts

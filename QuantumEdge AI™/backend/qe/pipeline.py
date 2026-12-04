@@ -13,6 +13,9 @@ publishes its versioned event to the bus (topics in common/events.py).
 """
 from __future__ import annotations
 
+import copy
+import os
+
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -41,6 +44,11 @@ from .p11_learning.journal import Journal, learning_eligibility
 from .store.bus import EventBus
 
 log = logging.getLogger(__name__)
+
+
+MARK_MS = 10_000      # P&L curve and position marks every 10 s (display and trade analysis)
+RECHECK_MS = 10_000   # entry re-check cadence between 5-minute signals
+MARK_KEEP = 2_600    # > one session (09:00-16:00) of 10-second marks
 
 
 @dataclass
@@ -87,7 +95,13 @@ class Platform:
             self.state.set(OperatingState.HALTED, "LIVE_LOCK_CHECK_FAILED")
         self.cvmd = CVMD(self.cfg, universe)
         self.candles = CandleBook((1, 5, 15))
-        self.index_ticks: dict[str, list[tuple[int, float]]] = {}   # display only: any-interval chart bars
+        self.index_ticks: dict[str, list[tuple[int, float]]] = {}
+        # 10-second entry re-check between 5-minute signals (Manoj, 4 Dec 2026). Changes the strategy's
+        # behaviour, so trades it opens are labelled UNVALIDATED until the rules are re-tested with it.
+        self.entry_recheck = os.environ.get("QE_ENTRY_RECHECK", "1").strip() != "0"
+        self._last_signal: dict[str, tuple] = {}
+        self._recheck_slot = 0
+        self.recheck_stats = {"checks": 0, "selected": 0, "entered": 0}   # display only: any-interval chart bars
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
         self.oracle = Oracle(self.new_id)
@@ -110,7 +124,7 @@ class Platform:
         self.latest_regime: dict[str, dict] = {}
         self.latest_features: dict[str, dict] = {}
         self.latest_candidates: dict[str, list[dict]] = {}
-        self.pnl_series: list[dict] = []          # 15-second realised / unrealised P&L for charts
+        self.pnl_series: list[dict] = []          # 10-second realised / unrealised P&L for charts
         self._pnl_minute: int | None = None
         self.selections: list[dict] = []
         self.no_trades: list[dict] = []
@@ -181,17 +195,21 @@ class Platform:
                     self.decision_cycle(inst.underlying)
         elif inst.kind == "FUT":
             self.candles.update(obs.instrument_id, ts, obs.ltp or obs.mid, obs.volume, obs.oi)
+        if self.entry_recheck and ts // RECHECK_MS != self._recheck_slot:
+            self._recheck_slot = ts // RECHECK_MS
+            for und in self.underlyings:
+                self.entry_recheck_cycle(und)
         self._work_orders()
         if ts // 1000 > self.last_exit_eval_s:
             self.last_exit_eval_s = ts // 1000
             self._manage_positions()
             self.closed_1m.clear()
-        if ts // 15_000 != self._pnl_minute:
-            self._pnl_minute = ts // 15_000
+        if ts // MARK_MS != self._pnl_minute:
+            self._pnl_minute = ts // MARK_MS
             self._mark_pnl()
 
     def _mark_pnl(self) -> None:
-        """Every 15 seconds: mark open positions and record the day's P&L curve (display only)."""
+        """Every 10 seconds: mark open positions and record the day's P&L curve (display only)."""
         unreal = 0.0
         for t in self.trades.values():
             pos = t.position
@@ -203,12 +221,13 @@ class Platform:
             spot = self.cvmd.latest.get(f"NSE_IDX_{pos.underlying}")
             pos.marks.append({"t": self.now_ms, "value": round(pos.last_value, 2), "stop": pos.stop,
                               "target": pos.target, "pnl": round(u, 2),
-                              "spot": spot.ltp if spot else None})
-            del pos.marks[:-1600]
+                              "spot": spot.ltp if spot else None,
+                              "quote_age_ms": (self.now_ms - pos.last_value_ms) if pos.last_value_ms else None})
+            del pos.marks[:-MARK_KEEP]
         real = self.risk.book.realised_today
         self.pnl_series.append({"t": self.now_ms, "realised": round(real, 2), "unrealised": round(unreal, 2),
                                 "total": round(real + unreal, 2)})
-        del self.pnl_series[:-1600]
+        del self.pnl_series[:-MARK_KEEP]
 
     def _track_fast_market(self, u: str, obs: Observation) -> None:
         s = obs.exchange_ms // 1000
@@ -258,6 +277,7 @@ class Platform:
         for f in fcs:
             self.publish("forecast", f.to_dict(), "P06", und_id, corr)
 
+        self._last_signal[u] = (fs, fcs)
         ctx = MarketContext(u, now, regime, fs, fcs, chains, self.cvmd.latest, self.universe, self.session_date,
                             risk_precheck=lambda und: self._precheck(und), engine_status=self.engine_status)
         cands = self.strategy.discover(ctx)
@@ -307,6 +327,68 @@ class Platform:
         self.publish("authorisation", auth, "P08", und_id, corr)
         keep.state = "AUTHORISED_FOR_PAPER"
         self._place_entry(keep, rsk, auth, corr)
+
+    def entry_recheck_cycle(self, u: str) -> None:
+        """Every 10 s between 5-minute signals: re-run strategy selection and the entry gates on live
+        quotes, with the regime and features of the last closed 5-minute bar. Only a selection that
+        passes every gate is acted on and logged, so the 5-minute decision log is unchanged."""
+        regime = self.regime.current.get(u)
+        last = self._last_signal.get(u)
+        if regime is None or last is None or not self.lock.engaged:
+            return
+        if any(t.candidate.underlying == u and t.status in ("ORDERED", "OPEN", "EXITING") for t in self.trades.values()):
+            return
+        if not self.cvmd.gate("DQ-04", f"NSE_IDX_{u}", self.now_ms).ok:
+            return
+        fs0, fcs = last
+        und = self.cvmd.latest.get(f"NSE_IDX_{u}")
+        if und is None or und.ltp is None:
+            return
+        fs = copy.copy(fs0)
+        fs.ctx = {**fs0.ctx, "close": und.ltp}       # strikes picked around the live spot
+        expiries = self.strategy.tradeable_expiries(self._ctx_stub(u))
+        chains = {e: self.cvmd.chains[(u, e)] for e in expiries if (u, e) in self.cvmd.chains}
+        ctx = MarketContext(u, self.now_ms, regime, fs, fcs, chains, self.cvmd.latest, self.universe, self.session_date,
+                            risk_precheck=lambda x: self._precheck(x), engine_status=self.engine_status)
+        self.recheck_stats["checks"] += 1
+        cands = self.strategy.discover(ctx)
+        for c in cands:
+            self.strategy.evaluate(c, ctx)
+        sel, proposals = self.strategy.select(cands, ctx)
+        if sel["decision"] != "SELECTED":
+            return
+        open_dirs = {t.candidate.underlying: t.candidate.direction for t in self.trades.values()
+                     if t.status in ("ORDERED", "OPEN", "EXITING")}
+        sup_recs, keep = self.supervisor.coordinate(proposals, self.now_ms, self.lock.engaged, open_dirs, self.engine_status)
+        if keep is None:
+            return
+        allowed, _ = self.state.new_entries_allowed(u)
+        ent = self.entry.validate(keep, regime, self.now_ms, self.now_ms, self.risk.daily_halted())
+        if not allowed or ent["outcome"] != "ENTRY_VALID":
+            return
+        rsk = self.risk.approve(keep, regime, self.now_ms)
+        if rsk["outcome"] not in ("APPROVED", "REDUCED"):
+            return
+        corr = self.new_id(self.now_ms)
+        self.recheck_stats["selected"] += 1
+        sel.update(correlation_id=corr, trigger="10S_RECHECK")
+        self.selections.append(sel)
+        self.publish("selection", sel, "P07", f"NSE_IDX_{u}", corr)
+        for r in sup_recs:
+            self._decision(r, corr)
+        self._decision(ent, corr)
+        self._decision(rsk, corr)
+        keep.state = "RISK_APPROVED"
+        auth = self.supervisor.authorise(keep, rsk, self.now_ms)
+        self._decision(auth, corr)
+        self.publish("authorisation", auth, "P08", f"NSE_IDX_{u}", corr)
+        keep.state = "AUTHORISED_FOR_PAPER"
+        n0 = len(self.trades)
+        self._place_entry(keep, rsk, auth, corr)
+        if len(self.trades) > n0:
+            self.recheck_stats["entered"] += 1
+            t = list(self.trades.values())[-1]
+            t.record.update(entry_trigger="10S_RECHECK", validation="UNVALIDATED (10-second entry re-check, not yet re-tested)")
 
     def _ctx_stub(self, u: str) -> MarketContext:
         return MarketContext(u, self.now_ms, None, None, [], {}, {}, self.universe, self.session_date)  # type: ignore[arg-type]
@@ -359,7 +441,8 @@ class Platform:
         t.record = {"trade_id": trade_id, "correlation_id": corr, "candidate_id": c.candidate_id,
                     "strategy_id": c.strategy_id, "engine_id": c.engine_id, "underlying": c.underlying,
                     "direction": c.direction, "regime_code": c.regime_code, "status": "ORDERED",
-                    "snapshot_refs": {"regime_ts": c.regime_eval_ts, "forecasts": c.forecast_ids}}
+                    "snapshot_refs": {"regime_ts": c.regime_eval_ts, "forecasts": c.forecast_ids},
+                    "entry_trigger": "5M_SIGNAL"}
         self.trades[trade_id] = t
         self.publish("order", order.to_dict(), "P09", c.legs[0].instrument_id, corr)
 
@@ -526,8 +609,33 @@ class Platform:
                 spot = self.cvmd.latest.get(f"NSE_IDX_{t.position.underlying}")
                 d["spot"] = spot.ltp if spot else None
                 d["net_pnl"] = t.record.get("net_pnl")
+                d["entry_trigger"] = t.record.get("entry_trigger")
                 out.append(d)
         return out
+
+    def realtime_check(self) -> dict:
+        """Evidence that paper trades run on real-time data: quote age at every fill and valuation."""
+        prof = self.cfg.cvmd["profiles"]
+        fills = self.ledger.fills
+        ages = sorted(f["quote_age_ms"] for f in fills if f.get("quote_age_ms") is not None)
+        worst = ages[-1] if ages else None
+        pos = []
+        for t in self.trades.values():
+            ps = t.position
+            if ps is None or t.status not in ("OPEN", "EXITING"):
+                continue
+            pos.append({"trade_id": t.trade_id, "underlying": ps.underlying, "valuation_state": ps.valuation_state,
+                        "valued_ms": ps.last_value_ms,
+                        "valuation_age_ms": (self.now_ms - ps.last_value_ms) if ps.last_value_ms else None})
+        lim = 10_000
+        ok = (worst is None or worst <= lim) and all((x["valuation_age_ms"] or 0) <= lim for x in pos)
+        return {"limit_ms": lim, "ok": ok, "now_ms": self.now_ms,
+                "rules": {"entry_quote_max_age_ms": prof["DQ-07"]["max_age_ms"], "exit_quote_max_age_ms": prof["DQ-09"]["max_age_ms"],
+                          "exit_check_every_ms": 1000, "mark_every_ms": MARK_MS, "entry_signal": "closed 5-minute bar",
+                          "entry_recheck_ms": RECHECK_MS if self.entry_recheck else None},
+                "recheck": dict(self.recheck_stats),
+                "fills": {"n": len(ages), "median_quote_age_ms": ages[len(ages) // 2] if ages else None, "max_quote_age_ms": worst},
+                "positions": pos}
 
     def analytics(self) -> dict:
         return analytics(self.trade_records(), self.no_trades)

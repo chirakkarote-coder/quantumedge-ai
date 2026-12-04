@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { fmt, inr, istTime, post, usePoll } from "./api";
-import { Badge, Card, Codes, Empty, Meter, Prov, Table } from "./ui";
+import { Badge, Card, Codes, Empty, Meter, Prov, Table, Tile } from "./ui";
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, PayoffChart, timeFmt, timeFmtS } from "./charts";
 
@@ -583,7 +583,8 @@ export function ExecutionWs({ sub, st, dtype }: { sub: string; st: any; dtype?: 
           { label: `Open positions (max ${st?.max_positions ?? "—"})`, value: st?.max_positions ? (rb.open_positions ?? 0) / st.max_positions : 0 },
         ]} note={`Paper capital ${inr(rb.capital)} · max loss per trade ${inr(lim.R_trade)} · consecutive losses ${rb.consecutive_losses ?? 0}${rb.halted_reason ? " · halted: " + rb.halted_reason : ""}`} />
       </Card>}
-      {(sub === "Positions" || sub === "Open positions") && <Card title="Today's P&L (realised + open, marked at the executable bid)" className="span2">
+      {["Positions", "Open positions", "Fills", "Orders & fills"].includes(sub) && <RealtimeCheck rt={data.realtime} />}
+      {(sub === "Positions" || sub === "Open positions") && <Card title="Today's P&L (realised + open, marked at the executable bid every 10 s)" className="span2">
         <PnlChart series={data.pnl_series} />
       </Card>}
       {["Positions", "Open positions", "Closed positions"].includes(sub) && (() => {
@@ -604,6 +605,8 @@ export function ExecutionWs({ sub, st, dtype }: { sub: string; st: any; dtype?: 
           { k: "t", label: "Time", r: (f) => istTime(f.fill_ms) }, { k: "purpose", label: "Purpose" }, { k: "side", label: "Side" },
           { k: "qty", label: "Qty", num: true }, { k: "price", label: "Price", num: true, r: (f) => fmt(f.price) },
           { k: "q", label: "Quote bid/ask", r: (f) => f.quote ? `${fmt(f.quote.bid)} / ${fmt(f.quote.ask)}` : "—" },
+          { k: "qt", label: "Quote time", r: (f) => f.quote?.exchange_ms ? istTime(f.quote.exchange_ms) : "—" },
+          { k: "qa", label: "Quote age", num: true, r: (f) => f.quote_age_ms == null ? "—" : <span className={f.quote_age_ms > 10000 ? "neg" : ""}>{fmt(f.quote_age_ms / 1000, 1)} s</span> },
           { k: "label", label: "Label", r: (f) => <Badge kind={f.label === "PAPER_FILL" ? "info" : "warn"}>{f.label}</Badge> },
         ]} rows={data.fills} />
       </Card>}
@@ -640,9 +643,9 @@ export function PositionRow({ p }: { p: any }) {
   return (
     <div className="position">
       <div className="ph">
-        <b>{p.underlying} {p.strategy_id}</b> <Badge kind={p.status === "OPEN" ? "ok" : p.status === "EXITING" ? "warn" : "muted"}>{p.status}</Badge>
+        <b>{p.underlying} {p.strategy_id}</b> {p.entry_trigger === "10S_RECHECK" && <Badge kind="warn" title="Opened by the 10-second entry re-check; not yet re-tested">10 s RE-CHECK · UNVALIDATED</Badge>} <Badge kind={p.status === "OPEN" ? "ok" : p.status === "EXITING" ? "warn" : "muted"}>{p.status}</Badge>
         <Badge kind="info">{p.ratchet}</Badge> {p.exit_reason && <code>{p.exit_reason}</code>} {p.exit_label && <Badge kind="warn">{p.exit_label}</Badge>}
-        <span className="muted small"> opened {istTime(p.opened_ms)} · valuation {p.valuation_state}</span>
+        <span className="muted small"> opened {istTime(p.opened_ms)} · valuation {p.valuation_state}{p.last_value_ms ? ` at ${istTime(p.last_value_ms)} IST` : ""}</span>
       </div>
       <div className="ladder" aria-label="stop and ratchet ladder">
         <i className="mk stop0" style={{ left: x(p.initial_stop) }} title={`initial stop ${p.initial_stop}`} />
@@ -672,6 +675,28 @@ export function PositionRow({ p }: { p: any }) {
       </div>
       <div className="small">Entry {fmt(p.entry_value)} · now {fmt(p.last_value)} · stop {fmt(p.stop)} (initial {fmt(p.initial_stop)}) · target {fmt(p.target)} · R {fmt(p.R)} · MFE {fmt(p.mfe)} · MAE {fmt(p.mae)} · open qty {Object.values(p.open_qty ?? {}).join("/")}</div>
     </div>
+  );
+}
+
+/** Evidence that paper trades use real-time data: quote age at every fill and position valuation. */
+export function RealtimeCheck({ rt }: { rt?: any }) {
+  if (!rt) return null;
+  const r = rt.rules ?? {}, f = rt.fills ?? {};
+  const s = (ms?: number | null) => (ms == null ? "—" : `${fmt(ms / 1000, 1)} s`);
+  return (
+    <Card title="Real-time check (paper trades)" className="span2" right={<Badge kind={rt.ok ? "ok" : "bad"}>{rt.ok ? `ALL DATA ≤ ${rt.limit_ms / 1000} s OLD` : `DATA OLDER THAN ${rt.limit_ms / 1000} s`}</Badge>}>
+      <div className="tiles six">
+        <Tile label="Entry quote max age" value={s(r.entry_quote_max_age_ms)} sub="or the order waits" />
+        <Tile label="Exit quote max age" value={s(r.exit_quote_max_age_ms)} sub="stop checked every 1 s" />
+        <Tile label="P&L and payoff marks" value={s(r.mark_every_ms)} sub="position value at the bid" />
+        <Tile label="Fills so far" value={fmt(f.n, 0)} sub={`median quote age ${s(f.median_quote_age_ms)}`} />
+        <Tile label="Oldest quote at a fill" value={s(f.max_quote_age_ms)} />
+        <Tile label="Open positions valued" value={(rt.positions ?? []).length ? (rt.positions ?? []).map((p: any) => s(p.valuation_age_ms)).join(" · ") : "—"} sub="age of the last valuation" />
+      </div>
+      <p className="small muted">Entry signals come from the {r.entry_signal ?? "closed 5-minute bar"}, the timeframe the strategy rules were built and tested on.
+        {r.entry_recheck_ms ? <> Between those signals, entries are re-checked every {r.entry_recheck_ms / 1000} s on live quotes ({fmt(rt.recheck?.checks, 0)} checks, {fmt(rt.recheck?.entered, 0)} paper entries so far). <Badge kind="warn">UNVALIDATED</Badge> trades opened by the re-check are not yet re-tested. Set QE_ENTRY_RECHECK=0 in .env to turn it off.</> : " The 10-second entry re-check is off (QE_ENTRY_RECHECK=0)."}
+        {" "}Prices for fills, stops, exits, P&L and payoff come from live option quotes within the limits above.</p>
+    </Card>
   );
 }
 

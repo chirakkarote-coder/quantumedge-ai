@@ -65,3 +65,47 @@ def test_rest_board_downloads_missing_master(tmp_path):
             break
         time.sleep(0.02)
     assert got and got[0].startswith("instruments_") and "offline" in svc._build()[1]["message"]
+
+
+def test_realtime_check_and_10s_marks(tmp_path, monkeypatch):
+    from qe import pipeline as P
+    from qe.api import main as M
+    assert P.MARK_MS == 10_000
+    monkeypatch.setattr(M, "DATA_DIR", tmp_path)
+    for k, v in (("QE_AUTOMATION", "0"), ("QE_CONTEXT_FEEDS", "0"), ("QE_AUTO_LIVE", "0")):
+        monkeypatch.setenv(k, v)
+    with TestClient(M.app) as c:
+        c.post("/api/run", json={"mode": "simulate", "speed": 0, "seed": 4})
+        for _ in range(600):
+            if M.runner.info.get("state") != "RUNNING":
+                break
+            time.sleep(0.1)
+        ex = c.get("/api/execution").json()
+        rt = ex["realtime"]
+        assert rt["rules"]["mark_every_ms"] == 10_000 and rt["rules"]["entry_quote_max_age_ms"] == 2000
+        gaps = {b["t"] - a["t"] for a, b in zip(ex["pnl_series"], ex["pnl_series"][1:])}
+        assert ex["pnl_series"] and min(gaps) >= 10_000 and 10_000 in gaps
+        for f in ex["fills"]:
+            assert f["quote_age_ms"] <= 3000
+        assert rt["fills"]["n"] == 0 or rt["ok"]
+        assert any(ln["label"] == "Real time" for ln in c.get("/api/commentary/execution").json()["lines"])
+
+
+def test_entry_recheck_can_be_turned_off(monkeypatch):
+    from datetime import date
+    from qe.config import get_config
+    from qe.pipeline import Platform
+    from qe.sim.synthetic import SimSession
+    sim = SimSession(date(2026, 12, 4), seed=4, script="sideways")
+    monkeypatch.setenv("QE_ENTRY_RECHECK", "0")
+    p = Platform(get_config(), sim.universe, date(2026, 12, 4), deterministic_seed="t", allow_synthetic=True)
+    assert p.entry_recheck is False
+    monkeypatch.setenv("QE_ENTRY_RECHECK", "1")
+    p = Platform(get_config(), sim.universe, date(2026, 12, 4), deterministic_seed="t", allow_synthetic=True)
+    for ts, k, it in sim.events():
+        p.step(ts, k, it)
+    assert p.recheck_stats["checks"] > 1000
+    for t in p.trade_records():
+        assert t["entry_trigger"] in ("5M_SIGNAL", "10S_RECHECK")
+        if t["entry_trigger"] == "10S_RECHECK":
+            assert t["validation"].startswith("UNVALIDATED")

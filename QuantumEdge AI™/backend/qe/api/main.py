@@ -131,6 +131,8 @@ class Runner:
             req.speed = 0
         else:
             raise HTTPException(400, "mode must be simulate, replay or live")
+        v = os.environ.get("QE_ENTRY_RECHECK") or dhan_credentials.read_env(ENV_FILE).get("QE_ENTRY_RECHECK") or "1"
+        platform.entry_recheck = v.strip() != "0"           # 10-second entry re-check (QE_ENTRY_RECHECK=0 turns it off)
         self.platform = platform
         chain_history.reset()
         self.session_dir = sdir
@@ -452,7 +454,7 @@ def execution() -> dict:
         exits = [e["payload"] for e in p.bus.latest("qe.exit.event.v1", 200)]
         return {"positions": p.positions(), "orders": orders[::-1], "fills": p.ledger.fills[-100:][::-1],
                 "ratchet_events": ratchet[::-1], "exits": exits[::-1], "decisions": p.decisions[-60:][::-1],
-                "pnl_series": p.pnl_series}
+                "pnl_series": p.pnl_series, "realtime": p.realtime_check()}
 
 
 @app.get("/api/analytics")
