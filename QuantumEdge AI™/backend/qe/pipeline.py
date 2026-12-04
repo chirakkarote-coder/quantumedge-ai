@@ -87,6 +87,7 @@ class Platform:
             self.state.set(OperatingState.HALTED, "LIVE_LOCK_CHECK_FAILED")
         self.cvmd = CVMD(self.cfg, universe)
         self.candles = CandleBook((1, 5, 15))
+        self.index_ticks: dict[str, list[tuple[int, float]]] = {}   # display only: any-interval chart bars
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
         self.oracle = Oracle(self.new_id)
@@ -171,6 +172,7 @@ class Platform:
         if inst.kind == "IDX":
             self._track_fast_market(inst.underlying, obs)
             closed = self.candles.update(obs.instrument_id, ts, obs.ltp)
+            self.index_ticks.setdefault(obs.instrument_id, []).append((ts, obs.ltp))
             for c in closed:
                 self.publish("candle", c.to_dict(), "P04", obs.instrument_id)
                 if c.timeframe == 1:

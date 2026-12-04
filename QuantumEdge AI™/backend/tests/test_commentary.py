@@ -1,0 +1,67 @@
+"""Real-time commentary on every analysis page, and chart bars at any interval."""
+import time
+
+from fastapi.testclient import TestClient
+
+from qe.api import live_commentary as lcm
+from qe.p04_features.candles import bars_from_ticks
+
+T0 = 1_796_355_900_000          # 2026-12-04 09:15:00 IST
+
+
+def test_bars_from_ticks_align_to_open():
+    ticks = [(T0 + i * 1000, 100 + i) for i in range(70)]
+    b = bars_from_ticks("NSE_IDX_NIFTY", ticks, 30)
+    assert [x["start_ms"] - T0 for x in b] == [0, 30_000, 60_000]
+    assert b[0]["open"] == 100 and b[0]["close"] == 129 and b[0]["state"] == "CLOSED" and b[-1]["state"] == "OPEN"
+
+
+def test_every_topic_builds_without_data():
+    for t in lcm.TOPICS:
+        r = lcm.build(t, "NIFTY", lambda k: 1 if k == "now_ms" else None)
+        assert r["decision_use"] is False and r["lines"], t
+        assert all(ln["tone"] in ("pos", "neg", "warn", "neutral") and ln["text"] for ln in r["lines"])
+
+
+def test_commentary_on_a_simulated_day(tmp_path, monkeypatch):
+    from qe.api import main as M
+    monkeypatch.setattr(M, "DATA_DIR", tmp_path)
+    monkeypatch.setenv("QE_AUTOMATION", "0")
+    monkeypatch.setenv("QE_CONTEXT_FEEDS", "0")
+    monkeypatch.setenv("QE_AUTO_LIVE", "0")
+    with TestClient(M.app) as c:
+        c.post("/api/run", json={"mode": "simulate", "speed": 0, "seed": 4})
+        for _ in range(600):
+            if M.runner.info.get("state") != "RUNNING":
+                break
+            time.sleep(0.1)
+        assert M.runner.info["state"] == "FINISHED", M.runner.info
+        for t in lcm.TOPICS:
+            r = c.get(f"/api/commentary/{t}", params={"underlying": "NIFTY"}).json()
+            assert r["topic"] == t and r["lines"] and r["as_of_ms"], t
+        reg = c.get("/api/commentary/regime").json()["lines"][0]
+        assert "NIFTY is in" in reg["text"] and reg["ts_ms"]
+        assert c.get("/api/commentary/nope").status_code == 404
+        b30 = c.get("/api/candles/NIFTY", params={"sec": 30}).json()
+        b1 = c.get("/api/candles/NIFTY", params={"sec": 60}).json()
+        assert b30["interval_s"] == 30 and len(b30["bars"]) > len(b1["bars"]) > 300
+        assert c.get("/api/candles/NIFTY", params={"sec": 7}).status_code == 400
+
+
+def test_rest_board_downloads_missing_master(tmp_path):
+    from qe.board.rest_board import RestBoardService
+    (tmp_path / ".env").write_text("DHAN_CLIENT_ID=1\nDHAN_ACCESS_TOKEN=tok\n")
+    got = []
+
+    def dl(dest):
+        got.append(dest.name)
+        raise OSError("offline")
+
+    svc = RestBoardService(tmp_path / ".env", tmp_path, tmp_path, download=dl)
+    b, st = svc._build()
+    assert b is None and st["status"] == "NO MASTER" and "Downloading" in st["message"]
+    for _ in range(50):
+        if svc._dl["state"] == "FAILED":
+            break
+        time.sleep(0.02)
+    assert got and got[0].startswith("instruments_") and "offline" in svc._build()[1]["message"]

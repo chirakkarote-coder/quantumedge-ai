@@ -1,7 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { CandlestickSeries, ColorType, createChart, HistogramSeries, IChartApi, ISeriesApi, LineSeries, LineStyle, UTCTimestamp } from "lightweight-charts";
-import { fmt, get } from "./api";
+import { fmt, get, istTime } from "./api";
 import { barLength, dayPad, useChartWindow } from "./charts";
+
+/** Chart intervals in seconds. 1, 5 and 15 minutes come from the main candle book; the others are
+ * built from the recorded index prints (DhanHQ sends several prints a second while the market is open). */
+export const INTERVALS: [number, string][] = [[5, "5s"], [15, "15s"], [30, "30s"], [60, "1m"], [180, "3m"], [300, "5m"], [900, "15m"]];
+const ivLong = (s: number) => (s < 60 ? `${s}-second` : `${s / 60}-minute`);
+function loadIv(): number {
+  try { const v = Number(localStorage.getItem("qe.chartInterval")); return INTERVALS.some((x) => x[0] === v) ? v : 60; } catch { return 60; }
+}
+
+export function IntervalPicker({ value, onChange }: { value: number; onChange: (s: number) => void }) {
+  return (
+    <div className="seg" role="group" aria-label="Chart interval">
+      {INTERVALS.map(([s, l]) => <button key={s} className={s === value ? "on" : ""} aria-pressed={s === value} onClick={() => onChange(s)}
+        title={s < 60 ? "Built from the recorded index prints" : s === 180 ? "Built from the recorded index prints" : "From the main candle book"}>{l}</button>)}
+    </div>
+  );
+}
 
 const IST_OFFSET_S = 19800; // render exchange time (IST) on the axis
 const T = (ms: number) => (ms / 1000 + IST_OFFSET_S) as UTCTimestamp;
@@ -22,6 +39,9 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
   const S = useRef<Record<string, ISeriesApi<any>>>({});
   const fc = useRef<ISeriesApi<"Line">[]>([]);
   const [last, setLast] = useState<any>(null);
+  const [iv, setIvState] = useState<number>(loadIv);
+  const [info, setInfo] = useState<{ n: number; asOf?: number; first?: number; lastT?: number }>({ n: 0 });
+  const setIv = (s: number) => { setIvState(s); try { localStorage.setItem("qe.chartInterval", String(s)); } catch { /* */ } };
   const cw = useChartWindow();
   const cwRef = useRef(cw);
   const fitKey = useRef("");
@@ -34,7 +54,7 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css.getPropertyValue("--muted").trim() || "#999", panes: { separatorColor: "rgba(128,128,128,0.25)" } },
       grid: { vertLines: { color: "rgba(128,128,128,0.12)" }, horzLines: { color: "rgba(128,128,128,0.12)" } },
-      timeScale: { timeVisible: true, secondsVisible: false },
+      timeScale: { timeVisible: true, secondsVisible: false, minBarSpacing: 0.05 },
       rightPriceScale: { borderVisible: false },
     });
     const line = (color: string, pane = 0, extra: any = {}) =>
@@ -66,16 +86,19 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
 
   useEffect(() => {
     let stop = false;
+    fitKey.current = "";
+    chart.current?.applyOptions({ timeScale: { secondsVisible: iv < 60 } });
     const tick = async () => {
       try {
-        const [d, ind] = await Promise.all([get(`/api/candles/${underlying}?tf=5`), get(`/api/indicators/${underlying}?tf=5`)]);
+        const [d, ind] = await Promise.all([get(`/api/candles/${underlying}?sec=${iv}`), get(`/api/indicators/${underlying}?sec=${iv}`)]);
         if (stop || !S.current.candles) return;
         const bt = d.bars.map((b: any) => b.start_ms);
-        const pad = dayPad(bt, barLength(bt), cwRef.current);
+        const pad = dayPad(bt, iv * 1000 || barLength(bt), cwRef.current);
         S.current.candles.setData([...d.bars.map((b: any) => ({ time: T(b.start_ms), open: b.open, high: b.high, low: b.low, close: b.close })),
           ...pad.map((t) => ({ time: T(t) }))].sort((a: any, b: any) => a.time - b.time));
-        const key = `${cwRef.current}|${bt.length ? Math.floor((bt[0] + 19800_000) / 864e5) : ""}`;
+        const key = `${iv}|${cwRef.current}|${bt.length ? Math.floor((bt[0] + 19800_000) / 864e5) : ""}`;
         if (bt.length && fitKey.current !== key) { chart.current?.timeScale().fitContent(); fitKey.current = key; }
+        setInfo({ n: bt.length, asOf: d.as_of_ms, first: bt[0], lastT: d.bars.length ? d.bars[d.bars.length - 1].end_ms : undefined });
         const ser = (k: string) => (ind.t ?? []).map((t: number, i: number) => ind[k]?.[i] == null ? { time: T(t) } : { time: T(t), value: ind[k][i] });
         S.current.ema20.setData(ser("ema20")); S.current.ema50.setData(ser("ema50")); S.current.vwap.setData(ser("vwap"));
         S.current.bbu.setData(ser("bb_up")); S.current.bbl.setData(ser("bb_lo"));
@@ -84,13 +107,13 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
         S.current.vol.setData((ind.t ?? []).map((t: number, i: number) => ({ time: T(t), value: ind.volume?.[i] ?? 0 })));
         S.current.mh.setData((ind.t ?? []).map((t: number, i: number) => ind.macd_hist?.[i] == null ? { time: T(t) } : { time: T(t), value: ind.macd_hist[i], color: ind.macd_hist[i] >= 0 ? "rgba(46,158,106,0.6)" : "rgba(212,85,63,0.6)" }));
         const n = (ind.t ?? []).length - 1;
-        if (n >= 0) setLast({ ema20: ind.ema20[n], ema50: ind.ema50[n], vwap: ind.vwap[n], rsi: ind.rsi[n], macd: ind.macd[n], sig: ind.macd_signal[n], adx: ind.adx[n], dip: ind.di_plus[n], dim: ind.di_minus[n], atr: ind.atr[n], st: ind.supertrend[n], vs: ind.volume_source });
+        setLast(n >= 0 ? { ema20: ind.ema20[n], ema50: ind.ema50[n], vwap: ind.vwap[n], rsi: ind.rsi[n], macd: ind.macd[n], sig: ind.macd_signal[n], adx: ind.adx[n], dip: ind.di_plus[n], dim: ind.di_minus[n], atr: ind.atr[n], st: ind.supertrend[n], vs: ind.volume_source } : null);
       } catch { /* not running yet */ }
-      if (!stop) setTimeout(tick, 3000);
+      if (!stop) setTimeout(tick, iv < 60 ? 2000 : 3000);
     };
     tick();
     return () => { stop = true; };
-  }, [underlying]);
+  }, [underlying, iv]);
 
   useEffect(() => {
     if (!forecasts?.length || !fc.current.length) return;
@@ -104,11 +127,15 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
   const sw = (c: string, dash = false) => <i className="sw" style={{ background: c, opacity: dash ? 0.7 : 1 }} />;
   return (
     <>
+      <div className="chart-bar">
+        <IntervalPicker value={iv} onChange={setIv} />
+        <span className="muted small">{info.n ? <>{info.n} bars · {istTime(info.first)} to {istTime(info.lastT)} IST · data as of {istTime(info.asOf)} IST</> : "no bars yet"}</span>
+      </div>
       <div className="legend wrap">
         <span>{sw("#2e9e6a")}candles</span><span>{sw(C.ema20)}EMA 20 {fmt(last?.ema20, 1)}</span><span>{sw(C.ema50)}EMA 50 {fmt(last?.ema50, 1)}</span>
         <span>{sw(C.vwap)}VWAP {fmt(last?.vwap, 1)}</span><span>{sw(C.bb, true)}Bollinger 20,2</span><span>{sw("#7d6be0")}ORACLE P10/P50/P90 (UNCALIBRATED)</span>
       </div>
-      <div className="chart tall" ref={el} aria-label={`${underlying} 5-minute candles, indicators and ORACLE forecast`} />
+      <div className="chart tall" ref={el} aria-label={`${underlying} ${ivLong(iv)} candles, indicators and ORACLE forecast`} />
       <div className="small muted panes-note">
         <span>Panes below price: volume ({last?.vs ?? "futures"}) · RSI 14 <b>{fmt(last?.rsi, 1)}</b> · MACD 12/26/9 <b>{fmt(last?.macd, 2)}</b> / signal {fmt(last?.sig, 2)} · ADX 14 <b>{fmt(last?.adx, 1)}</b> (DI+ {fmt(last?.dip, 1)}, DI− {fmt(last?.dim, 1)}) · ATR 14 <b>{fmt(last?.atr, 1)}</b> · Supertrend 10,3 <b>{last?.st == null ? "—" : last.st > 0 ? "UP" : "DOWN"}</b></span>
       </div>

@@ -24,6 +24,20 @@ QUOTE_URL = "https://api.dhan.co/v2/marketfeed/quote"
 CACHE_OPEN_S = 60
 CACHE_CLOSED_S = 900
 MAX_PER_REQUEST = 1000
+MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master-detailed.csv"   # DhanHQ's public instrument list
+
+
+def _download_master(dest: Path) -> Path:
+    import httpx
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".part")
+    with httpx.stream("GET", MASTER_URL, timeout=90, follow_redirects=True) as r:
+        r.raise_for_status()
+        with open(tmp, "wb") as f:
+            for chunk in r.iter_bytes():
+                f.write(chunk)
+    tmp.replace(dest)
+    return dest
 
 
 def _tools(app_root: Path):  # noqa: ANN202
@@ -48,7 +62,9 @@ class RestBoard(Board):
 class RestBoardService:
     def __init__(self, env_path: Path, data_dir: Path, app_root: Path,
                  post: Callable[..., tuple[int, bytes]] = dc._default_post, clock: Callable[[], float] = time.time,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep, download: Callable[[Path], Path] = _download_master):
+        self.download = download
+        self._dl: dict[str, Any] = {"state": None, "t": 0.0, "error": None}
         self.env_path, self.data_dir, self.app_root = env_path, data_dir, app_root
         self.post, self.clock, self.sleep = post, clock, sleep
         self.lock = threading.Lock()
@@ -90,6 +106,28 @@ class RestBoardService:
                               f"A fresh fetch failed: {failed.get('message', '')}"}
 
     # ------------------------------------------------------------------ fetch
+    def _fetch_master(self) -> str:
+        """Download DhanHQ's public instrument list in the background (once; retried after 10 minutes)."""
+        d = self._dl
+        if d["state"] == "RUNNING":
+            return "Downloading DhanHQ's instrument list (about 30 MB, once); breadth and the quote boards appear when it finishes."
+        if d["state"] == "FAILED" and self.clock() - d["t"] < 600:
+            return (f"Could not download DhanHQ's instrument list ({d['error']}). It retries every 10 minutes; "
+                    "run.bat option 5 also downloads it.")
+        dest = Path(self.data_dir) / "master" / f"instruments_{datetime.now(IST).date().isoformat()}.csv"
+
+        def run() -> None:
+            try:
+                self.download(dest)
+                d.update(state="DONE", error=None)
+                self.t = 0.0                       # rebuild on the next request
+            except Exception as e:  # noqa: BLE001
+                d.update(state="FAILED", error=f"{type(e).__name__}: {e}"[:200], t=self.clock())
+
+        d.update(state="RUNNING", t=self.clock())
+        threading.Thread(target=run, name="master-download", daemon=True).start()
+        return "Downloading DhanHQ's instrument list (about 30 MB, once); breadth and the quote boards appear when it finishes."
+
     def _quote(self, body: dict[str, list[int]], headers: dict[str, str]) -> tuple[dict | None, str | None]:
         try:
             code, raw = self.post(QUOTE_URL, json.dumps(body).encode(), headers, 15.0)
@@ -112,11 +150,10 @@ class RestBoardService:
         cid, tok = vals.get("DHAN_CLIENT_ID", ""), vals.get("DHAN_ACCESS_TOKEN", "")
         if not cid or not tok:
             return None, {**base, "status": "NOT CONFIGURED",
-                          "message": "No live session, and no DhanHQ token in .env to fetch last prices. Add it in Administration › DhanHQ."}
+                          "message": "No DhanHQ token in .env to fetch last prices. Add it in Administration › DhanHQ."}
         master = _latest_master(self.data_dir)
         if master is None:
-            return None, {**base, "status": "NO MASTER",
-                          "message": "No instrument master on disk. Run run.bat option 5 once (it downloads DhanHQ's instrument list)."}
+            return None, {**base, "status": "NO MASTER", "message": self._fetch_master()}
         X = _tools(self.app_root)
         key = (str(master), master.stat().st_mtime, now.date())
         if key != self._cat_key:

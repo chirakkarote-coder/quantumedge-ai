@@ -15,6 +15,7 @@ import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValida
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { DataLibrary, LiveCard, LiveStrip, MarketStatusBadge } from "./datalib";
 import { ChartWindowToggle } from "./charts";
+import { COMMENTARY_TOPIC, LiveCommentary } from "./commentary";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
@@ -201,6 +202,7 @@ export default function App() {
         </nav>
         <main>
           <div className="crumb"><span className="muted">{S.n} · {S.name} ›</span> <h1>{I.name}</h1></div>
+          {COMMENTARY_TOPIC[I.name] && <LiveCommentary key={`${COMMENTARY_TOPIC[I.name]}/${focus}`} topic={COMMENTARY_TOPIC[I.name]} focus={focus} />}
           {I.view({ st, focus, go })}
         </main>
         {copilot && <aside className="copilot" aria-label="QuantumEdge AI™">

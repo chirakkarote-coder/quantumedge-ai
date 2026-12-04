@@ -28,6 +28,16 @@ def _now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def _hms(ms: int) -> str:
+    from datetime import datetime, timedelta, timezone
+    return datetime.fromtimestamp(ms / 1000, timezone(timedelta(hours=5, minutes=30))).strftime("%H:%M:%S")
+
+
+def _lag_text(ms: int) -> str:
+    s = ms / 1000
+    return f"{s:.0f} s" if s < 120 else f"{s / 60:.0f} min" if s < 7200 else f"{s / 3600:.1f} h"
+
+
 def freshness(age_ms: int | None, expected_s: float, stated_delay_min: int | None = None) -> str:
     """FRESH within twice the polling interval (plus any stated provider delay), else STALE."""
     if age_ms is None:
@@ -159,13 +169,17 @@ class ContextService:
             row = {"symbol": sym, "label": label, "group": group, "source_name": "Yahoo Finance",
                    "source_type": "COMMERCIAL (unofficial endpoint)", "provenance": "REAL (third party)",
                    "licence_status": "RESTRICTED", "decision_use": False,
-                   "stated_delay": ("real-time" if delay == 0 else f"{delay} min" if delay else "not stated by provider")}
+                   "stated_delay": ("real-time" if delay == 0 else f"{delay} min" if delay else "not stated by the provider")}
             if d is None:
                 row.update(freshness_status="UNAVAILABLE", reason=st.get("detail") or "Not fetched yet")
             else:
                 age = now - d["source_ms"]
                 row.update({k: d[k] for k in ("value", "previous_close", "change_pct", "currency", "exchange",
                                               "exchange_tz", "spark", "source_ms", "received_ms")})
+                lag = max(0, d["received_ms"] - d["source_ms"])
+                row.update(measured_delay_ms=lag,
+                           stated_delay=(f"{row['stated_delay']} stated; " if delay is not None else "")
+                           + f"measured {_lag_text(lag)} behind (price time {_hms(d['source_ms'])} IST, received {_hms(d['received_ms'])} IST)")
                 row.update(age_ms=age, delay_status="LIVE" if delay == 0 else "DELAYED",
                            freshness_status=freshness(now - d["received_ms"], INTERVALS_S["yahoo"]),
                            last_error=None if st.get("ok", True) else st.get("detail"))

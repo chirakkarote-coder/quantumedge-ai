@@ -328,28 +328,54 @@ def market() -> dict:
 
 
 @app.get("/api/candles/{underlying}")
-def candles(underlying: str, tf: int = 5) -> dict:
+def candles(underlying: str, tf: int = 5, sec: int | None = None) -> dict:
+    """Chart bars. tf = 1/5/15 minutes from the main candle book; sec = any chart interval in
+    seconds (5 s to 15 min) built from the recorded index prints, for shorter or 3-minute bars."""
+    from ..p04_features.candles import CHART_INTERVALS_S, bars_from_ticks
+    iid = f"NSE_IDX_{underlying.upper()}"
     with runner.lock:
         p = runner.p()
-        s = p.candles.get(f"NSE_IDX_{underlying.upper()}", tf)
+        if sec is not None and (sec not in (60, 300, 900)):
+            if sec not in CHART_INTERVALS_S:
+                raise HTTPException(400, f"interval must be one of {CHART_INTERVALS_S} seconds")
+            ticks = list(getattr(p, "index_ticks", {}).get(iid, []))
+            return {"underlying": underlying, "tf": sec / 60, "interval_s": sec, "bars": bars_from_ticks(iid, ticks, sec),
+                    "source": "index prints", "n_prints": len(ticks), "as_of_ms": p.now_ms}
+        if sec is not None:
+            tf = sec // 60
+        s = p.candles.get(iid, tf)
         bars = [c.to_dict() for c in (s.closed if s else [])]
         if s and s.current:
             bars.append(s.current.to_dict())
-        return {"underlying": underlying, "tf": tf, "bars": bars}
+        return {"underlying": underlying, "tf": tf, "interval_s": tf * 60, "bars": bars, "source": "candle book",
+                "as_of_ms": p.now_ms}
 
 
 @app.get("/api/indicators/{underlying}")
-def indicators_ep(underlying: str, tf: int = 5) -> dict:
-    """Indicator series for the charts (computed from closed bars; display only)."""
+def indicators_ep(underlying: str, tf: int = 5, sec: int | None = None) -> dict:
+    """Indicator series for the charts (computed from closed bars; display only).
+    sec = a chart interval in seconds outside the 1/5/15-minute book (bars from the index prints, no volume)."""
+    from types import SimpleNamespace
     from ..p04_features import indicators as ind
+    from ..p04_features.candles import CHART_INTERVALS_S, bars_from_ticks
+    if sec is not None and sec in (60, 300, 900):
+        tf, sec = sec // 60, None
+    if sec is not None and sec not in CHART_INTERVALS_S:
+        raise HTTPException(400, f"interval must be one of {CHART_INTERVALS_S} seconds")
     with runner.lock:
         p = runner.p()
         u = underlying.upper()
-        s = p.candles.get(f"NSE_IDX_{u}", tf)
-        bars = list(s.closed) if s else []
-        fid = p.fut_ids.get(u)
-        fs = p.candles.get(fid, tf) if fid else None
-        fut = {b.start_ms: b for b in (fs.closed if fs else [])}
+        if sec is not None:
+            iid = f"NSE_IDX_{u}"
+            ticks = list(getattr(p, "index_ticks", {}).get(iid, []))
+            bars = [SimpleNamespace(**b) for b in bars_from_ticks(iid, ticks, sec)[:-1]]
+            fut = {}
+        else:
+            s = p.candles.get(f"NSE_IDX_{u}", tf)
+            bars = list(s.closed) if s else []
+            fid = p.fut_ids.get(u)
+            fs = p.candles.get(fid, tf) if fid else None
+            fut = {b.start_ms: b for b in (fs.closed if fs else [])}
     if not bars:
         return {"underlying": u, "tf": tf, "t": []}
     t = [b.start_ms for b in bars]
@@ -359,7 +385,7 @@ def indicators_ep(underlying: str, tf: int = 5) -> dict:
     adx_v, di_p, di_m = ind.adx(h, l, c)
     bb_mid, bb_up, bb_lo, _bw = ind.bollinger(c)
     r = lambda xs: [None if v is None else round(v, 3) for v in xs]  # noqa: E731
-    return {"underlying": u, "tf": tf, "t": t,
+    return {"underlying": u, "tf": tf if sec is None else sec / 60, "t": t,
             "ema20": r(ind.ema(c, 20)), "ema50": r(ind.ema(c, 50)),
             "vwap": r(ind.vwap(h, l, c, vol)) if any(vol) else [None] * len(t),
             "bb_up": r(bb_up), "bb_mid": r(bb_mid), "bb_lo": r(bb_lo),
@@ -1277,6 +1303,43 @@ def live_follow() -> dict:
         raise HTTPException(409, err)
     live_supervisor.tick()
     return live_status_ep()
+
+# ---- real-time commentary -----------------------------------------------------
+from . import live_commentary as lcm  # noqa: E402
+
+
+@app.get("/api/commentary/{topic}")
+def commentary_ep(topic: str, underlying: str = "NIFTY") -> dict:
+    """Plain-language reading of an analysis page, rebuilt from the current numbers on each call."""
+    if topic not in lcm.TOPICS:
+        raise HTTPException(404, f"topic must be one of {lcm.TOPICS}")
+    u = underlying.upper()
+    getters = {"regime": regime, "strategy": strategy, "status": status, "execution": execution,
+               "analytics": analytics_ep, "learning": learning, "market": market, "markets": board_markets,
+               "intermarket": intermarket_ep, "portfolio": portfolio_ep,
+               f"options:{u}": lambda: options_ep(u), f"options_history:{u}": lambda: options_history_ep(u)}
+    cache: dict[str, Any] = {}
+
+    def src(key: str) -> Any:
+        if key == "now_ms":
+            p = runner.platform
+            return getattr(p, "now_ms", None) or int(time.time() * 1000)
+        if key not in cache:
+            fn = getters.get(key)
+            try:
+                cache[key] = fn() if fn else None
+            except HTTPException:
+                cache[key] = None
+            except Exception:  # noqa: BLE001
+                log.exception("commentary source %s failed", key)
+                cache[key] = None
+        return cache[key]
+
+    out = lcm.build(topic, u, src)
+    out["mode"] = runner.info.get("mode")
+    out["state"] = runner.info.get("state")
+    return out
+
 
 # ---- static dashboard -----------------------------------------------------------
 if FRONTEND_DIST.is_dir():

@@ -110,7 +110,7 @@ export function MarketWs({ sub }: { sub: string }) {
   return (
     <div className="grid two">
       {sub === "Price & indicators" && ["NIFTY", "BANKNIFTY"].map((u) => (
-        <Card key={u} title={`${u} · 5-minute candles and indicators`}>
+        <Card key={u} title={`${u} · candles and indicators`}>
           <PriceChart underlying={u} forecasts={rg?.forecasts?.[u]} />
         </Card>
       ))}

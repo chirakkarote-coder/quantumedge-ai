@@ -110,3 +110,36 @@ class CandleBook:
 
     def get(self, instrument_id: str, tf: int) -> CandleSeries | None:
         return self.series.get((instrument_id, tf))
+
+
+CHART_INTERVALS_S = (5, 15, 30, 60, 180, 300, 900)
+
+
+def bars_from_ticks(instrument_id: str, ticks: list[tuple[int, float]], interval_s: int) -> list[dict]:
+    """Display bars of any interval from the raw index prints (no volume for an index).
+
+    Bars align to the 09:15 IST open like the main candles; the last bar is OPEN.
+    Used only for charts; signals keep using the CLOSED 1/5/15-minute candles.
+    """
+    step = int(interval_s) * 1000
+    out: list[dict] = []
+    cur: dict | None = None
+    for ms, px in ticks:
+        if px is None:
+            continue
+        dt = ms_to_ist(ms)
+        open_ms = int(dt.replace(hour=9, minute=15, second=0, microsecond=0).timestamp() * 1000)
+        start = open_ms + ((ms - open_ms) // step) * step
+        if cur is None or start != cur["start_ms"]:
+            if cur is not None:
+                cur["state"] = CandleState.CLOSED.value
+                out.append(cur)
+            cur = {"instrument_id": instrument_id, "timeframe": interval_s / 60, "interval_s": interval_s,
+                   "start_ms": start, "end_ms": start + step, "open": px, "high": px, "low": px, "close": px,
+                   "volume": None, "oi": None, "n_obs": 1, "state": CandleState.OPEN.value, "version": 1}
+        else:
+            cur["high"], cur["low"], cur["close"] = max(cur["high"], px), min(cur["low"], px), px
+            cur["n_obs"] += 1
+    if cur is not None:
+        out.append(cur)
+    return out

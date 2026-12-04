@@ -1,0 +1,328 @@
+"""Real-time commentary: plain-language reading of each analysis page, rebuilt on every request.
+
+Each topic turns the numbers the page already shows into short sentences with a tone
+(pos / neg / warn / neutral) and the time of the data they describe. It is an
+interpretation of the current state, never a signal or an instruction, and it says so
+when the data behind a line is missing or the sample is too small.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+IST = timezone(timedelta(hours=5, minutes=30))
+TOPICS = ("market", "regime", "forecast", "evidence", "strategy", "options", "execution", "risk", "performance",
+          "breadth", "intermarket", "learning")
+
+
+def _t(ms: Any) -> str:
+    try:
+        return datetime.fromtimestamp(int(ms) / 1000, IST).strftime("%H:%M:%S")
+    except (TypeError, ValueError, OSError):
+        return "—"
+
+
+def _f(v: Any, d: int = 1) -> str:
+    try:
+        return f"{float(v):,.{d}f}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def L(label: str, text: str, tone: str = "neutral", ts: Any = None, codes: list[str] | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"label": label, "text": text, "tone": tone}
+    if ts:
+        out["ts_ms"] = int(ts)
+    if codes:
+        out["codes"] = codes
+    return out
+
+
+Src = Callable[[str], Any]
+
+
+def _regime(src: Src, u: str) -> tuple[list[dict], Any]:
+    r = ((src("regime") or {}).get("regime") or {}).get(u)
+    if not r:
+        return [L("Regime", f"No regime evaluation for {u} yet: the classifier needs the first closed 5-minute bars.", "warn")], None
+    ts = r.get("as_of_ms")
+    D = r.get("composite_D") or 0
+    dims = r.get("dimensions") or {}
+    tone = "pos" if D > 0 else "neg" if D < 0 else "neutral"
+    since = (r.get("previous") or {}).get("since_ms")
+    out = [L("Regime", f"{u} is in {r.get('regime_name')} (code {r.get('regime_code')}), direction {str(dims.get('direction', '—')).replace('_', ' ').lower()}, "
+                       f"composite score D {_f(D)}" + (f", in this regime since {_t(since)} IST" if since else "") + ".", tone, ts),
+           L("Confidence", f"Confidence {_f(r.get('confidence'), 2)} ({r.get('confidence_band', '—')}); the evidence families agree "
+                           f"{_f((r.get('agreement') or 0) * 100, 0)}% and cover {_f((r.get('coverage') or 0) * 100, 0)}% of the inputs. "
+                           + ("Below the 0.65 trading gate, so no new trade can be authorised on this regime."
+                              if (r.get("confidence") or 0) < 0.65 else "Above the 0.65 trading gate."),
+             "pos" if (r.get("confidence") or 0) >= 0.65 else "warn", ts)]
+    ro = r.get("remaining_opportunity") or {}
+    if r.get("maturity"):
+        out.append(L("Maturity", f"Move stage: {str(r['maturity']).replace('_', ' ').lower()}. It has travelled {_f(ro.get('travelled'))} points against an "
+                                 f"expected range of {_f(ro.get('expected_range'))}, leaving about {_f(ro.get('points'))} points "
+                                 f"({_f(ro.get('atr'), 2)} ATR).", "warn" if (ro.get("points") or 0) <= 0 else "neutral", ts))
+    inv = r.get("invalidation") or {}
+    if inv.get("level"):
+        out.append(L("Invalidation", f"The reading is wrong if: {str(inv.get('rule', '')).lower()} at {_f(inv['level'])}.", "neutral", ts))
+    if r.get("exhaustion_signs"):
+        out.append(L("Exhaustion", "Signs of a tiring move: " + ", ".join(s.replace("_", " ").lower() for s in r["exhaustion_signs"]) + ".", "warn", ts))
+    if r.get("conflicting"):
+        out.append(L("Conflict", "Evidence against the direction: " + ", ".join(r["conflicting"]) + ".", "warn", ts))
+    return out, ts
+
+
+def _evidence(src: Src, u: str) -> tuple[list[dict], Any]:
+    r = ((src("regime") or {}).get("regime") or {}).get(u)
+    if not r:
+        return [L("Evidence", "No evidence scores yet.", "warn")], None
+    ts = r.get("as_of_ms")
+    drivers = sorted(r.get("drivers") or [], key=lambda d: -abs(d.get("contribution") or 0))
+    out = []
+    if drivers:
+        top = drivers[0]
+        out.append(L("Main driver", f"{str(top['family']).title()} carries the most weight ({_f(top['contribution'])} of D {_f(r.get('composite_D'))}).",
+                     "pos" if (top.get("contribution") or 0) > 0 else "neg", ts))
+        rest = ", ".join(f"{str(d['family']).lower()} {_f(d['contribution'])}" for d in drivers[1:4])
+        if rest:
+            out.append(L("Other families", f"Then {rest}.", "neutral", ts))
+    for e in (r.get("explanation") or [])[:4]:
+        if not str(e).startswith("Limitations"):
+            out.append(L("Why", str(e), "neutral", ts))
+    if r.get("limitations"):
+        out.append(L("Limits", f"{len(r['limitations'])} known limitation(s) reduce certainty: "
+                               + ", ".join(x.replace("_", " ").lower() for x in r["limitations"][:4]) + ".", "warn", ts))
+    return out, ts
+
+
+def _forecast(src: Src, u: str) -> tuple[list[dict], Any]:
+    d = src("regime") or {}
+    fc = [f for f in (d.get("forecasts") or {}).get(u, []) if f.get("horizon") != "close"]
+    if not fc:
+        return [L("Forecast", "No ORACLE forecast yet.", "warn")], None
+    f = min(fc, key=lambda x: abs((x.get("horizon_min") or 0) - 30))
+    ts = f.get("vintage_ms")
+    spot, p50 = f.get("spot"), f.get("p50")
+    lean = "up" if p50 and spot and p50 > spot else "down" if p50 and spot and p50 < spot else "flat"
+    out = [L("Next ~{:.0f} min".format(f.get("horizon_min") or 30),
+             f"Middle estimate {_f(p50)} vs spot {_f(spot)} (leaning {lean}); 80% band {_f(f.get('p10'))} to {_f(f.get('p90'))}, "
+             f"an expected move of about ±{_f(f.get('expected_move_pts'))} points.", "pos" if lean == "up" else "neg" if lean == "down" else "neutral", ts)]
+    acc = (d.get("forecast_accuracy") or {}).get(str(int(f.get("horizon_min") or 30))) or {}
+    if acc.get("n"):
+        cov = acc.get("coverage_80") or 0
+        verdict = ("about right" if 0.75 <= cov <= 0.85 else "too wide (over-cautious)" if cov > 0.85 else "too narrow (over-confident)")
+        out.append(L("Track record", f"Over {acc['n']} past forecasts at this horizon the 80% band caught {_f(cov * 100, 0)}% of outcomes: "
+                                     f"{verdict}. Typical miss of the middle estimate {_f(acc.get('mae_p50'))} points.",
+                     "pos" if 0.75 <= cov <= 0.85 else "warn", ts))
+    out.append(L("Status", f"Forecasts are {str(f.get('status', 'UNCALIBRATED')).lower()}: treat them as a range, not a target.", "warn", ts))
+    return out, ts
+
+
+def _strategy(src: Src, u: str) -> tuple[list[dict], Any]:
+    s = src("strategy") or {}
+    sel = [x for x in s.get("selections") or [] if x.get("underlying") == u]
+    if not sel:
+        return [L("Strategy", f"No strategy selection for {u} yet.", "neutral")], None
+    last = sel[-1]
+    ts = last.get("ts_ms")
+    dec = str(last.get("decision", "—"))
+    best = last.get("best") or {}
+    out = [L("Decision", f"At {_t(ts)} IST the selector decided {dec.replace('_', ' ').lower()} for {u} in {last.get('regime_name')}: "
+                         f"{last.get('n_passing', 0)} of {last.get('n_candidates', 0)} candidate strategies passed the gates"
+                         + (f"; best is {best.get('strategy_name') or best.get('strategy_id')}." if best else "."),
+             "pos" if best else "neutral", ts)]
+    codes = list(last.get("no_trade_reasons") or []) + list(last.get("failed_gates") or [])
+    if codes:
+        out.append(L("Why not", "Blocked by:", "warn", ts, codes=codes[:6]))
+    cands = (s.get("candidates") or {}).get(u) or []
+    if cands:
+        names = ", ".join(sorted({c.get("strategy_name") or c.get("strategy_id") for c in cands})[:4])
+        out.append(L("Candidates", f"Strategies that fit the current regime: {names}.", "neutral", ts))
+    recent = sel[-10:]
+    trades = sum(1 for x in recent if x.get("best"))
+    out.append(L("Recent", f"In the last {len(recent)} selections, {trades} produced a proposal.", "neutral", ts))
+    return out, ts
+
+
+def _options(src: Src, u: str) -> tuple[list[dict], Any]:
+    o = src(f"options:{u}") or {}
+    ch = (o.get("chains") or [])
+    if not ch:
+        return [L("Options", f"No option chain for {u} yet.", "warn")], None
+    c = ch[0]
+    ts = src("now_ms")
+    spot, pcr = c.get("spot"), c.get("pcr_oi")
+    out = []
+    if pcr is not None:
+        read = ("puts outweigh calls: writers expect support below (often read as bullish)" if pcr > 1.2 else
+                "calls outweigh puts: writers expect resistance above (often read as bearish)" if pcr < 0.8 else "balanced positioning")
+        out.append(L("PCR", f"Put-call ratio by OI {_f(pcr, 2)} for the {c.get('expiry')} expiry: {read}.",
+                     "pos" if pcr > 1.2 else "neg" if pcr < 0.8 else "neutral", ts))
+    if c.get("max_pain") and spot:
+        gap = spot - c["max_pain"]
+        out.append(L("Max pain", f"Max pain {_f(c['max_pain'], 0)}, spot is {_f(abs(gap))} points {'above' if gap > 0 else 'below'} it; "
+                                 "near expiry prices often drift toward it, far from expiry it matters little.", "neutral", ts))
+    if c.get("atm_iv") is not None:
+        out.append(L("Volatility", f"ATM IV {_f(c['atm_iv'])}%; the ATM straddle costs {_f(c.get('atm_straddle'))}, so options price a move of "
+                                   f"about ±{_f(c.get('expected_move_straddle'))} points to expiry. Skew {_f(c.get('skew_2step'), 2)} "
+                                   f"({'puts dearer: demand for downside protection' if (c.get('skew_2step') or 0) > 0 else 'calls dearer'}).",
+                     "neutral", ts))
+    if c.get("median_spread_pct") is not None:
+        sp = c["median_spread_pct"]
+        out.append(L("Liquidity", f"Median bid-ask spread {_f(sp, 2)}% near ATM: {'tight' if sp < 0.5 else 'acceptable' if sp < 1 else 'wide, fills cost more'}.",
+                     "pos" if sp < 0.5 else "neutral" if sp < 1 else "warn", ts))
+    h = src(f"options_history:{u}") or {}
+    pts = (h.get("pcr") or {}).get("points") or []
+    if len(pts) >= 2:
+        a, b = pts[max(0, len(pts) - 31)], pts[-1]
+        d = (b.get("pcr_oi") or 0) - (a.get("pcr_oi") or 0)
+        out.append(L("PCR trend", f"PCR moved {'+' if d >= 0 else ''}{_f(d, 2)} since {_t(a['t'])} IST "
+                                  f"({'put writing building' if d > 0.02 else 'call writing building' if d < -0.02 else 'little change'}).",
+                     "pos" if d > 0.02 else "neg" if d < -0.02 else "neutral", b.get("t")))
+    rows = [r for r in (h.get("oi_change") or []) if r.get("atm")] or (h.get("oi_change") or [])[:0]
+    for r in rows[:1]:
+        out.append(L("ATM build-up", f"At the ATM strike {_f(r['strike'], 0)}: calls show {str(r.get('ce_buildup') or '—').lower()}, "
+                                     f"puts show {str(r.get('pe_buildup') or '—').lower()} since the session's first snapshot.", "neutral", ts))
+    return out, ts
+
+
+def _risk(src: Src, u: str) -> tuple[list[dict], Any]:
+    st = src("status") or {}
+    ts = st.get("now_ms")
+    risk, lim = st.get("risk") or {}, st.get("risk_limits") or {}
+    used = max(0.0, -(st.get("daily_pnl") or 0.0))
+    daily = lim.get("daily") or 0
+    out = [L("Platform", f"Risk state {((st.get('platform') or {}).get('state') or '—')}; live execution "
+                         f"{'locked' if st.get('live_lock') == 'ENGAGED' else 'LOCK CHECK FAILED'}.",
+             "pos" if (st.get("platform") or {}).get("state") == "NORMAL" else "neg", ts),
+           L("Daily loss", f"Used ₹{_f(used, 0)} of the ₹{_f(daily, 0)} daily limit ({_f(used / daily * 100 if daily else 0, 0)}%).",
+             "pos" if not daily or used / daily < 0.5 else "warn" if used / daily < 0.9 else "neg", ts),
+           L("Exposure", f"{risk.get('open_positions', 0)} open position(s) of {st.get('max_positions', '—')} allowed; open risk ₹{_f(risk.get('open_risk'), 0)} "
+                         f"against ₹{_f(lim.get('R_trade'), 0)} per trade.", "neutral", ts)]
+    if risk.get("consecutive_losses"):
+        out.append(L("Streak", f"{risk['consecutive_losses']} losing trade(s) in a row; a cooldown starts after 3.", "warn", ts))
+    if (risk.get("cooldown_until_ms") or 0) > (ts or 0):
+        out.append(L("Cooldown", f"New entries paused until {_t(risk['cooldown_until_ms'])} IST.", "warn", ts))
+    return out, ts
+
+
+def _execution(src: Src, u: str) -> tuple[list[dict], Any]:
+    e = src("execution") or {}
+    ts = src("now_ms")
+    pnl = (e.get("pnl_series") or [{}])[-1]
+    pos = [p for p in e.get("positions") or [] if p.get("status") in (None, "OPEN")]
+    out = [L("P&L", f"Paper P&L today ₹{_f(pnl.get('total'), 0)} (realised ₹{_f(pnl.get('realised'), 0)}, open ₹{_f(pnl.get('unrealised'), 0)}).",
+             "pos" if (pnl.get("total") or 0) > 0 else "neg" if (pnl.get("total") or 0) < 0 else "neutral", pnl.get("t") or ts),
+           L("Positions", f"{len(pos)} open paper position(s); {len(e.get('orders') or [])} order(s) and {len(e.get('fills') or [])} fill(s) this session.",
+             "neutral", ts)]
+    if e.get("exits"):
+        x = e["exits"][-1]
+        out.append(L("Last exit", f"{x.get('exit_reason', 'exit').replace('_', ' ').lower()} at {_t(x.get('ts_ms'))} IST.", "neutral", x.get("ts_ms")))
+    if not e.get("orders"):
+        out.append(L("Activity", "No paper orders yet: every proposal so far was stopped by a gate (see Strategy Decision).", "neutral", ts))
+    return out, ts
+
+
+def _performance(src: Src, u: str) -> tuple[list[dict], Any]:
+    a = (src("analytics") or {}).get("analytics") or {}
+    ts = src("now_ms")
+    p = a.get("portfolio") or {}
+    n = p.get("closed_trades") or 0
+    out = []
+    if not n:
+        out.append(L("Trades", "No closed paper trades in this session yet, so there is nothing to measure.", "neutral", ts))
+    else:
+        out.append(L("Result", f"{n} closed trade(s), net ₹{_f(p.get('net_pnl'), 0)}, win rate {_f((p.get('win_rate') or 0) * 100, 0)}%, "
+                               f"expectancy ₹{_f(p.get('expectancy'), 0)} per trade, worst drawdown ₹{_f(p.get('max_drawdown'), 0)}.",
+                     "pos" if (p.get("net_pnl") or 0) > 0 else "neg", ts))
+        if p.get("sample") != "OK":
+            out.append(L("Sample", "Fewer than 30 closed trades: these numbers are not evidence of an edge yet.", "warn", ts))
+    nt = a.get("no_trade") or {}
+    if nt.get("count"):
+        top = list((nt.get("by_reason") or {}).items())[:3]
+        out.append(L("No-trade", f"{nt['count']} decisions ended in NO TRADE. Most common reasons:", "neutral", ts, codes=[k for k, _ in top]))
+    return out, ts
+
+
+def _breadth(src: Src, u: str) -> tuple[list[dict], Any]:
+    m = src("markets") or {}
+    b = m.get("breadth") or {}
+    rest = m.get("rest") or {}
+    if not b.get("priced"):
+        why = m.get("note") or rest.get("message") or "No stock prices yet."
+        return [L("Breadth", f"Breadth needs NIFTY 50 stock prices. {why}", "warn")], None
+    ts = (rest.get("saved_ms") or rest.get("fetched_ms")) if rest.get("status") in ("OK", "SAVED") else src("now_ms")
+    adv, dec = b.get("advances", 0), b.get("declines", 0)
+    pct = b.get("pct_advancing")
+    tone = "pos" if (pct or 0) >= 60 else "neg" if (pct or 0) <= 40 else "neutral"
+    read = ("broad buying: most index stocks are up" if tone == "pos" else "broad selling: most index stocks are down"
+            if tone == "neg" else "mixed: the index move is narrow")
+    return [L("Breadth", f"{adv} advancing, {dec} declining, {b.get('unchanged', 0)} unchanged of {b.get('priced')} priced "
+                         f"({_f(pct, 0)}% advancing): {read}.", tone, ts),
+            L("A/D ratio", f"Advance-decline ratio {_f(b.get('ad_ratio'), 2)}"
+                           + (" (above 1.5 is strong participation)" if (b.get("ad_ratio") or 0) > 1.5 else
+                              " (below 0.67 is weak participation)" if (b.get("ad_ratio") or 1) < 0.67 else "") + ".", tone, ts)], ts
+
+
+def _intermarket(src: Src, u: str) -> tuple[list[dict], Any]:
+    i = src("intermarket") or {}
+    ts = src("now_ms")
+    if not i.get("n_bars"):
+        return [L("Intermarket", "Not enough bars yet.", "neutral", ts)], ts
+    c, rs = i.get("correlation"), i.get("relative_strength")
+    a, b = (i.get("pair") or ["NIFTY", "BANKNIFTY"])[:2]
+    return [L("Correlation", f"{a} and {b} 5-minute moves correlate {_f(c, 2)}: "
+                             + ("moving together" if (c or 0) > 0.6 else "partly independent" if (c or 0) > 0.2 else "moving apart") + ".", "neutral", ts),
+            L("Leadership", f"Relative strength {_f(rs, 2)}%: {b if (rs or 0) > 0 else a} is the stronger of the two today.", "neutral", ts)], ts
+
+
+def _learning(src: Src, u: str) -> tuple[list[dict], Any]:
+    lr = src("learning") or {}
+    ts = src("now_ms")
+    acc = lr.get("forecast_accuracy") or {}
+    good = [h for h, v in acc.items() if v.get("n") and 0.75 <= (v.get("coverage_80") or 0) <= 0.85]
+    out = [L("Calibration", f"ORACLE bands are about right at {len(good)} of {len(acc)} horizons"
+                            + (f" ({', '.join(sorted(good, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else 0)))} min)" if good else "") + ".",
+             "pos" if good else "warn", ts)]
+    models = lr.get("models") or []
+    if models:
+        out.append(L("Models", ", ".join(f"{m.get('model')} {m.get('stage', '').lower().replace('_', ' ')}" for m in models) + ". "
+                               "Nothing changes itself: every change needs human approval.", "neutral", ts))
+    return out, ts
+
+
+def _market(src: Src, u: str) -> tuple[list[dict], Any]:
+    st = src("status") or {}
+    ts = st.get("now_ms")
+    mk = src("market") or {}
+    out = []
+    ctx = ((mk.get("features") or {}).get(u) or {}).get("ctx") or {}
+    if ctx.get("close") is not None and ctx.get("vwap") is not None:
+        gap = ctx["close"] - ctx["vwap"]
+        out.append(L("Price", f"{u} {_f(ctx['close'])}, {_f(abs(gap))} points {'above' if gap >= 0 else 'below'} VWAP {_f(ctx['vwap'])}: "
+                              f"{'buyers have the upper hand today' if gap >= 0 else 'sellers have the upper hand today'}.",
+                     "pos" if gap >= 0 else "neg", ts))
+    rl, _ = _regime(src, u)
+    out += rl[:1]
+    h = (st.get("data_health") or {}).get(u) or {}
+    if h:
+        out.append(L("Data", f"Market data {h.get('result', '—')}; last update {_f((h.get('age_ms') or 0) / 1000, 1)} s before the shown time.",
+                     "pos" if h.get("result") in ("VALID", "PASS") else "warn", ts))
+    bl, _ = _breadth(src, u)
+    out += bl[:1]
+    sl, _ = _strategy(src, u)
+    out += sl[:1]
+    return out, ts
+
+
+BUILDERS = {"market": _market, "regime": _regime, "forecast": _forecast, "evidence": _evidence, "strategy": _strategy,
+            "options": _options, "execution": _execution, "risk": _risk, "performance": _performance, "breadth": _breadth,
+            "intermarket": _intermarket, "learning": _learning}
+
+
+def build(topic: str, u: str, src: Src) -> dict[str, Any]:
+    lines, ts = BUILDERS[topic](src, u)
+    now = src("now_ms")
+    return {"topic": topic, "underlying": u, "as_of_ms": ts or now, "generated_ms": now, "lines": lines,
+            "note": "Interpretation of the current numbers, refreshed every few seconds. Not a signal or an instruction.",
+            "decision_use": False}

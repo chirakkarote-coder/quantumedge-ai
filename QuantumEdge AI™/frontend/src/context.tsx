@@ -108,7 +108,8 @@ export function GlobalMarkets({ groups = GROUPS, title = "Global markets" }: { g
                 { k: "chg", label: "vs prev close", num: true, r: (r) => chg(r.change_pct) },
                 { k: "spark", label: "Today", r: (r) => <Spark pts={r.spark} /> },
                 { k: "t", label: "Price time (IST)", r: (r) => r.source_ms ? istDateTime(r.source_ms) : <span className="small muted">{r.reason}</span> },
-                { k: "delay", label: "Provider delay", r: (r) => r.stated_delay },
+                { k: "rcv", label: "Received (IST)", r: (r) => r.received_ms ? istDateTime(r.received_ms) : "—" },
+                { k: "delay", label: "Delay (measured)", r: (r) => r.measured_delay_ms == null ? <span className="small muted">{r.stated_delay}</span> : <span title={r.stated_delay}>{ageText(r.measured_delay_ms)}</span> },
                 { k: "f", label: "Status", r: (r) => <Fresh s={r.freshness_status} /> },
               ]} rows={gr} />
             </div>

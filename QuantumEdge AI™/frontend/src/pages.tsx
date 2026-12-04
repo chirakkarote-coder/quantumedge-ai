@@ -47,7 +47,7 @@ export function Dashboard({ st, focus, go }: { st: any; focus: string; go: Go })
         <Tile label="Risk status" value={st.platform.state} cls={st.platform.state === "NORMAL" ? "pos" : "neg"} sub={`daily loss limit used ${used == null ? "—" : fmt(used * 100, 0) + "%"}`}><Meter value={used} kind={used != null && used > 0.7 ? "bad" : undefined} /></Tile>
       </div>
 
-      <Card title={`${focus} · 5-minute chart with indicators and ORACLE`} className="c8" right={<button className="link" onClick={() => go("charts", "Chart Workspace")}>Open chart workspace</button>}>
+      <Card title={`${focus} · price chart with indicators and ORACLE`} className="c8" right={<button className="link" onClick={() => go("charts", "Chart Workspace")}>Open chart workspace</button>}>
         <PriceChart underlying={focus} forecasts={rg?.forecasts?.[focus]} />
       </Card>
       <div className="c4 stack">
@@ -258,7 +258,7 @@ export function IndianMarkets({ focus }: { focus: string }) {
           { k: "src", label: "Source", r: (x) => <Prov p={x.p} /> },
         ]} rows={UNDERLYINGS.map((u) => ({ u, c: mk?.features?.[u]?.ctx ?? {}, r: rg?.regime?.[u], p: mk?.features?.[u]?.provenance }))} />
       </Card>
-      <Card title={`${focus} · 5-minute chart`} className="span2"><PriceChart underlying={focus} forecasts={rg?.forecasts?.[focus]} /></Card>
+      <Card title={`${focus} · price chart`} className="span2"><PriceChart underlying={focus} forecasts={rg?.forecasts?.[focus]} /></Card>
       <DhanLastPrices />
       <div className="span2"><OtherIndices /></div>
     </div>
