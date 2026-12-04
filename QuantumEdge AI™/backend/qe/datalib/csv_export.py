@@ -229,7 +229,7 @@ def export_pending(data_dir: Path) -> list[str]:
     if not root.is_dir():
         return done
     for d in sorted(root.iterdir()):
-        if d.is_dir() and not d.name.endswith("_INDEX") and not is_recording(d) and any((d / f).exists() for f in ("observations.jsonl.gz", "observations.jsonl")):
+        if d.is_dir() and not d.name.endswith(("_DAY", "_INDEX")) and not is_recording(d) and any((d / f).exists() for f in ("observations.jsonl.gz", "observations.jsonl")):
             if not is_exported(data_dir, d):
                 export_session(data_dir, d)
                 done.append(d.name)

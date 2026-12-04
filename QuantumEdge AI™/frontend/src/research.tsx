@@ -137,7 +137,7 @@ export function BacktestPage() {
   const [msg, setMsg] = useState<string | null>(null);
   const jid = sel ?? list?.jobs?.[0]?.id ?? null;
   const { data: job } = usePoll<any>(jid ? `/api/backtest/${jid}` : "/api/backtest", 3000);
-  const sessions: any[] = (ss?.sessions ?? []).filter((x: any) => !x.recording && x.source !== "DHANHQ_HISTORY_INDEX");
+  const sessions: any[] = (ss?.sessions ?? []).filter((x: any) => !x.recording && !String(x.source ?? "").startsWith("DHANHQ_HISTORY_"));
   const run = async (sims: any[]) => {
     try { const j = await post("/api/backtest", { sessions: pick, sims }); setSel(j.id); setMsg(null); } catch (e: any) { setMsg(String(e.message || e)); }
   };

@@ -72,7 +72,7 @@ def earlier_sessions(data_dir: Path, live: Path, day: date) -> list[Path]:
     root = Path(data_dir) / "sessions"
     out = []
     for d in sorted(root.iterdir()) if root.is_dir() else []:
-        if d == Path(live) or not d.is_dir() or not d.name.startswith(day.isoformat()) or "_HIST_" in d.name or d.name.endswith("_INDEX"):
+        if d == Path(live) or not d.is_dir() or not d.name.startswith(day.isoformat()) or "_HIST_" in d.name or d.name.endswith(("_DAY", "_INDEX")):
             continue
         if load_manifest(d).get("simulated") or not (d / "universe.json").exists():
             continue

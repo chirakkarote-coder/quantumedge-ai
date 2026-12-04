@@ -159,6 +159,8 @@ class Runner:
                                 allow_synthetic=bool(manifest.get("simulated")),
                                 allow_modelled=bool(manifest.get("modelled_spreads")))
             events = iter_session(sdir)
+            if not manifest.get("simulated") and "_HIST_" not in sdir.name and not sdir.name.endswith(("_DAY", "_INDEX")):
+                events = _with_morning(events, d, load_universe(sdir))
             label = f"Replay of recorded session {req.session}" + (" (simulated)" if manifest.get("simulated") else "")
         elif req.mode == "live":
             # Follow the session the DhanHQ recorder is writing right now (real time).
@@ -274,6 +276,44 @@ def _autostart_live(wait_s: float = 180.0, step_s: float = 3.0, clock=time.monot
     return False
 
 
+def _with_morning(events, d: date, universe: dict):
+    """A recording that started after the open or stopped before the close: fill the missing part of the
+    day with the DhanHQ 1-minute index history of that day (index prices only), so a replayed day runs
+    from 09:15 to 15:30 whenever the history is on disk."""
+    import itertools
+    from ..datalib import index_day
+    from ..p01_acquisition.recorder_source import observation_from_record
+    it = iter(events)
+    first = next(it, None)
+    if first is None:
+        return iter(())
+    t0 = first[0]
+    pre: list = []
+    for u in index_day.UNDERLYINGS:
+        if f"NSE_IDX_{u}" not in universe:
+            continue
+        pre += [r for r in index_day._index_obs(index_day.rolling_path(DATA_DIR, u), u, d.isoformat())
+                if r["receive_ms"] < t0 - 60_000]
+    pre.sort(key=lambda r: r["receive_ms"])
+    head = ((r["receive_ms"], "obs", observation_from_record(r)) for r in pre)
+
+    def body():
+        last = t0
+        for e in itertools.chain([first], it):
+            last = e[0]
+            yield e
+        # ...and after the last recorded tick (a recording stopped before the close), the rest of the day
+        tail: list = []
+        for u in index_day.UNDERLYINGS:
+            if f"NSE_IDX_{u}" in universe:
+                tail += [r for r in index_day._index_obs(index_day.rolling_path(DATA_DIR, u), u, d.isoformat())
+                         if r["receive_ms"] > last + 60_000]
+        tail.sort(key=lambda r: r["receive_ms"])
+        for r in tail:
+            yield r["receive_ms"], "obs", observation_from_record(r)
+    return itertools.chain(head, body())
+
+
 def _recorded_sessions() -> dict[str, str]:
     """{trading date: newest closed, non-simulated RECORDED session} (history-built days excluded)."""
     from ..p01_acquisition.live_source import is_recording
@@ -282,7 +322,7 @@ def _recorded_sessions() -> dict[str, str]:
     if not root.is_dir():
         return out
     for d in sorted(root.iterdir()):
-        if not d.is_dir() or "_HIST_" in d.name or d.name.endswith("_INDEX") or not (d / "universe.json").exists():
+        if not d.is_dir() or "_HIST_" in d.name or d.name.endswith(("_DAY", "_INDEX")) or not (d / "universe.json").exists():
             continue
         m = load_manifest(d)
         if m.get("simulated") or is_recording(d):
@@ -308,12 +348,18 @@ def _start_day(day: str, speed: float = 0, auto: bool = False) -> dict:
         runner.info["day_source"] = "RECORDED"
     else:
         try:
-            sdir = index_day.build_index_day(DATA_DIR, day)
+            sdir = index_day.build_day(DATA_DIR, day)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
         runner.start(RunRequest(mode="replay", session=sdir.name, speed=speed))
-        what = "DhanHQ 1-minute index history (index only: no options, futures or depth that day)"
-        runner.info["day_source"] = "INDEX_HISTORY"
+        content = load_manifest(sdir).get("content") or {}
+        if "OPTION_HISTORY" in content.values():
+            what = "DhanHQ history (" + ", ".join(f"{u}: {'options' if v == 'OPTION_HISTORY' else 'index only'}"
+                                                  for u, v in content.items()) + "; option bid/ask modelled)"
+            runner.info["day_source"] = "OPTION_HISTORY"
+        else:
+            what = "DhanHQ 1-minute index history (index only: no options, futures or depth that day)"
+            runner.info["day_source"] = "INDEX_HISTORY"
     shown = date.fromisoformat(day).strftime("%a %d %b %Y")
     runner.info["label"] = (f"{'Market closed: last market day' if auto else 'Replay of'} {shown} from {what}"
                             + (", replayed to its end." if not speed else f", at {speed:g}x."))
@@ -342,6 +388,31 @@ def _autostart_default() -> None:
                             "history in the data folder yet. Add the DhanHQ token so history can be fetched.")
 
 
+_lastday_stop = threading.Event()
+
+
+def _newest_day() -> str | None:
+    from ..datalib import index_day
+    rec = _recorded_sessions()
+    days = [d for d in (max(rec) if rec else None, index_day.last_day(DATA_DIR)) if d]
+    return max(days) if days else None
+
+
+def _lastday_watch(stop: threading.Event) -> None:
+    """While the app shows an automatic (not user-chosen) view and is not live, move it to the newest
+    market day as soon as one arrives (e.g. after the 15:45 history fetch, or the first token save)."""
+    while not stop.wait(60):
+        try:
+            info = runner.info
+            if not info.get("auto") or info.get("mode") == "live" or info.get("state") == "RUNNING":
+                continue
+            new = _newest_day()
+            if new and (info.get("mode") == "simulate" or (info.get("replay_day") or "") < new):
+                _start_day(new, 0, auto=True)
+        except Exception:  # noqa: BLE001
+            logging.getLogger("qe.api").exception("last-day watch")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     auto = (env("QE_AUTOSTART", "1") or "1").strip().lower()
@@ -349,6 +420,8 @@ async def lifespan(_app: FastAPI):
         threading.Thread(target=_autostart_live, name="autostart-live", daemon=True).start()
     elif auto != "0":
         _autostart_default()
+    if auto != "0":
+        threading.Thread(target=_lastday_watch, args=(_lastday_stop,), name="last-day", daemon=True).start()
     live_supervisor.start()  # goes live by itself in market hours when .env has a DhanHQ token
     if (env("QE_CSV_EXPORT", "1") or "1") != "0":
         csv_exporter.start()     # CSV copies of closed recorded sessions (data/csv/sessions)
@@ -362,6 +435,7 @@ async def lifespan(_app: FastAPI):
         threading.Thread(target=_learning_loop, args=(_learning_stop,), name="oracle-weekly", daemon=True).start()
     yield
     _learning_stop.set()
+    _lastday_stop.set()
     history_keeper.stop()
     live_supervisor.stop()
     csv_exporter.stop()
@@ -448,10 +522,12 @@ def replay_days() -> dict:
     """Past market days that can be replayed: recorded DhanHQ sessions and days in the 1-minute index history."""
     from ..datalib import index_day
     rec = _recorded_sessions()
-    hist = {d["day"]: d["bars"] for d in index_day.available_days(DATA_DIR)}
-    days = sorted(set(rec) | set(hist), reverse=True)
-    return {"days": [{"day": d, "recorded": rec.get(d), "index_bars": hist.get(d),
-                      "source": "RECORDED" if d in rec else "INDEX_HISTORY"} for d in days],
+    av = {d["day"]: d for d in index_day.available_days(DATA_DIR)}
+    days = sorted(set(rec) | set(av), reverse=True)
+    return {"days": [{"day": d, "recorded": rec.get(d), "index_bars": (av.get(d) or {}).get("bars"),
+                      "options": (av.get(d) or {}).get("options") or [],
+                      "source": "RECORDED" if d in rec else "OPTION_HISTORY" if (av.get(d) or {}).get("options")
+                      else "INDEX_HISTORY"} for d in days],
             "current": runner.info.get("replay_day")}
 
 
@@ -1313,7 +1389,7 @@ def _latest_closed_session() -> str | None:
     root = DATA_DIR / "sessions"
     if not root.is_dir():
         return None
-    done = [d.name for d in root.iterdir() if d.is_dir() and not d.name.endswith("_INDEX") and not is_recording(d)
+    done = [d.name for d in root.iterdir() if d.is_dir() and not d.name.endswith(("_DAY", "_INDEX")) and not is_recording(d)
             and (d / "manifest.json").exists()]
     return max(done) if done else None
 
