@@ -15,16 +15,18 @@ Appendix E data plan and the Score Data Dictionary.
    `C:\MU\OT\Option Trading\Doc for Consolidation\QuantumEdge AI™\QuantumEdge AI™`
    (the outer folder holds the spec documents; this inner folder is the app).
    Any other folder works too: `run.bat` only uses paths relative to itself.
-2. Python: nothing to install. `run.bat` uses an installed Python 3.12 or
-   3.11 if it finds one (3.13/3.14 are ignored). Otherwise it sets up a
-   portable Python 3.12 inside this folder (`.python`), copied from
-   `%LocalAppData%\Programs\PythonEmbed312` if present, else downloaded from
-   python.org. No installer or admin rights are needed. To force a specific
-   Python, add `QE_PYTHON=C:\path\to\python.exe` to `.env`.
+2. Python: nothing to install and nothing to download. The release zip ships
+   the official Python 3.12 (python.org's NuGet build) in `runtime\python` and
+   every dependency as a Windows wheel in `wheels`, at the exact versions the
+   tests ran on (`backend/requirements.txt` pins them). `run.bat` uses
+   `runtime\python` unless `.env` sets `QE_PYTHON=C:\path\to\python.exe`; a
+   checkout without `runtime` falls back to an installed Python 3.12/3.11 or a
+   portable one downloaded from python.org. No installer or admin rights.
 3. Double-click **`run.bat`**. On the first run it builds a private `.venv`
-   (or `.python`) inside this folder and installs the dependencies (a few minutes). It then
+   inside this folder and installs the bundled wheels (under a minute, offline). It then
    runs the live-lock check, starts the server and opens
    <http://127.0.0.1:8000> in the browser. Close the window to stop.
+   If an older install misbehaves, delete the `.venv` and `.python` folders and run it again.
 4. Optional: copy `.env.example` to `.env` to point at recorded sessions
    (`QE_DATA_DIR`) or at Redis / PostgreSQL. `.env` is git-ignored. DhanHQ
    credentials are only needed for real-time data (next section).

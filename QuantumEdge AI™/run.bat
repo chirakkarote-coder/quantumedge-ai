@@ -61,6 +61,8 @@ rem ---- 1b. A full Python 3.12/3.11 that can make a venv ---------------------
 if exist "%APP%.env" for /f "usebackq tokens=1,* delims==" %%A in ("%APP%.env") do (
   if /i "%%A"=="QE_PYTHON" if not defined BASE call :tryfull "%%~B"
 )
+rem  The zip ships the official Python 3.12 (python.org's NuGet build) in runtime\python: no download needed.
+if not defined BASE if exist "%APP%runtime\python\python.exe" call :tryfull "%APP%runtime\python\python.exe"
 if not defined BASE for /f "usebackq delims=" %%P in (`py -3.12 -c "import sys;print(sys.executable)" 2^>nul`) do call :tryfull "%%P"
 if not defined BASE for /f "usebackq delims=" %%P in (`py -3.11 -c "import sys;print(sys.executable)" 2^>nul`) do call :tryfull "%%P"
 for %%D in ("%LocalAppData%\Programs\Python\Python312" "%LocalAppData%\Programs\Python\Python311" "%ProgramFiles%\Python312" "%ProgramFiles%\Python311" "C:\Python312" "C:\Python311") do (
@@ -117,6 +119,12 @@ call :ok "%EMB%\python.exe" || (
   echo [!] The portable Python is not 3.12 or 3.11.
   goto :fail
 )
+set "PIPWHL="
+for %%W in ("%APP%wheels\pip-*.whl") do set "PIPWHL=%%~fW"
+if not exist "%EMB%\Lib\site-packages\pip" if defined PIPWHL (
+  echo  Installing pip into the portable Python from the bundled wheel ...
+  "%EMB%\python.exe" "%PIPWHL%\pip" install --no-index --find-links "%APP%wheels" --no-warn-script-location -q pip
+)
 if not exist "%EMB%\Lib\site-packages\pip" (
   echo  Installing pip into the portable Python ...
   powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; Invoke-WebRequest -UseBasicParsing 'https://bootstrap.pypa.io/get-pip.py' -OutFile \"$env:EMB\get-pip.py\""
@@ -133,9 +141,13 @@ rem ---- 2. Dependencies -------------------------------------------------------
 :deps
 echo  Python for the app: %RPY%
 echo  Checking dependencies ...
-"%RPY%" -m pip install --disable-pip-version-check --no-warn-script-location -q -r "%APP%backend\requirements.txt"
+call :pipi -r "%APP%backend\requirements.txt"
 if errorlevel 1 (
   echo [!] Installing dependencies failed. Check the internet connection and try again.
+  goto :fail
+)
+"%RPY%" -c "import fastapi, starlette, uvicorn, pydantic, yaml, opentelemetry" >nul 2>&1 || (
+  echo [!] The installed packages do not import. Delete the .venv and .python folders and run this again.
   goto :fail
 )
 if exist "%APP%.env" findstr /r /c:"^ *REDIS_URL=." /c:"^ *DATABASE_URL=." "%APP%.env" >nul 2>&1 && (
@@ -175,7 +187,7 @@ call :hastoken || (
   echo  DHAN_ACCESS_TOKEN, or save them in the app ^(Administration ^> DhanHQ Administration^).
   goto :fail
 )
-"%RPY%" -m pip install --disable-pip-version-check --no-warn-script-location -q "websockets>=12" "httpx>=0.27"
+call :pipi -r "%APP%backend\requirements.txt"
 if errorlevel 1 (
   echo [!] Could not install the recorder dependencies. Check the internet connection.
   goto :fail
@@ -190,7 +202,7 @@ pause
 goto :end
 
 :mode_test
-"%RPY%" -m pip install --disable-pip-version-check --no-warn-script-location -q -r "%APP%backend\requirements-dev.txt"
+call :pipi -r "%APP%backend\requirements-dev.txt"
 pushd "%APP%backend"
 "%RPY%" -m pytest -q -p no:cacheprovider
 popd
@@ -215,6 +227,16 @@ popd
 goto :end
 
 rem ---- helpers ---------------------------------------------------------------
+:pipi
+rem  pip install the pinned versions: from the bundled wheels folder first (offline), else from PyPI.
+if exist "%APP%wheels" (
+  "%RPY%" -m pip install --disable-pip-version-check --no-warn-script-location -q --no-index --find-links "%APP%wheels" %*
+  if not errorlevel 1 exit /b 0
+  echo  Bundled wheels did not cover this Python; downloading the same pinned versions ...
+)
+"%RPY%" -m pip install --disable-pip-version-check --no-warn-script-location -q %*
+exit /b %errorlevel%
+
 :menu
 set "DEF=1"
 set "MKT=0"
