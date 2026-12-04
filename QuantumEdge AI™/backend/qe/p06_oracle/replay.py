@@ -78,7 +78,8 @@ def replay_day(und: str, day: Day, history: list[Day], train_days: int, embargo:
                     raise LeakageError(f"{fid} validated before its target bar closed")
     ov.finish(und)
     keep = ("engine", "created_ms", "target_ms", "spot", "predicted_price", "predicted_low", "predicted_high",
-            "predicted_direction", "base_direction", "p", "confidence", "actual", "actual_direction", "status")
+            "predicted_direction", "base_direction", "p", "confidence", "actual", "actual_direction", "status",
+            "error_analysis")
     recs = [{k: st.recs[f].get(k) for k in keep} for f in st.order]
     snap = st.snapshot or {}
     open_rec = None
@@ -135,7 +136,7 @@ def _checksum(days: list[Day]) -> str:
 # ---------------------------------------------------------------- walk-forward
 def walk_forward(und: str, days: list[Day], candidates: tuple[int, ...] = (20, 60, 120), val_days: int = 20,
                  test_days: int = 20, embargo: int = 0, min_train: int = V.MIN_HISTORY_DAYS,
-                 progress: Callable[[str, int, int], None] | None = None) -> dict[str, Any]:
+                 progress: Callable[[str, int, int], None] | None = None, with_models: bool = True) -> dict[str, Any]:
     days = sorted(days, key=lambda d: d.day)
     t_start = time.time()
     first = min_train + embargo
@@ -162,6 +163,8 @@ def walk_forward(und: str, days: list[Day], candidates: tuple[int, ...] = (20, 6
 
     out_folds, test_recs, open_recs, ll_diff = [], [], [], {e: [] for e in ("1M", "5M", "15M")}
     for k, f in enumerate(folds):
+        for key in [key for key in cache if key[0] < f["val"][0]]:
+            del cache[key]                                   # days before this fold are never replayed again
         scores = {}
         for tw in candidates:
             recs = [r for i in range(*f["val"]) for r in run(i, tw)["records"]]
@@ -192,7 +195,18 @@ def walk_forward(und: str, days: list[Day], candidates: tuple[int, ...] = (20, 6
         ci = _block_bootstrap(ll_diff[e])
         overall[e]["log_loss_vs_uniform_ci95"] = [round(ci[0], 4), round(ci[1], 4)] if ci else None
     grade, why = _grade(len(out_folds), overall)
-    return {"underlying": und, "folds": out_folds, "overall_test": overall,
+    models = None
+    if folds and with_models:
+        from .ensemble import research
+        if progress:
+            progress("independent models, ensemble, calibration, Meta-ORACLE", done, max(total, 1))
+        models = research(days, folds, train_days=max(candidates), embargo=embargo)
+        models["grade"] = ("INSUFFICIENT EVIDENCE" if len(folds) < MIN_TEST_WINDOWS else
+                           "CHALLENGER BEATS BASELINE (paper research)" if any(
+                               v.get("beats_baseline") for h in models["by_horizon"].values()
+                               for k, v in h.items() if k in ("ENSEMBLE_CAL", "META")) else "NO DEMONSTRATED SKILL")
+    errors = {e: V.error_summary([r for r in test_recs if r["engine"] == e]) for e in ("1M", "5M", "15M")}
+    return {"underlying": und, "folds": out_folds, "overall_test": overall, "models": models, "errors": errors,
             "market_open": _brief(_score(open_recs)) if open_recs else None,
             "grade": grade, "grade_reason": why, "n_days": len(days),
             "first_day": days[0].day.isoformat() if days else None, "last_day": days[-1].day.isoformat() if days else None,

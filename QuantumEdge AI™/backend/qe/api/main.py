@@ -320,7 +320,10 @@ async def lifespan(_app: FastAPI):
         automation.start()   # paper-only workflows (no action can touch an order)
     if (env("QE_HISTORY_AUTO", "1") or "1") != "0":
         history_keeper.start()   # rolling 1-month DhanHQ 1-minute history, updated after each close
+    if (env("QE_ORACLE_WEEKLY", "1") or "1") != "0":
+        threading.Thread(target=_learning_loop, args=(_learning_stop,), name="oracle-weekly", daemon=True).start()
     yield
+    _learning_stop.set()
     history_keeper.stop()
     live_supervisor.stop()
     csv_exporter.stop()
@@ -1541,6 +1544,11 @@ def oracle_wf_start(body: OracleWFIn) -> dict:
     return {"id": rid, "state": "RUNNING", "config": {**cfg, "candidates": list(cands)}}
 
 
+def _wf_registry():
+    from ..p06_oracle.governance import Registry
+    return Registry(DATA_DIR / "oracle")
+
+
 def _wf_state(rid: str) -> str:
     f = _WF["futures"].get(rid)
     man = WF_ROOT / rid / "manifest.json"
@@ -1570,6 +1578,7 @@ def oracle_wf_list() -> dict:
             if st == "FINISHED":
                 try:
                     r = json.loads((d / "results.json").read_text(encoding="utf-8"))
+                    _wf_registry().add_run(d.name, r)      # challengers + evidence (idempotent)
                     row.update(underlying=r["underlying"], grade=r["grade"], folds=len(r["folds"]), days=r["n_days"],
                                first_day=r["first_day"], last_day=r["last_day"])
                 except (OSError, ValueError, KeyError):
@@ -1597,6 +1606,52 @@ def oracle_wf_get(rid: str) -> dict:
         pass
     r["decision_use"] = False
     return r
+
+
+@app.get("/api/oracle_research/registry")
+def oracle_registry() -> dict:
+    """Champion, challengers with their walk-forward evidence, and promotion requests. No automatic promotion."""
+    return _wf_registry().view()
+
+
+class PromoteIn(BaseModel):
+    run_id: str
+    model: str
+    note: str = ""
+
+
+@app.post("/api/oracle_research/registry/request", dependencies=[Depends(_local_only)])
+def oracle_registry_request(body: PromoteIn) -> dict:
+    try:
+        return _wf_registry().request(body.run_id, body.model, "local user", body.note)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _learning_loop(stop: threading.Event) -> None:
+    """Weekly evaluation (spec 29.2): after Friday's close, run a fresh walk-forward per index once a week.
+    Off with QE_ORACLE_WEEKLY=0. Results only add challengers; nothing is promoted."""
+    from datetime import datetime as _dt
+    from ..datalib.market_hours import IST as _IST
+    while not stop.wait(1800):
+        try:
+            n = _dt.now(_IST)
+            if n.weekday() != 4 or (n.hour, n.minute) < (16, 30):
+                continue
+            tag = n.strftime("%Y%m%d")
+            done = {d.name[:8] for d in WF_ROOT.iterdir()} if WF_ROOT.exists() else set()
+            if tag in done or any(not f.done() for f in _WF["futures"].values()):
+                continue
+            for u in ("NIFTY", "BANKNIFTY"):
+                while any(not f.done() for f in _WF["futures"].values()):
+                    if stop.wait(60):
+                        return
+                oracle_wf_start(OracleWFIn(underlying=u))
+        except Exception:  # noqa: BLE001  the learning loop must never affect the app
+            logging.getLogger("qe").exception("weekly ORACLE evaluation failed")
+
+
+_learning_stop = threading.Event()
 
 
 class HistoryAutoIn(BaseModel):

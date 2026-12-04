@@ -389,6 +389,75 @@ def metrics(recs: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+# ---------------------------------------------------------------- error intelligence (spec 22.4-22.5)
+ERROR_CLASSES = ("DIRECTION", "REVERSAL", "MAGNITUDE", "PATH", "TIMING", "VOLATILITY", "PROBABILITY_CALIBRATION",
+                 "REGIME", "FEATURE_AVAILABILITY")
+NOT_COMPUTED = {"DATA_QUALITY": "inputs pass the market-data gates before they reach ORACLE; failures show as ACTUAL_UNAVAILABLE",
+                "MODEL_INSTABILITY": "needs model versions to change; one model version so far",
+                "EVENT": "no event feed is wired to ORACLE yet"}
+
+
+def classify_error(r: dict[str, Any], regime_now: int | None) -> dict[str, Any]:
+    """Error classes and a root-cause verdict for one validated forecast. Rules, not learned; display only."""
+    th = (r.get("threshold_pct") or 0) / 100
+    spot, act = r["spot"], r["actual"]
+    pd, ad = r["predicted_direction"], r["actual_direction"]
+    p_act = (r.get("p") or {}).get(ad, 0.0)
+    pmax = max((r.get("p") or {"x": 0}).values())
+    lo, hi = r.get("predicted_low"), r.get("predicted_high")
+    cl = []
+    wrong = pd != ad
+    if wrong:
+        cl.append("DIRECTION")
+        if {pd, ad} == {"UP", "DOWN"}:
+            cl.append("REVERSAL")
+        reached = (pd == "UP" and r.get("actual_high", 0) > spot * (1 + th)) or \
+                  (pd == "DOWN" and r.get("actual_low", 1e18) < spot * (1 - th))
+        if reached:
+            cl.append("TIMING")                    # the predicted move happened inside the window, not at the target
+        if pmax >= 0.6:
+            cl.append("PROBABILITY_CALIBRATION")
+    if lo is not None and hi is not None:
+        if not lo <= act <= hi:
+            cl.append("MAGNITUDE")
+        elif r.get("actual_high", act) > hi or r.get("actual_low", act) < lo:
+            cl.append("PATH")
+    if th and abs(math.log(act / spot)) > 4 * th:
+        cl.append("VOLATILITY")
+    if r.get("regime") and regime_now and r["regime"] != regime_now:
+        cl.append("REGIME")
+    if (r.get("inputs") or {}).get("bucket_samples", 999) < 30:
+        cl.append("FEATURE_AVAILABILITY")
+    if not wrong and not cl:
+        verdict = "CORRECT"
+    elif not wrong:
+        verdict = "DIRECTION RIGHT, RANGE OR PATH MISSED"
+    elif "REGIME" in cl:
+        verdict = "REGIME CHANGE DURING THE FORECAST"
+    elif "FEATURE_AVAILABILITY" in cl:
+        verdict = "WEAK MODEL (thin evidence for this situation)"
+    elif "PROBABILITY_CALIBRATION" in cl and p_act < 0.2:
+        verdict = "POORLY CALIBRATED (confident and wrong)"
+    elif p_act >= 0.2:
+        verdict = "REASONABLE FORECAST, UNLIKELY OUTCOME"
+    else:
+        verdict = "WEAK MODEL"
+    return {"classes": cl, "verdict": verdict, "p_actual": round(p_act, 4)}
+
+
+def error_summary(recs: list[dict[str, Any]]) -> dict[str, Any]:
+    val = [r for r in recs if r.get("status") == "VALIDATED" and r.get("error_analysis")]
+    cls = {c: 0 for c in ERROR_CLASSES}
+    ver: dict[str, int] = {}
+    for r in val:
+        for c in r["error_analysis"]["classes"]:
+            cls[c] = cls.get(c, 0) + 1
+        v = r["error_analysis"]["verdict"]
+        ver[v] = ver.get(v, 0) + 1
+    return {"validated": len(val), "classes": cls, "verdicts": dict(sorted(ver.items(), key=lambda kv: -kv[1])),
+            "not_computed": NOT_COMPUTED}
+
+
 # ---------------------------------------------------------------- engine
 @dataclass
 class _U:
@@ -406,6 +475,7 @@ class _U:
     store: Store | None = None
     model: EmpiricalModel | None = None
     model_note: str = ""
+    regime_now: int | None = None
 
 
 class OracleValidator:
@@ -486,6 +556,7 @@ class OracleValidator:
         if st.day_open is None or end_ms > self.close_ms:
             return
         st.bars[end_ms] = (close, high, low)
+        st.regime_now = regime if regime is not None else st.regime_now
         bisect.insort(st.ends, end_ms)
         self._resolve(und, st, end_ms)
         m = (end_ms - _open_ms(self.session_date)) // 60_000
@@ -542,6 +613,7 @@ class OracleValidator:
                      "actual_high": max(b[1] for b in win), "actual_low": min(b[2] for b in win),
                      "actual_direction": _cls(math.log(actual / r["spot"]), r["threshold_pct"] / 100),
                      "error": round(actual - r["predicted_price"], 2)}
+                v["error_analysis"] = classify_error({**r, **v}, st.regime_now)
             r.update({k: x for k, x in v.items() if k != "forecast_id"})
             st.store.append("validations.jsonl", v)
 
@@ -687,6 +759,7 @@ class OracleValidator:
                 "market_open": {k: s.get(k) for k in ("status", "direction", "p_up", "p_down", "p_sideways", "expected_high",
                                                       "expected_low", "expected_close", "regime", "confidence", "origin")},
                 "rolling": eng, "opening_paths": openm, "decay": self.decay(st),
+                "errors": {e: error_summary([st.recs[f] for f in st.order if st.recs[f]["engine"] == e]) for e in ("1M", "5M", "15M")},
                 "drift": {"avg": (sum(d["score"] for d in st.drift) / len(st.drift)) if st.drift else None,
                           "max": max((d["score"] for d in st.drift), default=None),
                           "classes": {c: sum(1 for d in st.drift if d["class"] == c) for c in {d["class"] for d in st.drift}}},
@@ -717,6 +790,7 @@ class OracleValidator:
         out["survival"] = st.survival
         out["drift"] = st.drift[-30:]
         out["decay"] = self.decay(st)
+        out["errors"] = {e: error_summary([st.recs[f] for f in st.order if st.recs[f]["engine"] == e]) for e in ("1M", "5M", "15M")}
         out["scorecard"] = st.scorecard
         out["actual_path"] = [{"t": e, "c": st.bars[e][0]} for e in st.ends]
         return out

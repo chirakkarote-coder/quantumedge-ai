@@ -175,7 +175,17 @@ export function OracleValidation({ focus }: { focus: string }) {
         <p className="small">15M direction changes {v.scorecard.direction_changes_15m} · regime changes {v.scorecard.regime_changes} · average drift {fmt(v.scorecard.drift?.avg, 0)}</p>
       </Card>}
 
+      {v.errors && <Card title="Why forecasts missed today (error intelligence)" className="span2">
+        <Table dense cols={[
+          { k: "e", label: "Engine" }, { k: "validated", label: "Checked", num: true },
+          { k: "v", label: "Root cause", r: (x: any) => Object.entries(x.verdicts ?? {}).map(([k, n]: any) => `${k} ${n}`).join(" · ") || "—" },
+          { k: "c", label: "Error classes", r: (x: any) => Object.entries(x.classes ?? {}).filter(([, n]: any) => n).map(([k, n]: any) => `${k} ${n}`).join(" · ") || "—" },
+        ]} rows={["1M", "5M", "15M"].map((e) => ({ e, ...(v.errors[e] ?? {}) }))} />
+        <p className="small muted">Rule-based, per spec 22.4–22.5: a miss with a reasonable probability on the actual outcome is "unlikely outcome", not a bad indicator. Not computed yet: {Object.keys(v.errors["1M"]?.not_computed ?? {}).join(", ")}.</p>
+      </Card>}
+
       <OracleWalkForward u={u} />
+      <OracleRegistry />
     </div>
   );
 }
@@ -192,6 +202,18 @@ function wfComment(r: any): string {
     return `${e} ${vsBase} the base-rate baseline (log loss ${fmt(m.log_loss, 3)} vs ${fmt(m.log_loss_climatology, 3)}), direction right ${pct(m.directional_accuracy)} vs ${pct(m.baseline_accuracy)} for always-the-commonest`;
   });
   return `Out of sample over ${r.folds?.length ?? 0} test window(s), ${r.first_day} to ${r.last_day}: ${parts.join("; ")}. ${r.grade_reason}`;
+}
+
+const MODEL_ROWS = ["CLIM", "EMP", "VOL", "TREND", "ENSEMBLE", "ENSEMBLE_CAL", "META"];
+function modelsComment(m: any): string {
+  const out: string[] = [];
+  for (const h of ["1M", "5M", "15M"]) {
+    const rows = m.by_horizon?.[h] ?? {};
+    const best = MODEL_ROWS.filter((k) => rows[k]?.n).sort((a, b) => rows[a].log_loss - rows[b].log_loss)[0];
+    const beat = MODEL_ROWS.filter((k) => rows[k]?.beats_baseline);
+    if (best) out.push(`${h}: lowest log loss ${best}${beat.length ? `; beats the base rate: ${beat.join(", ")}` : "; nothing beats the base rate with confidence"}`);
+  }
+  return out.join(". ") + ".";
 }
 
 export function OracleWalkForward({ u }: { u: string }) {
@@ -231,8 +253,55 @@ export function OracleWalkForward({ u }: { u: string }) {
           { k: "a", label: "5M right vs base", num: true, r: (x) => `${pct(x.test_metrics?.["5M"]?.directional_accuracy)} vs ${pct(x.test_metrics?.["5M"]?.baseline_accuracy)}` },
           { k: "l", label: "5M log loss", num: true, r: (x) => fmt(x.test_metrics?.["5M"]?.log_loss, 3) },
         ]} rows={r.folds ?? []} />
+        {r.models && <>
+          <h4>Independent models, ensemble and Meta-ORACLE (test days) <Badge kind={GRADE[r.models.grade] ?? (r.models.grade?.startsWith("CHALLENGER") ? "ok" : "warn")}>{r.models.grade}</Badge></h4>
+          <p className="small">{modelsComment(r.models)}</p>
+          <Table dense cols={[
+            { k: "name", label: "Model" },
+            ...["1M", "5M", "15M"].map((h) => ({ k: h, label: `${h} log loss (vs base-rate CI)`, num: true, r: (x: any) => {
+              const m = r.models.by_horizon?.[h]?.[x.name];
+              if (!m?.n) return "—";
+              return <>{fmt(m.log_loss, 4)}{m.ll_minus_clim_ci95 ? <span className={`small ${m.beats_baseline ? "pos" : "muted"}`}> ({fmt(m.ll_minus_clim_ci95[0], 4)} to {fmt(m.ll_minus_clim_ci95[1], 4)})</span> : null}</>;
+            } })),
+            { k: "acc", label: "5M accuracy", num: true, r: (x: any) => pct(r.models.by_horizon?.["5M"]?.[x.name]?.accuracy) },
+            { k: "ce", label: "5M calibration error", num: true, r: (x: any) => fmt(r.models.by_horizon?.["5M"]?.[x.name]?.calibration_error, 3) },
+          ]} rows={MODEL_ROWS.map((name) => ({ name }))} />
+          <p className="small muted">CLIM = base rate (the baseline). EMP = live emp-cond buckets. VOL = realised-volatility oracle. TREND = distance from the open in volatility units × time of day. ENSEMBLE = pool weighted on validation days; _CAL adds a fitted temperature; META switches weights by volatility state. A model beats the baseline only when its whole 95% interval is below zero.</p>
+        </>}
+        {r.errors && <>
+          <h4>Why forecasts missed (test days)</h4>
+          <Table dense cols={[
+            { k: "e", label: "Horizon" },
+            { k: "v", label: "Root cause (most common first)", r: (x: any) => Object.entries(x.verdicts ?? {}).slice(0, 4).map(([k, n]: any) => `${k} ${pct(n / Math.max(x.validated, 1))}`).join(" · ") },
+            { k: "c", label: "Error classes", r: (x: any) => Object.entries(x.classes ?? {}).filter(([, n]: any) => n).map(([k, n]: any) => `${k} ${pct(n / Math.max(x.validated, 1))}`).join(" · ") },
+          ]} rows={["1M", "5M", "15M"].map((e) => ({ e, ...(r.errors[e] ?? {}) }))} />
+        </>}
         <p className="small muted">Run {r.manifest?.replay_id} · data checksum {String(r.manifest?.dataset?.checksum_sha256 ?? "").slice(0, 12)} · output checksum {String(r.manifest?.output_checksum_sha256 ?? "").slice(0, 12)} · model {r.manifest?.model_version}. {(r.manifest?.limitations ?? []).join(" ")}</p>
       </>}
+    </Card>
+  );
+}
+
+/* Champion / challenger register and promotion gate (spec Parts XX, XXVI). Nothing is promoted automatically. */
+export function OracleRegistry() {
+  const { data: g } = usePoll<any>("/api/oracle_research/registry", 15000);
+  const [msg, setMsg] = useState<string | null>(null);
+  if (!g) return null;
+  const rows = [...(g.challengers ?? [])].reverse().slice(0, 30);
+  const ask = async (c: any) => { try { await post("/api/oracle_research/registry/request", { run_id: c.run_id, model: c.model }); setMsg(`Requested review of ${c.model}.`); } catch (e: any) { setMsg(String(e.message || e)); } };
+  return (
+    <Card title="ORACLE models: champion and challengers" className="span2" right={<Badge kind="info">NO AUTOMATIC PROMOTION</Badge>}>
+      <p className="small">Champion: <b>{g.champion?.model}</b> ({g.champion?.status}). Challengers come from walk-forward runs; a fresh run starts by itself after Friday's close. Gate: {g.gate?.needs}. Passing the gate only lets you request a review; approval leads to paper forward validation, never a direct switch.</p>
+      {msg && <p className="small">{msg}</p>}
+      {!rows.length ? <Empty>No challengers yet: run a walk-forward.</Empty> :
+        <Table dense cols={[
+          { k: "model", label: "Challenger" }, { k: "underlying", label: "Index" }, { k: "run_id", label: "Run" },
+          { k: "test_windows", label: "Test windows", num: true },
+          { k: "ev", label: "Beats base rate", r: (c: any) => Object.entries(c.evidence ?? {}).filter(([, v]: any) => v.beats_baseline).map(([h]) => h).join(", ") || "none" },
+          { k: "gate", label: "Gate", r: (c: any) => <Badge kind={c.gate === "PASSED" ? "ok" : "warn"}>{c.gate}</Badge> },
+          { k: "a", label: "", r: (c: any) => c.gate === "PASSED" ? <button className="link" onClick={() => ask(c)}>Request review</button> : null },
+        ]} rows={rows} />}
+      {(g.requests ?? []).length > 0 && <p className="small">Requests: {g.requests.map((r: any) => `${r.model} (${r.underlying}) ${r.status}`).join(" · ")}</p>}
     </Card>
   );
 }
