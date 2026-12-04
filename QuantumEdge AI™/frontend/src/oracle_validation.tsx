@@ -1,6 +1,6 @@
 /* ORACLE validation: frozen Market-Open ORACLE, rolling 1M/5M/15M forecasts against actuals (display only). */
-import { useState } from "react";
-import { fmt, istTime, usePoll } from "./api";
+import { useEffect, useState } from "react";
+import { fmt, get, istTime, post, usePoll } from "./api";
 import { LineChart } from "./charts";
 import { Badge, Card, Empty, Table } from "./ui";
 
@@ -174,6 +174,65 @@ export function OracleValidation({ focus }: { focus: string }) {
         <ul className="small">{(v.scorecard.limitations ?? []).map((l: string, i: number) => <li key={i}>{l}</li>)}</ul>
         <p className="small">15M direction changes {v.scorecard.direction_changes_15m} · regime changes {v.scorecard.regime_changes} · average drift {fmt(v.scorecard.drift?.avg, 0)}</p>
       </Card>}
+
+      <OracleWalkForward u={u} />
     </div>
+  );
+}
+
+/* Walk-forward over the index 1-minute history (ORACLE-TECH-001 v2.0 Part XII). Research only. */
+const GRADE: Record<string, string> = { "INSUFFICIENT EVIDENCE": "warn", "NO DEMONSTRATED SKILL": "bad", "EVIDENCE OF SKILL (paper research)": "ok" };
+function wfComment(r: any): string {
+  if (!r) return "";
+  const o = r.overall_test ?? {};
+  const parts = ["1M", "5M", "15M"].map((e) => {
+    const m = o[e];
+    if (!m?.validated) return `${e}: no validated forecasts`;
+    const vsBase = m.log_loss != null && m.log_loss_climatology != null ? (m.log_loss < m.log_loss_climatology ? "beats" : "does not beat") : "cannot be compared with";
+    return `${e} ${vsBase} the base-rate baseline (log loss ${fmt(m.log_loss, 3)} vs ${fmt(m.log_loss_climatology, 3)}), direction right ${pct(m.directional_accuracy)} vs ${pct(m.baseline_accuracy)} for always-the-commonest`;
+  });
+  return `Out of sample over ${r.folds?.length ?? 0} test window(s), ${r.first_day} to ${r.last_day}: ${parts.join("; ")}. ${r.grade_reason}`;
+}
+
+export function OracleWalkForward({ u }: { u: string }) {
+  const { data: list } = usePoll<any>("/api/oracle_research/walk_forward", 4000);
+  const [sel, setSel] = useState<string | null>(null);
+  const [res, setRes] = useState<any>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const runs = (list?.runs ?? []).filter((r: any) => !r.underlying || r.underlying === u || r.id.endsWith(u));
+  const pick = sel ?? runs.find((r: any) => r.state === "FINISHED")?.id ?? null;
+  const running = runs.find((r: any) => r.state === "RUNNING");
+  useEffect(() => { if (pick) get(`/api/oracle_research/walk_forward/${pick}`).then(setRes).catch(() => setRes(null)); else setRes(null); }, [pick]);
+  const start = async () => { try { await post("/api/oracle_research/walk_forward", { underlying: u }); setMsg(null); } catch (e: any) { setMsg(String(e.message || e)); } };
+  const r = res;
+  return (
+    <Card title={`Walk-forward test · ${u} (out of sample)`} className="span2" right={r ? <Badge kind={GRADE[r.grade] ?? "warn"}>{r.grade}</Badge> : <Badge kind="info">RESEARCH ONLY</Badge>}>
+      <p className="small">Replays every history day minute by minute with only the data available at that minute. Each fold picks the training-window length on validation days, then scores it once on later, untouched test days. A leakage guard stops the run if any forecast sees the future. It runs in a separate process, so the app stays responsive.</p>
+      <div className="picker">
+        <button className="chip" disabled={!!running} onClick={start}>{running ? `Running… ${running.progress?.done ?? 0}/${running.progress?.total ?? "?"}` : "Run walk-forward"}</button>
+        {runs.filter((x: any) => x.state !== "RUNNING").slice(0, 6).map((x: any) => <button key={x.id} className={x.id === pick ? "on" : ""} onClick={() => setSel(x.id)}>{x.id.slice(0, 13).replace("_", " ")} · {x.state === "FINISHED" ? `${x.days} days, ${x.folds} windows` : x.state}</button>)}
+      </div>
+      {msg && <p className="small neg">{msg}</p>}
+      {!r ? <Empty>No finished run yet.</Empty> : <>
+        <p className="small">{wfComment(r)}</p>
+        <Table dense cols={[
+          { k: "e", label: "Horizon" }, { k: "validated", label: "Checked", num: true },
+          { k: "acc", label: "Direction right vs base", num: true, r: (x) => `${pct(x.directional_accuracy)} vs ${pct(x.baseline_accuracy)}` },
+          { k: "ll", label: "Log loss: model / base rate / uniform", num: true, r: (x) => `${fmt(x.log_loss, 3)} / ${fmt(x.log_loss_climatology, 3)} / ${fmt(x.log_loss_uniform, 3)}` },
+          { k: "ci", label: "Model − uniform, 95% CI", num: true, r: (x) => x.log_loss_vs_uniform_ci95 ? `${fmt(x.log_loss_vs_uniform_ci95[0], 3)} to ${fmt(x.log_loss_vs_uniform_ci95[1], 3)}` : "—" },
+          { k: "ce", label: "Calibration error", num: true, r: (x) => fmt(x.calibration_error, 3) },
+          { k: "nmae", label: "MAE vs no-change", num: true, r: (x) => fmt(x.normalised_mae, 2) },
+          { k: "cov", label: "Range coverage", num: true, r: (x) => pct(x.range_coverage) },
+        ]} rows={["1M", "5M", "15M"].map((e) => ({ e, ...(r.overall_test?.[e] ?? {}) }))} />
+        {r.market_open && <p className="small">Market-Open ORACLE (day direction at 09:15): right on {pct(r.market_open.directional_accuracy)} of {r.market_open.validated} test days; log loss {fmt(r.market_open.log_loss, 3)} vs {fmt(r.market_open.log_loss_uniform, 3)} uniform.</p>}
+        <Table dense cols={[
+          { k: "fold", label: "Window", num: true }, { k: "v", label: "Validation days", r: (x) => `${x.validation[0]} – ${x.validation[1]}` },
+          { k: "t", label: "Test days", r: (x) => `${x.test[0]} – ${x.test[1]}` }, { k: "chosen_train_days", label: "Training days chosen", num: true },
+          { k: "a", label: "5M right vs base", num: true, r: (x) => `${pct(x.test_metrics?.["5M"]?.directional_accuracy)} vs ${pct(x.test_metrics?.["5M"]?.baseline_accuracy)}` },
+          { k: "l", label: "5M log loss", num: true, r: (x) => fmt(x.test_metrics?.["5M"]?.log_loss, 3) },
+        ]} rows={r.folds ?? []} />
+        <p className="small muted">Run {r.manifest?.replay_id} · data checksum {String(r.manifest?.dataset?.checksum_sha256 ?? "").slice(0, 12)} · output checksum {String(r.manifest?.output_checksum_sha256 ?? "").slice(0, 12)} · model {r.manifest?.model_version}. {(r.manifest?.limitations ?? []).join(" ")}</p>
+      </>}
+    </Card>
   );
 }

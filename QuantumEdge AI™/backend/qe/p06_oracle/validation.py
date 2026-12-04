@@ -410,8 +410,9 @@ class _U:
 
 class OracleValidator:
     def __init__(self, session_date: date, history: Callable[[str], list[Day]] | None = None,
-                 store_root: Callable[[str], Path | None] | None = None) -> None:
+                 store_root: Callable[[str], Path | None] | None = None, max_days: int = 60) -> None:
         self.session_date = session_date
+        self.max_days = max_days
         self.history = history
         self.store_root = store_root
         self.u: dict[str, _U] = {}
@@ -427,7 +428,7 @@ class OracleValidator:
             days = self.history(und) if self.history else []
         except Exception as e:  # noqa: BLE001  history problems must never stop the feed
             days, st.model_note = [], f"history unreadable: {type(e).__name__}"
-        st.model = EmpiricalModel(days, self.session_date)
+        st.model = EmpiricalModel(days, self.session_date, self.max_days)
         st.model_note = st.model_note or st.model.note
         for r in st.store.load("forecasts.jsonl"):                       # forecasts already issued today stay as issued
             st.recs[r["forecast_id"]] = dict(r)

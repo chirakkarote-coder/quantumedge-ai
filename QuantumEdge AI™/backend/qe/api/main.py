@@ -8,6 +8,7 @@ order to a broker, and none can be added without failing the live-lock check.
 """
 from __future__ import annotations
 
+import json
 import logging
 from collections import deque
 import os
@@ -1502,9 +1503,106 @@ from ..datalib.keeper import HistoryKeeper  # noqa: E402
 history_keeper = HistoryKeeper(DATA_DIR, ENV_FILE, lambda us, f, t: history_days.start(us, f, t))
 
 
+class OracleWFIn(BaseModel):
+    underlying: str
+    candidates: list[int] | None = None
+    val_days: int = 20
+    test_days: int = 20
+    embargo: int = 0
+
+
+_WF: dict[str, Any] = {"pool": None, "futures": {}}
+WF_ROOT = DATA_DIR / "oracle" / "research"
+
+
+@app.post("/api/oracle_research/walk_forward", dependencies=[Depends(_local_only)])
+def oracle_wf_start(body: OracleWFIn) -> dict:
+    """ORACLE walk-forward on the index 1-minute history (ORACLE-TECH-001 v2.0 Part XII). Runs in a separate
+    process so the app stays responsive. Research only; nothing is promoted."""
+    from concurrent.futures import ProcessPoolExecutor
+    from ..p06_oracle.replay import run_from_csv
+    u = body.underlying.upper()
+    if u not in ("NIFTY", "BANKNIFTY"):
+        raise HTTPException(400, "underlying must be NIFTY or BANKNIFTY")
+    if any(not f.done() for f in _WF["futures"].values()):
+        raise HTTPException(409, "a walk-forward run is already going; wait for it to finish")
+    cands = tuple(sorted({max(5, min(int(c), 500)) for c in (body.candidates or [20, 60, 120])}))
+    cfg = {"candidates": cands, "val_days": max(5, min(body.val_days, 60)), "test_days": max(5, min(body.test_days, 60)),
+           "embargo": max(0, min(body.embargo, 10))}
+    rid = time.strftime("%Y%m%d_%H%M%S") + "_" + u
+    out = WF_ROOT / rid
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "progress.json").write_text('{"note": "starting", "done": 0, "total": 1}', encoding="utf-8")
+    if _WF["pool"] is None:
+        import multiprocessing as _mp
+        _WF["pool"] = ProcessPoolExecutor(max_workers=1, mp_context=_mp.get_context("spawn"))  # spawn: no inherited sockets or locks
+    csvp = DATA_DIR / "csv" / "history" / "rolling" / f"{u}_1min.csv"
+    _WF["futures"][rid] = _WF["pool"].submit(run_from_csv, u, str(csvp), str(out), cfg)
+    return {"id": rid, "state": "RUNNING", "config": {**cfg, "candidates": list(cands)}}
+
+
+def _wf_state(rid: str) -> str:
+    f = _WF["futures"].get(rid)
+    man = WF_ROOT / rid / "manifest.json"
+    if man.exists():
+        try:
+            return "FAILED" if json.loads(man.read_text(encoding="utf-8")).get("status") == "FAILED" else "FINISHED"
+        except ValueError:
+            return "FAILED"
+    if f is not None and not f.done():
+        return "RUNNING"
+    return "INTERRUPTED"
+
+
+@app.get("/api/oracle_research/walk_forward")
+def oracle_wf_list() -> dict:
+    runs = []
+    if WF_ROOT.exists():
+        for d in sorted(WF_ROOT.iterdir(), reverse=True)[:30]:
+            if not d.is_dir():
+                continue
+            st = _wf_state(d.name)
+            row = {"id": d.name, "state": st}
+            try:
+                row["progress"] = json.loads((d / "progress.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+            if st == "FINISHED":
+                try:
+                    r = json.loads((d / "results.json").read_text(encoding="utf-8"))
+                    row.update(underlying=r["underlying"], grade=r["grade"], folds=len(r["folds"]), days=r["n_days"],
+                               first_day=r["first_day"], last_day=r["last_day"])
+                except (OSError, ValueError, KeyError):
+                    pass
+            elif st == "FAILED":
+                try:
+                    row["error"] = json.loads((d / "manifest.json").read_text(encoding="utf-8")).get("error")
+                except (OSError, ValueError):
+                    pass
+            runs.append(row)
+    return {"runs": runs, "decision_use": False}
+
+
+@app.get("/api/oracle_research/walk_forward/{rid}")
+def oracle_wf_get(rid: str) -> dict:
+    if "/" in rid or "\\" in rid or ".." in rid:
+        raise HTTPException(400, "bad id")
+    p = WF_ROOT / rid / "results.json"
+    if not p.exists():
+        raise HTTPException(404, "no finished run with that id")
+    r = json.loads(p.read_text(encoding="utf-8"))
+    try:
+        r["manifest"] = json.loads((WF_ROOT / rid / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    r["decision_use"] = False
+    return r
+
+
 class HistoryAutoIn(BaseModel):
     enabled: bool | None = None
     days: int | None = None
+    index_days: int | None = None
     backtest_days: bool | None = None
     underlyings: list[str] | None = None
 

@@ -23,7 +23,8 @@ from .history import BASE, MAX_INTRADAY_DAYS, PACE_S, CANDLE_COLS, candle_rows, 
 from .history_session import INDEX_SID
 from .market_hours import IST, is_trading_day
 
-DEFAULTS = {"enabled": True, "days": 30, "underlyings": ["NIFTY", "BANKNIFTY"], "backtest_days": True}
+DEFAULTS = {"enabled": True, "days": 30, "underlyings": ["NIFTY", "BANKNIFTY"], "backtest_days": True,
+            "index_days": None}     # index 1-minute window; None = same as "days" (backtest days, ~45 requests each)
 AFTER_CLOSE = (15, 45)
 FULL_DAY_BARS = 360          # a day with fewer in-session bars is treated as incomplete and fetched again
 CHECK_S = 600
@@ -58,6 +59,9 @@ class HistoryKeeper:
             s["enabled"] = bool(kw["enabled"])
         if "days" in kw:
             s["days"] = max(1, min(int(kw["days"]), 1825))
+        if "index_days" in kw:
+            # ORACLE walk-forward needs long index history; index bars cost ~1 request per 90 days, option days ~45 per day.
+            s["index_days"] = None if kw["index_days"] in (None, 0) else max(1, min(int(kw["index_days"]), 1825))
         if "backtest_days" in kw:
             s["backtest_days"] = bool(kw["backtest_days"])
         if "underlyings" in kw:
@@ -132,9 +136,10 @@ class HistoryKeeper:
                        "client-id": v["DHAN_CLIENT_ID"], "access-token": v["DHAN_ACCESS_TOKEN"]}
             end = self.target_day()
             start = end - timedelta(days=s["days"] - 1)
+            istart = end - timedelta(days=(s.get("index_days") or s["days"]) - 1)
             notes = []
             for u in s["underlyings"]:
-                notes.append(self._update_csv(u, start, end, headers))
+                notes.append(self._update_csv(u, min(start, istart), end, headers))
             n = self.now()
             deferred = (s["backtest_days"] and not force and is_trading_day(n.date())
                         and (9, 0) <= (n.hour, n.minute) < AFTER_CLOSE)
@@ -196,11 +201,20 @@ class HistoryKeeper:
             per_day[d] = per_day.get(d, 0) + 1
         have_days = {d for d, n in per_day.items() if n >= FULL_DAY_BARS}
         want = [start + timedelta(days=i) for i in range((end - start).days + 1)]
-        missing = [d for d in want if is_trading_day(d) and d not in have_days]
+        nodata_p = p.with_name(f"{u}_1min_nodata.json")      # past days DhanHQ returned no bars for (unlisted holidays)
+        try:
+            nodata = set(json.loads(nodata_p.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            nodata = set()
+        missing = [d for d in want if is_trading_day(d) and d not in have_days and d.isoformat() not in nodata]
         if not missing:
             return f"{u}: 1-minute file already has every day {start}–{end}"
         added, errs = 0, []
+        miss = set(missing)
+        asked: list[tuple[date, date]] = []
         for a, b in chunks(missing[0], missing[-1], MAX_INTRADAY_DAYS):
+            if not any(a <= d <= b for d in miss):
+                continue                                   # nothing missing in this stretch: no request
             self.sleep(PACE_S)
             body = {"securityId": INDEX_SID[u], "exchangeSegment": "IDX_I", "instrument": "INDEX", "interval": "1",
                     "oi": False, "fromDate": a.isoformat(), "toDate": (b + timedelta(days=1)).isoformat()}
@@ -217,6 +231,16 @@ class HistoryKeeper:
                 if r[1] not in rows:
                     added += 1
                 rows[r[1]] = r
+            asked.append((a, b))
+        got = {datetime.fromtimestamp(t, IST).date() for t in rows}
+        old = end - timedelta(days=7)
+        new_nodata = {d.isoformat() for d in missing if d not in got and d < old and any(a <= d <= b for a, b in asked)}
+        if new_nodata - nodata:
+            try:
+                nodata_p.parent.mkdir(parents=True, exist_ok=True)
+                nodata_p.write_text(json.dumps(sorted(nodata | new_nodata)), encoding="utf-8")
+            except OSError:
+                pass
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
         with open(tmp, "w", newline="", encoding="utf-8") as fh:

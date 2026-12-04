@@ -1,6 +1,7 @@
 """Backtest jobs: replay recorded sessions (or simulated days) through the full paper pipeline."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -108,6 +109,26 @@ def _run_one(cfg, label: str, universe, d: date, events: Iterable, seed: str, al
             "study": p.study.result(p.scalping, p.regime.history)}
 
 
+def _run_task(kind: str, a: str, b: Any, stop: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    """One backtest day (module-level so a separate process can run it)."""
+    cfg = get_config()
+    if kind == "session":
+        sdir = Path(a)
+        s = b
+        man = load_manifest(sdir)
+        d = date.fromisoformat(man.get("trading_date") or s[:10])
+        hist = man.get("source") == "DHANHQ_HISTORY"
+        return _run_one(cfg, (f"DhanHQ history {s} (1-minute candles, modelled bid/ask)" if hist else f"Recorded {s}")
+                        + (" (simulated)" if man.get("simulated") else ""),
+                        load_universe(sdir), d, iter_session(sdir), f"bt/{s}",
+                        bool(man.get("simulated")), stop, allow_modelled=bool(man.get("modelled_spreads")))
+    seed = int(b)
+    d = date.today()
+    sim = SimSession(d, seed=seed, script=a)
+    return _run_one(cfg, f"Simulated {a} seed {seed} (SYNTHETIC)", sim.universe, d, sim.events(),
+                    f"bt/sim/{a}/{seed}", True, stop)
+
+
 class BacktestJobs:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -135,29 +156,51 @@ class BacktestJobs:
         return self.public(job)
 
     def _work(self, job: dict) -> None:
-        cfg = get_config()
+        # Each day runs in a separate process (QE_BACKTEST_PROCESS=0 runs it in this thread): a backtest is
+        # CPU-bound Python, and in-process it starved the app's own requests on Manoj's PC (4 Dec 2026).
+        pool = None
+        if os.environ.get("QE_BACKTEST_PROCESS", "1").strip() != "0":
+            try:
+                from concurrent.futures import ProcessPoolExecutor
+                import multiprocessing as _mp
+                pool = ProcessPoolExecutor(max_workers=1, mp_context=_mp.get_context("spawn"))
+            except Exception:  # noqa: BLE001
+                pool = None
         stop = lambda: job["_stop"]  # noqa: E731
         try:
-            for s in job["sessions"]:
-                sdir = self.data_dir / "sessions" / s
-                man = load_manifest(sdir)
-                d = date.fromisoformat(man.get("trading_date") or s[:10])
-                hist = man.get("source") == "DHANHQ_HISTORY"
-                job["runs"].append(_run_one(cfg, (f"DhanHQ history {s} (1-minute candles, modelled bid/ask)" if hist else f"Recorded {s}")
-                                            + (" (simulated)" if man.get("simulated") else ""),
-                                            load_universe(sdir), d, iter_session(sdir), f"bt/{s}",
-                                            bool(man.get("simulated")), stop, allow_modelled=bool(man.get("modelled_spreads"))))
-                job["done"] += 1
-            for sm in job["sims"]:
-                seed = int(sm.get("seed", 7))
-                d = date.today()
-                sim = SimSession(d, seed=seed, script=sm["script"])
-                job["runs"].append(_run_one(cfg, f"Simulated {sm['script']} seed {seed} (SYNTHETIC)", sim.universe, d,
-                                            sim.events(), f"bt/sim/{sm['script']}/{seed}", True, stop))
+            tasks = [("session", str(self.data_dir / "sessions" / s), s) for s in job["sessions"]] + \
+                    [("sim", sm["script"], int(sm.get("seed", 7))) for sm in job["sims"]]
+            for t in tasks:
+                if stop():
+                    break
+                if pool is not None:
+                    fut = pool.submit(_run_task, *t)
+                    while not fut.done():
+                        if stop():
+                            fut.cancel()
+                            break
+                        time.sleep(0.5)
+                    if not fut.done() or fut.cancelled():
+                        break
+                    try:
+                        job["runs"].append(fut.result())
+                    except Exception as e:  # noqa: BLE001  a broken worker process: fall back to this thread
+                        from concurrent.futures.process import BrokenProcessPool
+                        if not isinstance(e, BrokenProcessPool):
+                            raise
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        pool = None
+                        job.setdefault("notes", []).append("separate process unavailable; ran in the app process")
+                        job["runs"].append(_run_task(*t, stop=stop))
+                else:
+                    job["runs"].append(_run_task(*t, stop=stop))
                 job["done"] += 1
             job["state"] = "STOPPED" if job["_stop"] else "FINISHED"
         except Exception as e:  # noqa: BLE001
             job.update(state="FAILED", error=f"{type(e).__name__}: {e}")
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
         job["finished"] = time.time()
 
     def stop(self, jid: str) -> None:
