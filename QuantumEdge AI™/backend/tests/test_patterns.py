@@ -51,3 +51,21 @@ def test_bullish_engulfing_after_downtrend():
 
 def test_warming_up():
     assert patterns.analyse(_bars([100] * 5), 1)["status"] == "WARMING UP"
+
+
+def test_candles_cover_whole_session_and_drop_previous_day():
+    from datetime import datetime
+    from qe.common.clock import IST
+    day1 = int(datetime(2026, 12, 3, 15, 0, tzinfo=IST).timestamp() * 1000)
+    day2 = int(datetime(2026, 12, 4, 9, 15, tzinfo=IST).timestamp() * 1000)
+    seq = [100, 98, 96, 94, 92, 90, 96]          # down drift then a bullish engulfing
+    prev = _bars([100 + (i % 3) for i in range(30)], t0=day1)
+    today = []
+    for rep in range(30):                        # repeat the setup across the whole morning
+        today += _bars(seq, t0=day2 + rep * len(seq) * 60_000)
+    r = patterns.analyse(prev + today, 1)
+    assert r["session_start_ms"] == day2
+    assert all(c["t"] >= day2 for c in r["candles"])
+    eng = [c for c in r["candles"] if c["pattern"] == "Bullish engulfing"]
+    assert len(eng) >= 20                        # not cut to the last 75 bars
+    assert r["latest_candle"] == r["candles"][-1]

@@ -370,3 +370,4 @@ abbr.gl { text-decoration: underline dotted; cursor: help; }
 .sc-setup { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 2fr); gap: 14px; align-items: start; }
 @media (max-width: 1100px) { .sc-setup { grid-template-columns: 1fr; } }
 .sc-picked { outline: 2px solid var(--accent); }
+.scroll-y { overflow-y: auto; }

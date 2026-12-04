@@ -29,7 +29,7 @@ from ..common.clock import IST
 
 K = {1: 3, 5: 2, 15: 2}          # pivot half-width by timeframe (minutes)
 LOOKBACK = 90                    # bars searched for chart patterns
-CANDLE_BARS = 75                 # bars searched for candlestick patterns
+CANDLE_MAX = 400                 # candlestick patterns kept (a full 1-minute session has 375 bars)
 FOLLOW = 5                       # bars used to describe what followed a candlestick pattern
 FLAT = 0.02                      # slope (ATR per bar) below which a triangle side is "flat"
 
@@ -206,10 +206,34 @@ def _flag(b: list[dict], atr: float) -> dict[str, Any] | None:
                       f"then {len(body)} bars between {lo:.1f} and {hi:.1f}."}
 
 
-def candles(b: list[dict], atr: float) -> list[dict[str, Any]]:
+def _atr_series(b: list[dict], n: int = 14) -> list[float]:
+    """ATR as it stood at each bar (only that bar and earlier), so each pattern is judged with what was known then."""
+    out, trs = [], []
+    for i, x in enumerate(b):
+        pc = b[i - 1]["c"] if i else x["c"]
+        trs.append(max(x["h"] - x["l"], abs(x["h"] - pc), abs(x["l"] - pc)))
+        w = trs[-n:]
+        out.append(max(sum(w) / len(w), 1e-6))
+    return out
+
+
+def session_start(b: list[dict]) -> int:
+    """Index of the first bar on the same IST date as the last bar (market open of the current session)."""
+    if not b:
+        return 0
+    day = datetime.fromtimestamp(b[-1]["t"] / 1000, IST).date()
+    i = len(b)
+    while i > 0 and datetime.fromtimestamp(b[i - 1]["t"] / 1000, IST).date() == day:
+        i -= 1
+    return i
+
+
+def candles(b: list[dict], atr: float | None = None) -> list[dict[str, Any]]:
+    """Every candlestick pattern since market open of the current session, oldest first."""
     out = []
-    start = max(6, len(b) - CANDLE_BARS)
-    for i in range(start, len(b)):
+    atrs = _atr_series(b)
+    for i in range(max(2, session_start(b)), len(b)):
+        atr = atrs[i]
         x, p, q = b[i], b[i - 1], b[i - 2]
         rng = x["h"] - x["l"]
         if rng < 0.3 * atr:
@@ -217,7 +241,7 @@ def candles(b: list[dict], atr: float) -> list[dict[str, Any]]:
         body = abs(x["c"] - x["o"])
         up_w = x["h"] - max(x["c"], x["o"])
         lo_w = min(x["c"], x["o"]) - x["l"]
-        drift = b[i - 1]["c"] - b[i - 6]["c"]
+        drift = b[i - 1]["c"] - b[max(0, i - 6)]["c"]
         trend = "UP" if drift > 0.5 * atr else "DOWN" if drift < -0.5 * atr else "FLAT"
         found: list[tuple[str, str]] = []
         pb, pbody = p["c"] - p["o"], abs(p["c"] - p["o"])
@@ -249,8 +273,8 @@ def candles(b: list[dict], atr: float) -> list[dict[str, Any]]:
                 mv = b[i + FOLLOW]["c"] - x["c"]
                 follow = round(mv / atr, 2)
             out.append({"t": x["t"], "pattern": name, "bias": bias, "trend_before": trend, "price": x["c"],
-                        "follow_5_atr": follow})
-    return out
+                        "high": x["h"], "low": x["l"], "atr": round(atr, 2), "follow_5_atr": follow})
+    return out[-CANDLE_MAX:]
 
 
 def _follow_stats(cs: list[dict]) -> list[dict[str, Any]]:
@@ -283,7 +307,8 @@ def analyse(bars: list[Any], tf: int = 1) -> dict[str, Any]:
     return {**base, "status": "OK", "bars": len(b), "as_of_ms": b[-1]["t"] + tf * 60_000, "atr14": round(atr, 2),
             "price": b[-1]["c"], "pivot_k": k,
             "pivots": {"highs": [[b[i]["t"], p] for i, p in hs[-12:]], "lows": [[b[i]["t"], p] for i, p in ls[-12:]]},
-            "patterns": pats, "levels": lv, "candles": cs[-40:], "candle_follow": _follow_stats(cs),
+            "patterns": pats, "levels": lv, "candles": cs, "latest_candle": cs[-1] if cs else None,
+            "session_start_ms": b[session_start(b)]["t"], "candle_follow": _follow_stats(cs),
             "commentary": _commentary(b, pats, lv, cs, atr, tf)}
 
 

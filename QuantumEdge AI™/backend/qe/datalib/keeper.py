@@ -19,12 +19,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..api import dhan_credentials as dc
-from .history import BASE, MAX_INTRADAY_DAYS, PACE_S, CANDLE_COLS, candle_rows, chunks
+from .history import BASE, MAX_INTRADAY_DAYS, PACE_S, CANDLE_COLS, candle_rows, chunks, in_session, trim_block
 from .history_session import INDEX_SID
 from .market_hours import IST, is_trading_day
 
 DEFAULTS = {"enabled": True, "days": 30, "underlyings": ["NIFTY", "BANKNIFTY"], "backtest_days": True}
 AFTER_CLOSE = (15, 45)
+FULL_DAY_BARS = 360          # a day with fewer in-session bars is treated as incomplete and fetched again
 CHECK_S = 600
 
 
@@ -179,8 +180,13 @@ class HistoryKeeper:
                 rd = csv.reader(fh)
                 next(rd, None)
                 for r in rd:
-                    rows[int(r[1])] = r
-        have_days = {datetime.fromtimestamp(t, IST).date() for t in rows}
+                    if in_session(int(r[1])):          # also cleans files written before session trimming
+                        rows[int(r[1])] = r
+        per_day: dict[date, int] = {}
+        for t in rows:
+            d = datetime.fromtimestamp(t, IST).date()
+            per_day[d] = per_day.get(d, 0) + 1
+        have_days = {d for d, n in per_day.items() if n >= FULL_DAY_BARS}
         want = [start + timedelta(days=i) for i in range((end - start).days + 1)]
         missing = [d for d in want if is_trading_day(d) and d not in have_days]
         if not missing:
@@ -199,10 +205,10 @@ class HistoryKeeper:
             if code != 200:
                 errs.append(f"DhanHQ HTTP {code} {j.get('errorMessage') or ''}".strip())
                 continue
-            for r in candle_rows(j):
+            for r in candle_rows(trim_block(j, last_day=b)[0]):
                 if r[1] not in rows:
-                    rows[r[1]] = r
                     added += 1
+                rows[r[1]] = r
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
         with open(tmp, "w", newline="", encoding="utf-8") as fh:

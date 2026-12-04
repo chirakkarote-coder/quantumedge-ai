@@ -100,6 +100,8 @@ def test_long_jobs_allowed_and_built_days_skipped(tmp_path):
     from datetime import timedelta
     (tmp_path / ".env").write_text("DHAN_CLIENT_ID=1\nDHAN_ACCESS_TOKEN=tok\n")
     (tmp_path / "sessions" / "2026-11-02_HIST_NIFTY").mkdir(parents=True)
+    (tmp_path / "sessions" / "2026-11-02_HIST_NIFTY" / "manifest.json").write_text(json.dumps({"builder": hs.BUILDER}))
+    (tmp_path / "sessions" / "2026-11-03_HIST_NIFTY").mkdir(parents=True)        # built before trimming: rebuilt
     calls = []
 
     def post(url, body, headers, timeout):

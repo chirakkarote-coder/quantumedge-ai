@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Reg } from "./glossary";
 import { fmt, get, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavailable } from "./ui";
+import { fcQ } from "./band";
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { AuditView, Legs, PnlChart, RealtimeCheck, pickFeatured } from "./views";
@@ -42,7 +43,7 @@ export function Dashboard({ st, focus, go }: { st: any; focus: string; go: Go })
       <div className="c12 kpis6">
         <Tile label={`Regime · ${focus}`} value={r ? <Reg r={r} /> : "—"} sub={r ? `${dirOf(r)} · ${r.status}` : "no evaluation yet"} cls="regime" />
         <Tile label="Regime confidence" value={fmt(r?.confidence, 2)} sub={r ? <><Badge kind={bandKind(r.confidence_band)}>{r.confidence_band}</Badge> gate 0.65</> : "—"}><Meter value={r?.confidence} /></Tile>
-        <Tile label="ORACLE outlook (30 m P50)" value={fc ? `${fc.p50 - fc.spot >= 0 ? "+" : ""}${fmt(fc.p50 - fc.spot, 1)} pts` : "—"} sub={fc ? <>P10 {fmt(fc.p10, 0)} · P90 {fmt(fc.p90, 0)} <Badge kind="warn">UNCALIBRATED</Badge></> : "—"} />
+        <Tile label="ORACLE outlook (30 m P50)" value={fc ? `${fc.p50 - fc.spot >= 0 ? "+" : ""}${fmt(fc.p50 - fc.spot, 1)} pts` : "—"} sub={fc ? (() => { const q = fcQ(fc); return <>likely {fmt(q.p25, 0)}–{fmt(q.p75, 0)} · wide {fmt(q.p10, 0)}–{fmt(q.p90, 0)} {q.cal ? <Badge kind="info">CALIBRATED TODAY</Badge> : <Badge kind="warn">UNCALIBRATED</Badge>}</>; })() : "—"} />
         <Tile label="Best strategy" value={best ? `${best.strategy_id} ${best.strategy_name}` : "None eligible"} sub={best ? <><Badge kind={best.state === "SELECTED" ? "ok" : "info"}>{best.state}</Badge> score {fmt(best.score, 1)}</> : sel?.decision?.replace(/_/g, " ")} />
         <Tile label="Daily net P&L (realised + open)" value={inr(net)} cls={(net ?? 0) < 0 ? "neg" : "pos"} sub={`realised ${inr(st.daily_pnl)}`} />
         <Tile label="Risk status" value={st.platform.state} cls={st.platform.state === "NORMAL" ? "pos" : "neg"} sub={`daily loss limit used ${used == null ? "—" : fmt(used * 100, 0) + "%"}`}><Meter value={used} kind={used != null && used > 0.7 ? "bad" : undefined} /></Tile>
@@ -121,7 +122,7 @@ export function MarketBrainCard({ u, r, fc, sel, f }: { u: string; r: any; fc: a
         <div><span>Composite D (−100…+100)</span><b className={r.composite_D > 0 ? "pos" : r.composite_D < 0 ? "neg" : ""}>{fmt(r.composite_D, 1)}</b></div>
         <div><span>Trend · momentum</span><b>{(r.dimensions?.trend_strength ?? "—").replace(/_/g, " ")} · {r.dimensions?.momentum ?? "—"}</b></div>
         <div><span>Volatility · participation</span><b>{(r.dimensions?.volatility ?? "—").replace(/_/g, " ")} · {r.dimensions?.participation ?? "—"}</b></div>
-        <div><span>ORACLE 30 m (P10 · P50 · P90)</span><b>{fc ? `${fmt(fc.p10, 0)} · ${fmt(fc.p50, 0)} · ${fmt(fc.p90, 0)}` : "—"}</b></div>
+        <div><span>ORACLE 30 m (P25–P75 · P50)</span><b>{fc ? (() => { const q = fcQ(fc); return `${fmt(q.p25, 0)}–${fmt(q.p75, 0)} · ${fmt(q.p50, 0)}${q.cal ? " (calibrated)" : ""}`; })() : "—"}</b></div>
         <div><span>Invalidation</span><b>{fmt(r.invalidation?.level, 1)}</b></div>
         <div><span>Evidence coverage</span><b>{f ? `${fmt(f.coverage * 100, 0)}%` : "—"}</b></div>
       </div>

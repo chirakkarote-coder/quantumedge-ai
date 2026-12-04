@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..api import dhan_credentials as dc
-from .history import BASE, PACE_S, _ist  # noqa: F401
+from .history import BASE, PACE_S, _ist, trim_block  # noqa: F401
 from .market_hours import IST, is_trading_day
 
 INDEX_SID = {"NIFTY": "13", "BANKNIFTY": "25"}
@@ -40,6 +40,7 @@ EXPIRY = {"NIFTY": ("WEEK", 10), "BANKNIFTY": ("MONTH", 10)}     # expiry flag, 
 DEFAULT_LOT = {"NIFTY": 65, "BANKNIFTY": 30}
 TICK = 0.05
 QTY_LOTS = 20                                      # modelled size on each side of the book
+BUILDER = 2          # 2: bars outside the day's 09:15–15:29 session are dropped (DhanHQ toDate is inclusive)
 RULE_CHANGE = date(2025, 9, 1)                     # NSE moved index expiries from Thursday to Tuesday
 
 
@@ -149,6 +150,10 @@ def build_session(data_dir: Path, u: str, day: date, index: dict, options: dict[
     index: the intraday response (open/high/low/close/timestamp arrays).
     options: {(offset, "CE"|"PE"): rollingoption block (open/high/low/close/iv/oi/volume/spot/strike/timestamp)}.
     """
+    index, dropped = trim_block(index, day=day)
+    options = {k: trim_block(v, day=day)[0] for k, v in options.items()}
+    if fut is not None:
+        fut = (fut[0], trim_block(fut[1], day=day)[0])
     exp = expiry_for(u, day).isoformat()
     name = f"{day.isoformat()}_HIST_{u}"
     sdir = Path(data_dir) / "sessions" / name
@@ -230,7 +235,8 @@ def build_session(data_dir: Path, u: str, day: date, index: dict, options: dict[
             fh.write(json.dumps({"snapshot_id": f"{name}-{ms}", "underlying": u, "expiry": exp, "captured_ms": ms,
                                  "provenance": "ESTIMATED", "response": {"data": {"last_price": s["spot"], "oc": s["oc"]}}}) + "\n")
     manifest = {"trading_date": day.isoformat(), "simulated": False, "closed": True, "source": "DHANHQ_HISTORY",
-                "modelled_spreads": True, "underlyings": [u], "expiry": exp,
+                "modelled_spreads": True, "underlyings": [u], "expiry": exp, "builder": BUILDER,
+                "index_bars_dropped_outside_session": dropped,
                 "counts": {"observations": len(obs), "chain_snapshots": len(chain_at), "instruments": len(insts)},
                 "created": datetime.now(IST).isoformat(timespec="seconds"),
                 "notes": ["Index and option prices: DhanHQ 1-minute candles (one print per minute).",
@@ -239,6 +245,14 @@ def build_session(data_dir: Path, u: str, day: date, index: dict, options: dict[
                           f"Expiry {exp} from NSE rules; {lot_note}.", fut_note]}
     (sdir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return sdir
+
+
+def _builder(sdir: Path) -> int:
+    """Builder version of a history day (0 for days built before session trimming, which are rebuilt)."""
+    try:
+        return int(json.loads((sdir / "manifest.json").read_text(encoding="utf-8")).get("builder", 0))
+    except (OSError, ValueError, TypeError):
+        return 0
 
 
 class HistorySessions:
@@ -278,7 +292,7 @@ class HistorySessions:
             raise ValueError(f"Between 1 and {MAX_JOB_DAYS} trading days per job (you picked {len(days)}). "
                              f"For longer spans run several jobs; each uses about {self.requests_per_day()} DhanHQ requests "
                              f"per day and index, and the Data API allows 100,000 a day.")
-        have = {p.name for p in (self.data_dir / "sessions").glob("*_HIST_*")} if skip_existing else set()
+        have = {p.name for p in (self.data_dir / "sessions").glob("*_HIST_*") if _builder(p) >= BUILDER} if skip_existing else set()
         todo = [(d, u) for d in days for u in us if f"{d.isoformat()}_HIST_{u}" not in have]
         est_s = len(todo) * self.requests_per_day() * (PACE_S + 0.15)
         job = {"id": uuid.uuid4().hex[:10], "state": "RUNNING", "started": time.time(), "done": 0,

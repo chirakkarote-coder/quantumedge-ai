@@ -163,8 +163,12 @@ def test_expired_options_fetch(tmp_path):
     def post(url, body, headers, timeout):
         b = json.loads(body)
         seen.append((b["fromDate"], b["strike"], b["drvOptionType"]))
-        side = {"timestamp": [1796269500], "open": [100], "high": [101], "low": [99], "close": [100.5], "volume": [5],
-                "oi": [7], "iv": [12.5], "spot": [26000], "strike": [26000]}
+        d = date.fromisoformat(b["fromDate"])
+        t10 = int(datetime(d.year, d.month, d.day, 10, 0, tzinfo=IST).timestamp())
+        # one bar in session, one after the close (15:35) and one on the next day (toDate is inclusive at DhanHQ)
+        ts = [t10, t10 + 335 * 60, t10 + 86400]
+        side = {"timestamp": ts, "open": [100] * 3, "high": [101] * 3, "low": [99] * 3, "close": [100.5] * 3, "volume": [5] * 3,
+                "oi": [7] * 3, "iv": [12.5] * 3, "spot": [26000] * 3, "strike": [26000] * 3}
         return 200, json.dumps({"data": {"ce": side if b["drvOptionType"] == "CALL" else None,
                                          "pe": side if b["drvOptionType"] == "PUT" else None}}).encode()
 
@@ -173,6 +177,7 @@ def test_expired_options_fetch(tmp_path):
     j = jobs.start_options("NIFTY", "13", "OPTIDX", "MONTH", 1, 1, ["CALL", "PUT"], "1", "2026-11-27", "2026-11-30")
     j = _wait(jobs, j["id"])
     assert j["state"] == "FINISHED" and len(seen) == 2 * 3 * 2 and j["rows"] == 12
+    assert sum(j["notes"].values()) == 24                 # the after-close and next-day bars were dropped
     assert {s[0] for s in seen} == {"2026-11-27", "2026-11-30"} and {s[1] for s in seen} == {"ATM", "ATM+1", "ATM-1"}
     f = tmp_path / "csv" / "options_history" / "NIFTY_expired_options_MONTH1_1min_2026-11-27_to_2026-11-30.csv"
     assert list(csv.DictReader(open(f)))[0]["iv"] == "12.5"

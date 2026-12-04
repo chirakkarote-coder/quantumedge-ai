@@ -202,6 +202,9 @@ class Platform:
                 self.publish("candle", c.to_dict(), "P04", obs.instrument_id)
                 if c.timeframe == 1:
                     self.closed_1m[inst.underlying] = c.close
+                    # score ORACLE forecasts on every 1-minute close, so 1- and 3-minute horizons are
+                    # checked at their own time and not at the next 5-minute bar
+                    self.oracle.mark_to_market(inst.underlying, ts, c.close)
                     if inst.underlying in self.underlyings:
                         self._scalp(inst.underlying)
                 if c.timeframe == 5 and inst.underlying in self.underlyings:

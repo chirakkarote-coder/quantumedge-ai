@@ -15,7 +15,8 @@ const segColor = (bias: string) => (bias === "BULLISH" ? COL.pos : bias === "BEA
 
 export function ChartPatterns({ focus }: { focus: string }) {
   const [tf, setTf] = useState(1);
-  const [showCandles, setShowCandles] = useState(true);
+  const [markAll, setMarkAll] = useState(false);
+  const [biasF, setBiasF] = useState("ALL");
   const { data: v } = usePoll<any>(`/api/patterns/${focus}?tf=${tf}`, 5000);
   const bars = v?.bars_ohlc ?? [];
   const levels: Level[] = useMemo(() => (v?.levels ?? []).map((l: any) => ({
@@ -24,10 +25,12 @@ export function ChartPatterns({ focus }: { focus: string }) {
   const segments: Segment[] = useMemo(() => (v?.patterns ?? []).flatMap((p: any) => (p.lines ?? []).map((ln: any) => ({
     label: `${p.pattern} ${ln.label}`, color: segColor(p.bias), pts: ln.pts, dashed: ln.label === "neckline",
   }))), [v]);
-  const markers: Marker[] = useMemo(() => (showCandles ? (v?.candles ?? []) : []).map((c: any) => ({
+  const latest = v?.latest_candle;
+  const markers: Marker[] = useMemo(() => (markAll ? (v?.candles ?? []) : latest ? [latest] : []).map((c: any) => ({
     t: c.t, above: c.bias !== "BULLISH", color: c.bias === "BULLISH" ? COL.pos : c.bias === "BEARISH" ? COL.neg : COL.neutral,
-    text: ABBR[c.pattern] ?? c.pattern, shape: c.bias === "NEUTRAL" ? "circle" : undefined,
-  })), [v, showCandles]);
+    text: c === latest ? `${c.pattern} (latest)` : ABBR[c.pattern] ?? c.pattern, shape: c.bias === "NEUTRAL" ? "circle" : undefined,
+  })), [v, markAll, latest]);
+  const allRows = useMemo(() => [...(v?.candles ?? [])].reverse().filter((c: any) => biasF === "ALL" || c.bias === biasF), [v, biasF]);
 
   const tag = <span><Badge kind="info">RULE-BASED (not AI)</Badge> <Badge kind="warn">UNVALIDATED</Badge></span>;
   const picker = (
@@ -35,7 +38,7 @@ export function ChartPatterns({ focus }: { focus: string }) {
       <div className="seg" role="group" aria-label="Timeframe">
         {[1, 5, 15].map((x) => <button key={x} className={x === tf ? "on" : ""} aria-pressed={x === tf} onClick={() => setTf(x)}>{x}m</button>)}
       </div>
-      <label className="small"><input type="checkbox" checked={showCandles} onChange={(e) => setShowCandles(e.target.checked)} /> candlestick markers</label>
+      <label className="small"><input type="checkbox" checked={markAll} onChange={(e) => setMarkAll(e.target.checked)} /> mark every candlestick pattern (default: latest only)</label>
       {v?.status === "OK" && <span className="muted small">{v.bars} bars to {istTime(v.as_of_ms)} IST · ATR 14 {fmt(v.atr14, 1)} · pivots ±{v.pivot_k} bars</span>}
     </div>
   );
@@ -47,6 +50,7 @@ export function ChartPatterns({ focus }: { focus: string }) {
         {v.status !== "OK" ? <Empty>{v.note}</Empty> :
           <LevelChart bars={bars} levels={levels} segments={segments} markers={markers} height={420}
             aria={`${focus} ${tf}-minute candles with detected patterns, support and resistance`} />}
+        {v.status === "OK" && <p className="small"><b>Latest candlestick pattern:</b> {latest ? <><Badge kind={BIAS[latest.bias]}>{latest.pattern}</Badge> at {istTime(latest.t)} IST, close {fmt(latest.price, 1)} after a {String(latest.trend_before).toLowerCase()} drift{latest.follow_5_atr != null ? <>; next 5 bars moved <span className={latest.follow_5_atr >= 0 ? "pos" : "neg"}>{fmt(latest.follow_5_atr, 2)} ATR</span></> : " (next 5 bars pending)"}.</> : "none since market open."}</p>}
         <p className="small muted">Green/red dashed lines: support/resistance (×touches). Sloped lines: detected pattern boundaries. Markers: BE engulfing, MS/ES morning/evening star, H hammer, HM hanging man, SS shooting star, IH inverted hammer, D doji.</p>
       </Card>
       <Card title="What the chart shows now" className="span2">
@@ -64,7 +68,7 @@ export function ChartPatterns({ focus }: { focus: string }) {
             { k: "detail", label: "Rule evidence", r: (p) => <span className="small">{p.detail}</span> },
           ]} rows={v.patterns} />}
       </Card>
-      <Card title="Support and resistance">
+      <Card title="Support and resistance" className="span2">
         {!(v.levels ?? []).length ? <Empty>No level has two or more pivot touches yet.</Empty> :
           <Table dense cols={[
             { k: "kind", label: "Type", r: (l) => <Badge kind={l.kind === "SUPPORT" ? "ok" : "bad"}>{l.kind}</Badge> },
@@ -74,14 +78,22 @@ export function ChartPatterns({ focus }: { focus: string }) {
             { k: "last", label: "Last touch", r: (l) => istTime(l.last_ms) },
           ]} rows={v.levels} />}
       </Card>
-      <Card title="Candlestick patterns (recent)">
-        {!(v.candles ?? []).length ? <Empty>None on the recent bars.</Empty> :
+      <Card title={`Candlestick patterns since market open · ${allRows.length}${biasF === "ALL" ? "" : " " + biasF.toLowerCase()}`} className="span2"
+        right={<div className="seg" role="group" aria-label="Bias filter">{["ALL", "BULLISH", "BEARISH", "NEUTRAL"].map((b) => <button key={b} className={b === biasF ? "on" : ""} aria-pressed={b === biasF} onClick={() => setBiasF(b)}>{b.toLowerCase()}</button>)}</div>}>
+        {!allRows.length ? <Empty>None since market open{v.session_start_ms ? ` (${istTime(v.session_start_ms)} IST)` : ""}.</Empty> :
+          <div className="scroll-y" style={{ maxHeight: 420 }}>
           <Table dense cols={[
-            { k: "t", label: "Time", r: (c) => istTime(c.t) }, { k: "pattern", label: "Pattern" },
+            { k: "t", label: "Time (IST)", r: (c) => <>{istTime(c.t)}{c === latest && <> <Badge kind="info">LATEST</Badge></>}</> },
+            { k: "pattern", label: "Pattern" },
             { k: "bias", label: "Bias", r: (c) => <Badge kind={BIAS[c.bias]}>{c.bias}</Badge> },
             { k: "trend_before", label: "Before" },
-            { k: "f", label: "Next 5 (ATR)", num: true, r: (c) => c.follow_5_atr == null ? <span className="muted small">pending</span> : <span className={c.follow_5_atr >= 0 ? "pos" : "neg"}>{fmt(c.follow_5_atr, 2)}</span> },
-          ]} rows={[...v.candles].reverse().slice(0, 15)} />}
+            { k: "price", label: "Close", num: true, r: (c) => fmt(c.price, 1) },
+            { k: "hl", label: "High / low", num: true, r: (c) => `${fmt(c.high, 1)} / ${fmt(c.low, 1)}` },
+            { k: "f", label: "Next 5 bars (ATR)", num: true, r: (c) => c.follow_5_atr == null ? <span className="muted small">pending</span> : <span className={c.follow_5_atr >= 0 ? "pos" : "neg"}>{fmt(c.follow_5_atr, 2)}</span> },
+            { k: "w", label: "Went its way?", r: (c) => c.follow_5_atr == null || c.bias === "NEUTRAL" ? <span className="muted small">—</span> : (c.follow_5_atr * (c.bias === "BULLISH" ? 1 : -1) > 0 ? <span className="pos">yes</span> : <span className="neg">no</span>) },
+          ]} rows={allRows} />
+          </div>}
+        <p className="small muted">Every candlestick pattern on closed {tf}-minute bars since {v.session_start_ms ? istTime(v.session_start_ms) : "09:15"} IST, newest first, refreshed every 5 seconds. Each one is judged with the ATR as it stood at that bar.</p>
       </Card>
       <Card title="Today's follow-through (descriptive)" className="span2">
         {!(v.candle_follow ?? []).length ? <Empty>No directional candlestick pattern has 5 bars after it yet.</Empty> :

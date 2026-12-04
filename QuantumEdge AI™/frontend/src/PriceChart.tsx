@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CandlestickSeries, ColorType, createChart, HistogramSeries, IChartApi, ISeriesApi, LineSeries, LineStyle, UTCTimestamp } from "lightweight-charts";
 import { fmt, get, istTime } from "./api";
 import { barLength, dayPad, useChartWindow } from "./charts";
-import { Band, bandPts } from "./band";
+import { Band, bandPts, fcQ, FC_CHART_MAX_MIN } from "./band";
 
 /** Chart intervals in seconds. 1, 5 and 15 minutes come from the main candle book; the others are
  * built from the recorded index prints (DhanHQ sends several prints a second while the market is open). */
@@ -39,7 +39,8 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
   const chart = useRef<IChartApi | null>(null);
   const S = useRef<Record<string, ISeriesApi<any>>>({});
   const fc = useRef<ISeriesApi<"Line">[]>([]);
-  const bands = useRef<{ bb?: Band; fc?: Band }>({});
+  const bands = useRef<{ bb?: Band; fc?: Band; fc50?: Band }>({});
+  const [fcCal, setFcCal] = useState<boolean | null>(null);
   const [last, setLast] = useState<any>(null);
   const [iv, setIvState] = useState<number>(loadIv);
   const [info, setInfo] = useState<{ n: number; asOf?: number; first?: number; lastT?: number }>({ n: 0 });
@@ -63,9 +64,11 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
       c.addSeries(LineSeries, { color, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, ...extra }, pane);
     S.current.candles = c.addSeries(CandlestickSeries, { upColor: "#2e9e6a", downColor: "#d4553f", borderVisible: false, wickUpColor: "#2e9e6a", wickDownColor: "#d4553f" });
     bands.current.bb = new Band("rgba(128,128,128,0.10)");
-    bands.current.fc = new Band("rgba(125,107,224,0.16)");
+    bands.current.fc = new Band("rgba(125,107,224,0.10)");
+    bands.current.fc50 = new Band("rgba(125,107,224,0.24)");
     S.current.candles.attachPrimitive(bands.current.bb);
     S.current.candles.attachPrimitive(bands.current.fc);
+    S.current.candles.attachPrimitive(bands.current.fc50);
     S.current.bbu = line(C.bb, 0, { lineStyle: LineStyle.Dotted });
     S.current.bbl = line(C.bb, 0, { lineStyle: LineStyle.Dotted });
     S.current.ema20 = line(C.ema20, 0, { lineWidth: 2 });
@@ -124,12 +127,16 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
 
   useEffect(() => {
     if (!forecasts?.length || !fc.current.length) return;
-    const pts = forecasts.filter((f) => f.horizon !== "close").sort((a, b) => a.horizon_min - b.horizon_min);
-    if (!pts.length) return;
-    ["p90", "p50", "p10"].forEach((k, i) => {
-      fc.current[i].setData([{ time: T(pts[0].vintage_ms), value: pts[0].spot }, ...pts.map((p) => ({ time: T(p.valid_until_ms), value: p[k] }))]);
+    const raw = forecasts.filter((f) => f.horizon !== "close" && f.horizon_min <= FC_CHART_MAX_MIN).sort((a, b) => a.horizon_min - b.horizon_min);
+    if (!raw.length) return;
+    const pts = raw.map((f) => ({ f, q: fcQ(f) }));
+    setFcCal(pts.every((p) => p.q.cal));
+    const t0 = T(raw[0].vintage_ms), s0 = raw[0].spot;
+    (["p90", "p50", "p10"] as const).forEach((k, i) => {
+      fc.current[i].setData([{ time: t0, value: s0 }, ...pts.map((p) => ({ time: T(p.f.valid_until_ms), value: p.q[k] }))]);
     });
-    bands.current.fc?.setData([{ time: T(pts[0].vintage_ms), hi: pts[0].spot, lo: pts[0].spot }, ...pts.map((p) => ({ time: T(p.valid_until_ms), hi: p.p90, lo: p.p10 }))]);
+    bands.current.fc?.setData([{ time: t0, hi: s0, lo: s0 }, ...pts.map((p) => ({ time: T(p.f.valid_until_ms), hi: p.q.p90, lo: p.q.p10 }))]);
+    bands.current.fc50?.setData([{ time: t0, hi: s0, lo: s0 }, ...pts.map((p) => ({ time: T(p.f.valid_until_ms), hi: p.q.p75, lo: p.q.p25 }))]);
   }, [forecasts]);
 
   const sw = (c: string, dash = false) => <i className="sw" style={{ background: c, opacity: dash ? 0.7 : 1 }} />;
@@ -141,7 +148,7 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
       </div>
       <div className="legend wrap">
         <span>{sw("#2e9e6a")}candles</span><span>{sw(C.ema20)}EMA 20 {fmt(last?.ema20, 1)}</span><span>{sw(C.ema50)}EMA 50 {fmt(last?.ema50, 1)}</span>
-        <span>{sw(C.vwap)}VWAP {fmt(last?.vwap, 1)}</span><span>{sw(C.bb, true)}Bollinger 20,2</span><span>{sw("#7d6be0")}ORACLE P10/P50/P90 (UNCALIBRATED)</span>
+        <span>{sw(C.vwap)}VWAP {fmt(last?.vwap, 1)}</span><span>{sw(C.bb, true)}Bollinger 20,2</span><span>{sw("#7d6be0")}ORACLE next {FC_CHART_MAX_MIN} min: dark P25–P75 (half the time), light P10–P90 ({fcCal ? "calibrated today" : "uncalibrated"})</span>
       </div>
       <div className="chart tall" ref={el} aria-label={`${underlying} ${ivLong(iv)} candles, indicators and ORACLE forecast`} />
       <div className="small muted panes-note">

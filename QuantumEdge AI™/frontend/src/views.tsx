@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Reg } from "./glossary";
 import { fmt, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, Empty, Meter, Prov, Table, Tile } from "./ui";
+import { fcQ } from "./band";
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, PayoffChart, timeFmt, timeFmtS } from "./charts";
 
@@ -315,19 +316,28 @@ export function RegimeWs({ sub }: { sub: string }) {
               <span key={i} title={`confidence ${fmt(h.confidence, 2)}`}>{istTime(h.ts_ms)} → REG{String(h.code ?? 0).padStart(2, "0")}</span>
             ))}</div>
             </>}
-            {sub === "ORACLE forecast" && <>
-            <h4>ORACLE fan <Badge kind="warn">UNCALIBRATED</Badge></h4>
+            {sub === "ORACLE forecast" && (() => {
+              const fl = (data.forecasts?.[u] ?? []) as any[];
+              const fan = fl.filter((f) => f.horizon !== "close");
+              const cal = fan.length > 0 && fan.every((f) => fcQ(f).cal);
+              return <>
+            <h4>ORACLE fan {cal ? <Badge kind="info">CALIBRATED TODAY</Badge> : <Badge kind="warn">UNCALIBRATED</Badge>}</h4>
             <LineChart height={170} xFmt={(v) => `${v} m`} yFmt={(v) => fmt(v, 0)}
-              series={["p90", "p50", "p10"].map((k, i) => ({ name: k.toUpperCase(), color: "var(--c4)", dash: i !== 1, bandTo: k === "p90" ? "P10" : undefined, points: [{ x: 0, y: (data.forecasts?.[u] ?? [])[0]?.spot }, ...(data.forecasts?.[u] ?? []).filter((f: any) => f.horizon !== "close").map((f: any) => ({ x: f.horizon_min, y: f[k] }))] }))} />
-            <h4>ORACLE forecast <Badge kind="warn">UNCALIBRATED</Badge> <span className="muted small">random-walk baseline</span></h4>
+              series={(["p90", "p75", "p50", "p25", "p10"] as const).map((k) => ({ name: k.toUpperCase(), color: "var(--c4)", dash: k !== "p50", width: k === "p75" || k === "p25" ? 1.5 : 1,
+                bandTo: k === "p90" ? "P10" : k === "p75" ? "P25" : undefined,
+                points: [{ x: 0, y: fl[0]?.spot }, ...fan.map((f) => ({ x: f.horizon_min, y: fcQ(f)[k] }))] }))} />
+            <p className="small muted">Inner band P25–P75: price should finish inside it about half the time. Outer band P10–P90: about 8 times in 10. {cal ? "Bands are rescaled by how far price actually moved against today's earlier forecasts (k below 1 narrows, above 1 widens)." : "A horizon is rescaled once 20 of today's forecasts at that horizon have been checked against what happened."}</p>
+            <h4>ORACLE forecast <span className="muted small">random-walk baseline, raw vs calibrated</span></h4>
             <Table dense cols={[
               { k: "horizon", label: "Horizon", r: (f) => f.horizon === "close" ? "close" : `${f.horizon} m` },
-              { k: "p10", label: "P10", num: true, r: (f) => fmt(f.p10, 1) },
               { k: "p50", label: "P50", num: true, r: (f) => fmt(f.p50, 1) },
-              { k: "p90", label: "P90", num: true, r: (f) => fmt(f.p90, 1) },
-              { k: "expected_move_pts", label: "Exp. move", num: true, r: (f) => fmt(f.expected_move_pts, 1) },
-            ]} rows={data.forecasts?.[u] ?? []} />
-            </>}
+              { k: "r50", label: "P25–P75 raw", num: true, r: (f) => `${fmt(f.p25, 0)}–${fmt(f.p75, 0)} (${fmt(f.p75 - f.p25, 0)})` },
+              { k: "r80", label: "P10–P90 raw", num: true, r: (f) => `${fmt(f.p10, 0)}–${fmt(f.p90, 0)} (${fmt(f.p90 - f.p10, 0)})` },
+              { k: "c50", label: "P25–P75 calibrated", num: true, r: (f) => { const q = fcQ(f); return q.cal ? `${fmt(q.p25, 0)}–${fmt(q.p75, 0)} (${fmt(q.p75 - q.p25, 0)})` : <span className="muted small">{f.calibrated?.n ?? 0}/{f.calibrated?.needed ?? 20} checked</span>; } },
+              { k: "c80", label: "P10–P90 calibrated", num: true, r: (f) => { const q = fcQ(f); return q.cal ? `${fmt(q.p10, 0)}–${fmt(q.p90, 0)} (${fmt(q.p90 - q.p10, 0)})` : "—"; } },
+              { k: "k", label: "k", num: true, r: (f) => fmt(f.calibrated?.k, 2) },
+            ]} rows={fl} />
+            </>; })()}
           </Card>
         );
       })}
@@ -336,8 +346,14 @@ export function RegimeWs({ sub }: { sub: string }) {
           { k: "h", label: "Horizon" }, { k: "n", label: "N", num: true },
           { k: "mae_p50", label: "MAE P50", num: true, r: (r) => fmt(r.mae_p50, 1) },
           { k: "pinball", label: "Pinball", num: true, r: (r) => fmt(r.pinball, 2) },
-          { k: "coverage_80", label: "80% coverage (target 0.78–0.82)", num: true, r: (r) => fmt(r.coverage_80, 2) },
+          { k: "coverage_50", label: "P25–P75 caught (target 0.45–0.55)", num: true, r: (r) => fmt(r.coverage_50, 2) },
+          { k: "coverage_80", label: "P10–P90 caught (target 0.78–0.82)", num: true, r: (r) => fmt(r.coverage_80, 2) },
+          { k: "width_80", label: "Avg width raw (50% / 80%)", num: true, r: (r) => `${fmt(r.width_50, 0)} / ${fmt(r.width_80, 0)}` },
+          { k: "n_cal", label: "N calibrated", num: true, r: (r) => r.n_cal ?? "—" },
+          { k: "cov_cal", label: "Calibrated caught (50% / 80%)", num: true, r: (r) => r.n_cal ? `${fmt(r.coverage_50_cal, 2)} / ${fmt(r.coverage_80_cal, 2)}` : "—" },
+          { k: "w_cal", label: "Avg width calibrated (50% / 80%)", num: true, r: (r) => r.n_cal ? `${fmt(r.width_50_cal, 0)} / ${fmt(r.width_80_cal, 0)}` : "—" },
         ]} rows={Object.entries(data.forecast_accuracy ?? {}).map(([h, v]: any) => ({ h, ...v }))} />
+        <p className="small muted">A narrower band is only better if it still catches its share. If "caught" drops well below the target, the band is too narrow and over-confident. Calibrated bands are display only; strategies still read the raw forecast.</p>
       </Card>}
     </div>
   );

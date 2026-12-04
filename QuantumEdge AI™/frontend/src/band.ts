@@ -57,3 +57,11 @@ export function bandPts(times: UTCTimestamp[], hi: (number | null | undefined)[]
   times.forEach((t, i) => { const a = hi[i], b = lo[i]; if (a != null && b != null) out.push({ time: t, hi: a, lo: b }); });
   return out;
 }
+
+/** ORACLE quantiles to draw: the in-session calibrated band once a horizon has enough scored forecasts, else the raw one. */
+export function fcQ(f: any): { p10: number; p25: number; p50: number; p75: number; p90: number; cal: boolean; k?: number; n?: number } {
+  const c = f?.calibrated;
+  if (c && c.status === "CALIBRATED_IN_SESSION" && c.p10 != null) return { p10: c.p10, p25: c.p25, p50: c.p50, p75: c.p75, p90: c.p90, cal: true, k: c.k, n: c.n };
+  return { p10: f?.p10, p25: f?.p25, p50: f?.p50, p75: f?.p75, p90: f?.p90, cal: false, n: c?.n };
+}
+export const FC_CHART_MAX_MIN = 30;

@@ -12,7 +12,7 @@ def _candles(d0: date, d1: date):
     while d <= d1:
         if is_trading_day(d):
             base = int(datetime(d.year, d.month, d.day, 9, 15, tzinfo=IST).timestamp())
-            ts += [base + 60 * k for k in range(3)]
+            ts += [base + 60 * k for k in range(385)]     # 09:15 to 15:39, as DhanHQ returns recent days
         d += timedelta(days=1)
     n = len(ts)
     return {"timestamp": ts, "open": [1.0] * n, "high": [2.0] * n, "low": [0.5] * n, "close": [1.5] * n, "volume": [0] * n}
@@ -25,7 +25,8 @@ def test_keeper_fetches_missing_days_and_appends(tmp_path):
     def post(url, body, headers, timeout):
         b = json.loads(body)
         bodies.append(b)
-        return 200, json.dumps(_candles(date.fromisoformat(b["fromDate"]), date.fromisoformat(b["toDate"]) - timedelta(days=1))).encode()
+        # DhanHQ treats toDate as inclusive, so the day after the requested end comes back too
+        return 200, json.dumps(_candles(date.fromisoformat(b["fromDate"]), date.fromisoformat(b["toDate"]))).encode()
     now = [datetime(2026, 12, 3, 16, 0, tzinfo=IST)]
     k = HistoryKeeper(tmp_path, tmp_path / ".env", lambda us, f, t: started.append((us, f, t)) or {"total": 1},
                       post=post, sleep=lambda s: None, now=lambda: now[0])
@@ -35,7 +36,7 @@ def test_keeper_fetches_missing_days_and_appends(tmp_path):
     st = k.status()
     nifty = next(f for f in st["files"] if f["underlying"] == "NIFTY")
     n1 = nifty["rows"]
-    assert n1 > 30 and nifty["last"].startswith("2026-12-03")
+    assert n1 % 375 == 0 and nifty["last"] == "2026-12-03 15:29:00"   # nothing after the close, nothing from 4 Dec
     assert started and started[-1][2] == "2026-12-03" and not k.due()
     # next day after the close: only the new day is fetched
     bodies.clear()
@@ -44,7 +45,7 @@ def test_keeper_fetches_missing_days_and_appends(tmp_path):
     k.run_once()
     assert all(b["fromDate"] == "2026-12-04" for b in bodies)
     nifty = next(f for f in k.status()["files"] if f["underlying"] == "NIFTY")
-    assert nifty["rows"] == n1 + 3                       # appended, nothing duplicated or dropped
+    assert nifty["rows"] == n1 + 375                     # appended, nothing duplicated or dropped
 
 
 def test_keeper_waits_for_token_and_can_be_switched_off(tmp_path):

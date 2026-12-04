@@ -37,6 +37,36 @@ OPTION_COLS = ["time_ist", "epoch_s", "strike_ref", "type", "strike", "spot", "o
                "oi", "iv"]
 
 
+SESSION_FIRST_MIN = 9 * 60 + 15      # first 1-minute bar 09:15
+SESSION_LAST_MIN = 15 * 60 + 29      # last 1-minute bar 15:29 (bars from 15:30 on are after the close)
+
+
+def in_session(epoch_s: float, day: date | None = None, last_day: date | None = None) -> bool:
+    """True for a bar inside the NSE cash session (09:15–15:29 IST), on `day` (if given) and not after `last_day`.
+
+    Tested on 4 Dec 2026: DhanHQ treats toDate as inclusive (a one-day request with toDate = next day returns
+    both days), recent rollingoption responses run to 15:39, and some 2021 index minutes run 07:06–19:08.
+    """
+    dt = datetime.fromtimestamp(epoch_s, IST)
+    if (day is not None and dt.date() != day) or (last_day is not None and dt.date() > last_day):
+        return False
+    m = dt.hour * 60 + dt.minute
+    return SESSION_FIRST_MIN <= m <= SESSION_LAST_MIN
+
+
+def trim_block(blk: dict[str, Any] | None, day: date | None = None, last_day: date | None = None) -> tuple[dict[str, Any], int]:
+    """Keep only in-session bars of a DhanHQ parallel-array response; returns (block, bars dropped)."""
+    blk = dict(blk or {})
+    ts = blk.get("timestamp") or []
+    keep = [i for i, t in enumerate(ts) if t is not None and in_session(t, day, last_day)]
+    if len(keep) == len(ts):
+        return blk, 0
+    for k, v in list(blk.items()):
+        if isinstance(v, list) and len(v) == len(ts):
+            blk[k] = [v[i] for i in keep]
+    return blk, len(ts) - len(keep)
+
+
 def _safe(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", str(s)).strip("_")[:40] or "ITEM"
 
@@ -142,7 +172,8 @@ class HistoryJobs:
     # ------------------------------------------------------------------ jobs
     def _new(self, kind: str, total: int, spec: dict) -> dict[str, Any]:
         job = {"id": uuid.uuid4().hex[:10], "kind": kind, "state": "RUNNING", "started": time.time(), "done": 0,
-               "total": total, "rows": 0, "files": [], "errors": [], "spec": spec, "_stop": False}
+               "total": total, "rows": 0, "files": [], "errors": [], "spec": spec, "_stop": False,
+               "notes": {}}   # bars dropped as outside 09:15–15:29 or after the requested end date
         with self.lock:
             self.jobs[job["id"]] = job
             for old in sorted(self.jobs, key=lambda k: self.jobs[k]["started"])[:-20]:
@@ -194,7 +225,13 @@ class HistoryJobs:
                         if fatal:
                             raise RuntimeError(err)
                         continue
-                    rows += candle_rows(data or {})
+                    if interval == "D":
+                        rows += candle_rows(data or {})
+                    else:
+                        blk, dropped = trim_block(data, last_day=b)
+                        if dropped:
+                            job["notes"][it["name"]] = job["notes"].get(it["name"], 0) + dropped
+                        rows += candle_rows(blk)
                 if rows:
                     seen, uniq = set(), []
                     for r in sorted(rows, key=lambda r: r[1]):
@@ -238,6 +275,9 @@ class HistoryJobs:
                                 raise RuntimeError(err)
                             continue
                         blk = ((data or {}).get("data") or {}).get("ce" if side == "CALL" else "pe") or {}
+                        blk, dropped = trim_block(blk, day=d)
+                        if dropped:
+                            job["notes"][str(d)] = job["notes"].get(str(d), 0) + dropped
                         ts = blk.get("timestamp") or []
                         g = lambda k: blk.get(k) or [None] * len(ts)  # noqa: E731
                         for i, t in enumerate(ts):

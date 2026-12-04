@@ -111,16 +111,25 @@ def _forecast(src: Src, u: str) -> tuple[list[dict], Any]:
     ts = f.get("vintage_ms")
     spot, p50 = f.get("spot"), f.get("p50")
     lean = "up" if p50 and spot and p50 > spot else "down" if p50 and spot and p50 < spot else "flat"
+    c = f.get("calibrated") or {}
+    cal = c.get("status") == "CALIBRATED_IN_SESSION"
+    q = c if cal else f
     out = [L("Next ~{:.0f} min".format(f.get("horizon_min") or 30),
-             f"Middle estimate {_f(p50)} vs spot {_f(spot)} (leaning {lean}); 80% band {_f(f.get('p10'))} to {_f(f.get('p90'))}, "
-             f"an expected move of about ±{_f(f.get('expected_move_pts'))} points.", "pos" if lean == "up" else "neg" if lean == "down" else "neutral", ts)]
+             f"Middle estimate {_f(p50)} vs spot {_f(spot)} (leaning {lean}). Likely range (P25–P75, about half the time) "
+             f"{_f(q.get('p25'))} to {_f(q.get('p75'))}; wide range (P10–P90, about 8 in 10) {_f(q.get('p10'))} to {_f(q.get('p90'))}"
+             + (f", rescaled by k {_f(c.get('k'), 2)} from today's results." if cal else
+                f"; not yet rescaled ({c.get('n', 0)} of {c.get('needed', 20)} forecasts checked)."),
+             "pos" if lean == "up" else "neg" if lean == "down" else "neutral", ts)]
     acc = (d.get("forecast_accuracy") or {}).get(str(int(f.get("horizon_min") or 30))) or {}
     if acc.get("n"):
         cov = acc.get("coverage_80") or 0
         verdict = ("about right" if 0.75 <= cov <= 0.85 else "too wide (over-cautious)" if cov > 0.85 else "too narrow (over-confident)")
-        out.append(L("Track record", f"Over {acc['n']} past forecasts at this horizon the 80% band caught {_f(cov * 100, 0)}% of outcomes: "
-                                     f"{verdict}. Typical miss of the middle estimate {_f(acc.get('mae_p50'))} points.",
-                     "pos" if 0.75 <= cov <= 0.85 else "warn", ts))
+        txt = (f"Over {acc['n']} past forecasts at this horizon the raw 80% band caught {_f(cov * 100, 0)}% of outcomes: "
+               f"{verdict}. Typical miss of the middle estimate {_f(acc.get('mae_p50'))} points.")
+        if acc.get("n_cal"):
+            txt += (f" Calibrated bands ({acc['n_cal']} checked) caught {_f(acc['coverage_80_cal'] * 100, 0)}% (80% band) and "
+                    f"{_f(acc['coverage_50_cal'] * 100, 0)}% (50% band), average width {_f(acc.get('width_80_cal'), 0)} vs raw {_f(acc.get('width_80_raw_same'), 0)} points.")
+        out.append(L("Track record", txt, "pos" if 0.75 <= cov <= 0.85 else "warn", ts))
     out.append(L("Status", f"Forecasts are {str(f.get('status', 'UNCALIBRATED')).lower()}: treat them as a range, not a target.", "warn", ts))
     return out, ts
 
