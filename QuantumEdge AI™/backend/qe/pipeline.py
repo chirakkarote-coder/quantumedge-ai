@@ -123,6 +123,7 @@ class Platform:
         self.catching_up = False                  # live start mid-session: replaying the morning, no entries
         from .p07_strategy.scalping import ScalpingEngine
         self.scalping = ScalpingEngine()          # identification only (never orders); Manoj's scalping spec
+        self.study = None                         # research runs only: per-strategy, per-regime study (no orders)
         self.last_lock_check_ms = 0
         self.last_exit_eval_s = 0
         self.last_spot_by_s: dict[str, tuple[int, float]] = {}
@@ -308,6 +309,11 @@ class Platform:
             return
         ctx = MarketContext(u, now, regime, fs, fcs, chains, self.cvmd.latest, self.universe, self.session_date,
                             risk_precheck=lambda und: self._precheck(und), engine_status=self.engine_status)
+        if self.study is not None:
+            try:
+                self.study.on_decision(ctx)
+            except Exception as e:  # noqa: BLE001  research must never break a decision
+                self.study.skipped["ERROR_" + type(e).__name__] += 1
         cands = self.strategy.discover(ctx)
         for c in cands:
             self.strategy.evaluate(c, ctx)
@@ -638,6 +644,8 @@ class Platform:
                 self.ofv.finish(u)
             except Exception:  # noqa: BLE001  validation must never break the session close
                 pass
+        if self.study is not None:
+            self.study.finish()
         for t in self.trades.values():
             if t.status == "OPEN":
                 t.position.exit_label = t.position.exit_label or None

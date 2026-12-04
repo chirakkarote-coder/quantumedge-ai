@@ -54,6 +54,77 @@ export function MistakeView({ m }: { m: any }) {
   );
 }
 
+
+/* ---------- Per-strategy, per-regime study (each strategy tested on its own, whatever the gates) ---------- */
+const Verdict = ({ v }: { v?: string }) => !v ? null : <Badge kind={v.startsWith("POSITIVE") ? "ok" : v === "NEGATIVE" ? "bad" : "warn"}>{v.replace("_", " ")}</Badge>;
+const statCols = (unit: string) => [
+  { k: "n", label: "Trades", num: true }, { k: "days", label: "Days", num: true },
+  { k: "win_pct", label: "Win %", num: true, r: (r: any) => fmt(r.win_pct, 1) },
+  { k: "mean", label: `Avg ${unit}`, num: true, r: (r: any) => unit === "R" ? fmt(r.mean, 2) : inr(r.mean) },
+  { k: "total", label: `Total ${unit}`, num: true, r: (r: any) => unit === "R" ? fmt(r.total, 1) : inr(r.total) },
+  { k: "profit_factor", label: "PF", num: true, r: (r: any) => fmt(r.profit_factor, 2) },
+  { k: "t_stat", label: "t", num: true, r: (r: any) => fmt(r.t_stat, 2) },
+  { k: "verdict", label: "Verdict", r: (r: any) => <Verdict v={r.verdict} /> },
+];
+
+function studyComment(st: any): string {
+  const rows: string[] = [];
+  let best: any = null, worst: any = null;
+  for (const s of st.strategies ?? []) for (const u of s.units ?? []) {
+    const e = u.eligible;
+    if (!e?.n) continue;
+    const x = { sid: s.sid, name: s.name, u: u.underlying, ...e };
+    if (!best || e.mean > best.mean) best = x;
+    if (!worst || e.mean < worst.mean) worst = x;
+  }
+  if (!best) return "No strategy was opened in its own regimes yet, so there is nothing to compare.";
+  rows.push(`In their own regimes, ${best.sid} ${best.name} on ${best.u} did best (avg ${inr(best.mean)} per lot over ${best.n} trades, ${best.verdict.replace("_", " ").toLowerCase()}), and ${worst.sid} on ${worst.u} did worst (avg ${inr(worst.mean)}).`);
+  const pos = (st.strategies ?? []).flatMap((s: any) => (s.units ?? []).filter((u: any) => u.eligible?.verdict?.startsWith("POSITIVE")).map((u: any) => `${s.sid} ${u.underlying}`));
+  rows.push(pos.length ? `Rows that pass the evidence rule: ${pos.join(", ")}. They still need confirming on recorded quotes.` : "No strategy passes the evidence rule yet (30+ trades, 5+ days, t ≥ 2).");
+  if (st.label === "ESTIMATED") rows.push("Bid/ask on history days is modelled, so these rupee figures are estimates.");
+  return rows.join(" ");
+}
+
+export function StrategyStudyView({ st }: { st: any }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (!st) return <Empty>No study yet: run a backtest.</Empty>;
+  const lab = st.label === "SYNTHETIC" ? "synthetic" : st.label === "ESTIMATED" ? "warn" : "info";
+  const rows = (st.strategies ?? []).flatMap((s: any) => s.testable === false
+    ? [{ key: s.sid, sid: s.sid, name: s.name, u: "—", why: s.why, n: null }]
+    : (s.units ?? []).map((u: any) => ({ key: `${s.sid}/${u.underlying}`, sid: s.sid, name: s.name, u: u.underlying, twins: s.same_trade_as,
+        e_n: u.eligible.n, e_mean: u.eligible.mean, e_win: u.eligible.win_pct, e_v: u.eligible.verdict,
+        o_n: u.other.n, o_mean: u.other.mean, a_mean: u.all.mean, n: u.all.n, unit: u })));
+  const cur = rows.find((r: any) => r.key === open);
+  return (
+    <>
+      <p className="small"><Badge kind={lab}>{st.label}</Badge> {st.days?.length ?? 0} day(s). {studyComment(st)}</p>
+      <SortTable rows={rows} cols={[
+        { k: "sid", label: "Strategy", r: (r: any) => <button className="link" onClick={() => setOpen(r.key === open ? null : r.key)} title="Show by regime">{r.sid} {r.name}</button> },
+        { k: "u", label: "Index" },
+        { k: "e_n", label: "Trades*", num: true },
+        { k: "e_mean", label: "Avg ₹/lot*", num: true, r: (r: any) => r.why ? <span className="small muted" title={r.why}>{r.sid === "S00" ? "baseline (₹0)" : "not testable"}</span> : inr(r.e_mean) },
+        { k: "e_win", label: "Win %", num: true, r: (r: any) => fmt(r.e_win, 1) },
+        { k: "e_v", label: "Verdict", r: (r: any) => <Verdict v={r.e_v} /> },
+        { k: "o_mean", label: "Other regimes", num: true, r: (r: any) => r.o_n ? `${inr(r.o_mean)} (${r.o_n})` : "—" },
+        { k: "twins", label: "Same as", r: (r: any) => r.twins?.join(", ") ?? "" },
+      ]} />
+      <p className="small muted">* in the strategy's own eligible regimes. "Other regimes" is avg ₹/lot (trades) when opened outside them. Click a strategy for the regime-by-regime table.</p>
+      {cur?.unit && <>
+        <h4>{cur.sid} {cur.name} · {cur.u} · by regime at entry</h4>
+        <SortTable rows={cur.unit.by_regime.map((x: any) => ({ ...x, name: `${x.regime ?? "—"} ${x.name}${x.eligible ? " ✓" : ""}` }))}
+          cols={[{ k: "name", label: "Regime (✓ = eligible)" }, ...statCols("₹")]} />
+      </>}
+      <p className="small muted">{(st.strategies ?? []).filter((s: any) => s.testable === false && s.sid !== "S00").map((s: any) => s.sid).join(", ")} are PHASE2 structures with no engine rules yet, so they cannot be back-tested. S00 (no trade) is the ₹0 baseline every row is compared with.</p>
+      <p className="small muted">{st.method} {st.verdict_rule}{st.skipped && Object.keys(st.skipped).length ? ` Skipped entries: ${Object.entries(st.skipped).map(([k, v]) => `${k} ${v}`).join(", ")}.` : ""}</p>
+      <h4>Scalping setups SC01–SC10 by regime</h4>
+      <SortTable rows={(st.scalping ?? []).map((x: any) => ({ key: x.sid, label: `${x.sid} ${x.name}`, ...x.all, by: x.by_regime }))}
+        cols={[{ k: "label", label: "Setup" }, ...statCols("R"),
+          { k: "by", label: "Best regime (n ≥ 5)", r: (r: any) => { const b = (r.by ?? []).filter((x: any) => x.n >= 5).sort((a: any, c: any) => c.mean - a.mean)[0]; return b ? `${b.regime} ${b.name}: ${fmt(b.mean, 2)}R (${b.n})` : "—"; } }]} />
+      <p className="small muted">{st.scalping_method}</p>
+    </>
+  );
+}
+
 /* ---------- Backtesting ---------- */
 export function BacktestPage() {
   const { data: ss } = usePoll<any>("/api/sessions", 30000);
@@ -78,6 +149,8 @@ export function BacktestPage() {
             {pick.includes(x.name) ? "✓ " : ""}{x.name}{x.simulated ? " (sim)" : x.source === "DHANHQ_HISTORY" ? " (history)" : ""}</button>))}</div>
           : <p className="small muted">No finished days yet in {ss?.data_dir ?? "the data folder"}. Days record themselves in market hours; past days can be built from DhanHQ history in Administration › Data Library.</p>}
         <div className="picker">
+          <button className="chip" onClick={() => setPick(sessions.filter((x) => x.source === "DHANHQ_HISTORY").map((x) => x.name))}>Pick all history days</button>
+          <button className="chip" onClick={() => setPick(sessions.map((x) => x.name))}>Pick all</button>
           <button className="chip" disabled={!pick.length} onClick={() => run([])}>Run on {pick.length} session(s)</button>
           <label>or a simulated day <select value={script} onChange={(e) => setScript(e.target.value)}><option value="">script…</option>{(list?.scripts ?? []).map((s: string) => <option key={s}>{s}</option>)}</select></label>
           <label>seed <input type="number" value={seed} onChange={(e) => setSeed(Number(e.target.value))} style={{ width: 70 }} /></label>
@@ -98,6 +171,9 @@ export function BacktestPage() {
             { k: "win_rate", label: "Win rate", num: true, r: (r) => pct(r.win_rate) }, { k: "max_drawdown", label: "Max DD", num: true, r: (r) => inr(r.max_drawdown) },
           ]} />}
         </Card>
+        {job.summary && <Card title="Each strategy on its own, by regime (S00–S15, SC01–SC10)" className="span2" right={<PaperBadge />}>
+          <StrategyStudyView st={job.summary.strategy_study} />
+        </Card>}
         {job.summary && <div className="grid two">
           <Card title="Signal validation (this backtest)"><SignalTable s={job.summary.signals} /></Card>
           <Card title="Mistake analytics (this backtest)"><MistakeView m={job.summary.mistakes} /></Card>

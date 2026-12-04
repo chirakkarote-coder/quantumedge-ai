@@ -13,6 +13,7 @@ from ..config import get_config
 from ..p01_acquisition.recorder_source import iter_session, load_manifest, load_universe
 from ..p10_reconciliation.reconcile import analytics
 from ..pipeline import Platform
+from .strategy_study import StrategyStudy, aggregate as study_aggregate
 from ..sim.synthetic import SCRIPTS, SimSession
 
 FORWARD_MIN = 30
@@ -88,6 +89,7 @@ def mistakes(trades: list[dict]) -> dict[str, Any]:
 def _run_one(cfg, label: str, universe, d: date, events: Iterable, seed: str, allow_synthetic: bool,
              stop: Callable[[], bool], allow_modelled: bool = False) -> dict[str, Any]:
     p = Platform(cfg, universe, d, deterministic_seed=seed, allow_synthetic=allow_synthetic, allow_modelled=allow_modelled)
+    p.study = StrategyStudy(p.cfg, p.strategy, d.isoformat())
     n = 0
     for ts, kind, item in events:
         if stop():
@@ -102,7 +104,8 @@ def _run_one(cfg, label: str, universe, d: date, events: Iterable, seed: str, al
     trades = p.trade_records()
     return {"label": label, "date": d.isoformat(), "events": n, "trades": trades, "no_trades": p.no_trades,
             "analytics": analytics(trades, p.no_trades), "signals": signal_validation(p), "mistakes": mistakes(trades),
-            "oracle": p.oracle.tracker.summary(), "provenance": sorted(p.provenance_seen)}
+            "oracle": p.oracle.tracker.summary(), "provenance": sorted(p.provenance_seen),
+            "study": p.study.result(p.scalping, p.regime.history)}
 
 
 class BacktestJobs:
@@ -170,8 +173,9 @@ class BacktestJobs:
             "analytics": analytics(all_trades, all_nt), "mistakes": mistakes(all_trades),
             "signals": _merge_signals([r["signals"] for r in runs]),
             "synthetic_runs": sum(1 for r in runs if "SYNTHETIC" in r["provenance"]),
+            "strategy_study": study_aggregate([r.get("study") for r in runs]),
         } if runs else None
-        out["runs"] = [{k: v for k, v in r.items() if full or k not in ("trades", "no_trades")} for r in runs]
+        out["runs"] = [{k: v for k, v in r.items() if full or k not in ("trades", "no_trades", "study")} for r in runs]
         out["decision_use"] = False
         out["note"] = ("Results from SYNTHETIC days test the machinery only and are not evidence of an edge."
                        if any("SYNTHETIC" in r["provenance"] for r in runs) else
