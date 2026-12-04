@@ -127,9 +127,12 @@ def scan_master(text: str, today: date) -> Catalog:
             continue
         sym = _g(row, "sym").upper()
         if exch == "NSE" and inst in ("EQUITY", "ETF") and _g(row, "series").upper() in ("EQ", "BE", ""):
-            if sym not in eq_all or _g(row, "series").upper() == "EQ":
-                eq_all[sym] = {"seg": "NSE_EQ", "sid": sid, "group": "ETF" if sym in ETFS else "STOCK",
-                               "underlying": sym, "kind": "EQ", "symbol": sym, "lot": _lot(row)}
+            # Compact master: the ticker is SEM_TRADING_SYMBOL. Detailed master: SYMBOL_NAME is the company
+            # name ("RELIANCE INDUSTRIES LTD") and the ticker is UNDERLYING_SYMBOL, so register both.
+            for tk in {sym, (row.get("UNDERLYING_SYMBOL") or "").strip().upper()} - {""}:
+                if tk not in eq_all or _g(row, "series").upper() == "EQ":
+                    eq_all[tk] = {"seg": "NSE_EQ", "sid": sid, "group": "ETF" if tk in ETFS else "STOCK",
+                                  "underlying": tk, "kind": "EQ", "symbol": tk, "lot": _lot(row)}
         elif exch == "MCX" and inst == "FUTCOM":
             und = (_g(row, "und") or _head(sym)).upper()
             exp = _g(row, "expiry")[:10]

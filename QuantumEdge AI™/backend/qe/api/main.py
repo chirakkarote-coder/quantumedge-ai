@@ -159,7 +159,12 @@ class Runner:
             platform = Platform(cfg, load_universe(sdir), d, bus=self.bus, deterministic_seed=None,
                                 allow_synthetic=bool(load_manifest(sdir).get("simulated")))
             self.feed = {}
-            events = follow_session(sdir, stop=self.stop_flag.is_set, stats=self.feed)
+            import itertools
+            from ..p01_acquisition.morning import morning_prefix
+            # From 09:15: DhanHQ minute candles before the first recording, then earlier recordings
+            # of today, then the live session (catch-up mode: no strategy on old bars).
+            events = itertools.chain(morning_prefix(DATA_DIR, sdir, d, ENV_FILE, stats=self.feed),
+                                     follow_session(sdir, stop=self.stop_flag.is_set, stats=self.feed))
             label = f"LIVE: following DhanHQ recording {sdir.name}"
             req.speed = 0
         else:
@@ -349,6 +354,8 @@ def feed() -> dict:
         "catchup_pct": round(100 * done / total, 1) if total else None,
         "skipped_old": f.get("skipped", 0),
         "recorder_kb_per_s": rec, "session": f.get("session"),
+        "backfill": {**(f.get("backfill") or {}),
+                     "from_ist": ist_iso(f["backfill"]["from_ms"]) if (f.get("backfill") or {}).get("from_ms") else None},
         "dhan_rest": dhan_credentials.rest_stats(),
     }
 
@@ -577,6 +584,15 @@ def options_ep(underlying: str) -> dict:
         u = underlying.upper()
         chains = [views.options_analytics(ch, p.now_ms) for (cu, _e), ch in sorted(p.cvmd.chains.items()) if cu == u]
         return {"underlying": u, "chains": chains}
+
+
+@app.get("/api/pcr/{underlying}")
+def pcr_ep(underlying: str, expiry: str | None = None, interval_s: int = 0) -> dict:
+    """PCR at every option-chain snapshot (about every 3 s per expiry cycle), or resampled."""
+    from ..analytics.chain_history import PCR_INTERVALS_S
+    if interval_s not in PCR_INTERVALS_S:
+        raise HTTPException(400, f"interval_s must be one of {PCR_INTERVALS_S}")
+    return chain_history.pcr_view(underlying.upper(), expiry, interval_s)
 
 
 @app.get("/api/options_history/{underlying}")
@@ -948,9 +964,9 @@ def context_markets() -> dict:
 
 
 @app.get("/api/context/news")
-def context_news(topic: str | None = None) -> dict:
-    """RSS headlines (headline and link only)."""
-    return context.news_view(topic)
+def context_news(topic: str | None = None, region: str | None = None, limit: int = 60) -> dict:
+    """RSS headlines (headline and link only), with keyword tone tags; region = India or Global."""
+    return context.news_view(topic, max(1, min(limit, 200)), region)
 
 
 @app.get("/api/context/calendar")

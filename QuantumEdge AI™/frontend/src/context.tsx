@@ -145,31 +145,53 @@ export function GiftNiftyUnavailable() {
   return <Unavailable status="NO PERMITTED SOURCE" title="GIFT NIFTY" needs="A permitted machine-readable feed from NSE IX or an authorised vendor. No free licensed source was found; websites that display it are not a licensed source." phase="when a licensed feed is chosen" />;
 }
 
-/* ---------- News headlines (RSS) ---------- */
-const TOPICS = ["All", "Indian market", "Policy", "Global", "Commodities"];
+/* ---------- News headlines (RSS): India and Global side by side, tone heatmap ---------- */
+const TONES = ["STRONG BULLISH", "BULLISH", "NEUTRAL", "BEARISH", "STRONG BEARISH"];
+const TONE_CLS: Record<string, string> = { "STRONG BULLISH": "t-sbull", BULLISH: "t-bull", NEUTRAL: "t-neu", BEARISH: "t-bear", "STRONG BEARISH": "t-sbear" };
+export const ToneBadge = ({ t }: { t?: string }) => t ? <span className={`tone ${TONE_CLS[t] ?? ""}`}>{t.toLowerCase()}</span> : null;
 
-export function NewsPanel({ limit = 40 }: { limit?: number }) {
-  const [topic, setTopic] = useState("All");
-  const { data } = usePoll<any>(`/api/context/news${topic === "All" ? "" : `?topic=${encodeURIComponent(topic)}`}`, 60000);
-  const items = (data?.items ?? []).slice(0, limit);
-  const down = (data?.feeds ?? []).filter((f: any) => f.ok === false);
+function ToneHeat({ items }: { items: any[] }) {
+  const n = items.length || 1;
+  const counts = TONES.map((t) => items.filter((h) => h.tone === t).length);
+  const net = items.reduce((a, h) => a + (h.tone_score ?? 0), 0);
   return (
-    <Card title="Market headlines" className="span2" right={<Badge kind="info">RSS · headline and link only</Badge>}>
-      <nav className="subtabs inline" aria-label="News topics">
-        {TOPICS.map((t) => <button key={t} className={t === topic ? "on" : ""} onClick={() => setTopic(t)}>{t}</button>)}
-      </nav>
-      {!data ? <Empty>Loading…</Empty> : !items.length ? <Empty>No headlines yet. Feeds are fetched every 5 minutes; check Administration › Context Data Sources if this stays empty.</Empty> :
+    <div>
+      <div className="toneheat" role="img" aria-label={TONES.map((t, i) => `${t} ${counts[i]}`).join(", ")}>
+        {TONES.map((t, i) => counts[i] > 0 && <span key={t} className={TONE_CLS[t]} style={{ flex: counts[i] / n }} title={`${t}: ${counts[i]}`}>{counts[i]}</span>)}
+      </div>
+      <p className="small muted">{TONES.map((t, i) => `${t.toLowerCase()} ${counts[i]}`).join(" · ")} · net word score {net > 0 ? "+" : ""}{net}</p>
+    </div>
+  );
+}
+
+function NewsColumn({ region, limit }: { region: string; limit: number }) {
+  const { data } = usePoll<any>(`/api/context/news?region=${region}&limit=${limit}`, 60000);
+  const items = data?.items ?? [];
+  return (
+    <Card title={region === "India" ? "🇮🇳 India news" : "🌐 Global news"} right={<span className="small muted">{items.length} headlines</span>}>
+      {!data ? <Empty>Loading…</Empty> : !items.length ? <Empty>No headlines yet. Feeds are fetched every 5 minutes; check Administration › Context Data Sources if this stays empty.</Empty> : <>
+        <ToneHeat items={items} />
         <ul className="news">
           {items.map((h: any, i: number) => (
-            <li key={i}>
-              <a href={h.link} target="_blank" rel="noopener noreferrer">{h.title}</a>
-              <span className="small muted"> · {h.publisher} · {h.published_ms ? `${istDateTime(h.published_ms)} IST` : "time not given"} · via {h.feed_label}</span>
+            <li key={i} className={`tone-row ${TONE_CLS[h.tone] ?? ""}`} title={h.tone_words?.length ? `Words: ${h.tone_words.join(", ")}` : "No direction words"}>
+              <ToneBadge t={h.tone} /> <a href={h.link} target="_blank" rel="noopener noreferrer">{h.title}</a>
+              <span className="small muted"> · {h.publisher} · {h.published_ms ? `${istDateTime(h.published_ms)} IST` : "time not given"}</span>
             </li>
           ))}
-        </ul>}
-      {down.length > 0 && <p className="small muted">Feeds not answering: {down.map((f: any) => `${f.label} (${f.detail})`).join("; ")}.</p>}
-      <p className="small muted">{data?.licence} {data?.rule}</p>
+        </ul></>}
     </Card>
+  );
+}
+
+export function NewsPanel({ limit = 40 }: { limit?: number }) {
+  const { data } = usePoll<any>("/api/context/news?limit=1", 60000);
+  const down = (data?.feeds ?? []).filter((f: any) => f.ok === false);
+  return (
+    <div className="grid two">
+      <NewsColumn region="India" limit={limit} />
+      <NewsColumn region="Global" limit={limit} />
+      <p className="small muted span2">{down.length > 0 && <>Feeds not answering: {down.map((f: any) => `${f.label} (${f.detail})`).join("; ")}. </>}{data?.licence} {data?.rule} Colours run from strong bullish (green) to strong bearish (red); hover a headline to see the words that set its tone.</p>
+    </div>
   );
 }
 
@@ -192,6 +214,11 @@ export function EconomicCalendar({ upcomingOnly }: { upcomingOnly?: boolean }) {
           { k: "event", label: "Event" },
           { k: "status", label: "When", r: (e) => e.status === "TODAY" ? <Badge kind="warn">TODAY</Badge> : e.status === "PAST" ? <Badge kind="muted">PAST</Badge> : `in ${e.days_away} d` },
           { k: "cons", label: "Expected", r: () => <span className="small muted" title="CONSENSUS UNAVAILABLE: no free permitted source">N/A</span> },
+          { k: "rem", label: "Remarks (latest after the date)", r: (e) => e.status === "UPCOMING" ? <span className="small muted">—</span>
+            : !e.remarks ? <span className="small muted">—</span>
+            : e.remarks.ok === false ? <span className="small muted">Headlines unavailable ({e.remarks.detail})</span>
+            : !e.remarks.items.length ? <span className="small muted">{e.remarks.detail ?? "No headlines about it yet."}</span>
+            : <ul className="remarks">{e.remarks.items.map((h: any, i: number) => <li key={i}><ToneBadge t={h.tone} /> <a href={h.link} target="_blank" rel="noopener noreferrer">{h.title}</a> <span className="small muted">{h.publisher} · {h.published_ms ? istDateTime(h.published_ms) : ""}</span></li>)}</ul> },
           { k: "src", label: "Source", r: (e) => <a href={e.source_url} target="_blank" rel="noopener noreferrer" title={e.source_note ?? ""}>{e.source}{e.source_type === "SECONDARY" ? " (secondary)" : ""}</a> },
         ]} rows={rows} />}
       <p className="small muted">Dates are copied from each official page and were last checked on the date shown in the file. Sources say dates can change. Expected (consensus) values are not available from a free permitted source, so none are shown. {data?.rule}</p>

@@ -223,3 +223,12 @@ def test_rest_board_fills_tables_from_quotes(tmp_path):
     assert m["breadth"]["advances"] == 1 and m["breadth"]["declines"] == 1
     assert next(r for r in m["mcx"] if r["symbol"] == "GOLD")["prev_close"] == 130500.0
     assert svc.get()[0] is b                      # cached
+
+
+def test_scan_master_detailed_format_uses_ticker():
+    """Detailed master: SYMBOL_NAME is the company name, the ticker is UNDERLYING_SYMBOL (seen on 4 Dec)."""
+    hdr = "EXCH_ID,SEGMENT,SECURITY_ID,INSTRUMENT,UNDERLYING_SYMBOL,SYMBOL_NAME,SERIES,LOT_SIZE\n"
+    rows = ["NSE,E,2885,EQUITY,RELIANCE,RELIANCE INDUSTRIES LTD,EQ,1", "NSE,E,10576,EQUITY,NIFTYBEES,NIPPON INDIA ETF NIFTY BEES,EQ,1"]
+    cat = X.scan_master(hdr + "\n".join(rows) + "\n", TODAY)
+    assert cat.eq["RELIANCE"]["sid"] == "2885" and cat.eq["NIFTYBEES"]["group"] == "ETF"
+    assert "RELIANCE" not in cat.missing.get("NIFTY 50 stocks", [])

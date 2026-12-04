@@ -46,7 +46,7 @@ const NAV: Section[] = [
     { name: "Stocks, ETFs & Commodities", view: () => <MarketsBoard /> },
     { name: "Market Breadth", view: () => <div className="grid two"><BreadthCard /></div> },
     { name: "Economic Calendar", view: () => <EconomicCalendar /> },
-    { name: "News Intelligence", view: () => stack(<NewsPanel />, <div className="grid two"><Unavailable className="span2" status="NEEDS AI MODEL" title="Headline tagging and sentiment scoring" needs="A validated NLP model. Headlines are shown as links only and are never scored." phase="Phase 3" /></div>) },
+    { name: "News Intelligence", view: () => stack(<NewsPanel />, <div className="grid two"><Unavailable className="span2" status="NEEDS AI MODEL" title="Model-based sentiment scoring" needs="A validated NLP model. The tone colours above come from a fixed keyword list, not a model." phase="Phase 3" /></div>) },
     { name: "Sentiment Engine", view: () => <SentimentView /> },
     { name: "Intermarket Intelligence", view: () => <Intermarket /> },
   ] },

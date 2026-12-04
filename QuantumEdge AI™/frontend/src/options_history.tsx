@@ -1,7 +1,7 @@
 /* Options panels built on this run's option-chain history (display only):
  * OI change and build-up by strike, unusual volume, PCR through the day, ATM IV and term structure. */
-import React from "react";
-import { fmt, usePoll } from "./api";
+import React, { useState } from "react";
+import { fmt, istTime, usePoll } from "./api";
 import { LineChart, timeFmt } from "./charts";
 import { Badge, Card, Empty, Unavailable } from "./ui";
 import { SortTable } from "./board";
@@ -52,6 +52,33 @@ export function UnusualVolumePanel({ u, expiry }: { u: string; expiry?: string }
             { k: "multiple", label: "Multiple", num: true, r: (r) => `${fmt(r.multiple, 1)}×` },
           ]} />}
       {uv.rule && <p className="small muted">{uv.rule}</p>}
+    </Card>
+  );
+}
+
+const PCR_IV: [number, string][] = [[0, "Every snapshot"], [15, "15 s"], [30, "30 s"], [60, "1 min"], [180, "3 min"], [300, "5 min"], [900, "15 min"]];
+
+/** PCR at every option-chain snapshot (as often as DhanHQ allows), shown at the interval picked. */
+export function PcrLivePanel({ u, expiry }: { u: string; expiry?: string }) {
+  const [iv, setIv] = useState(0);
+  const [ex, setEx] = useState<string | undefined>(expiry);
+  const q = `/api/pcr/${u}?interval_s=${iv}${ex ?? expiry ? `&expiry=${ex ?? expiry}` : ""}`;
+  const { data: p } = usePoll<any>(q, 3000);
+  if (!p?.available) return <Pending title="PCR (live, every snapshot)" h={p} className="span2" />;
+  const last = p.last ?? {};
+  return (
+    <Card title={`PCR (live) · ${u} ${p.expiry}`} className="span2" right={<span className="small">
+      PCR (OI) <b>{fmt(last.pcr_oi, 3)}</b> · PCR (vol) <b>{fmt(last.pcr_vol, 3)}</b> at {istTime(last.t)} IST</span>}>
+      <div className="subtabs inline">
+        {PCR_IV.map(([s, l]) => <button key={s} className={iv === s ? "on" : ""} onClick={() => setIv(s)}>{l}</button>)}
+        {p.expiries.length > 1 && <span className="small muted"> · expiry </span>}
+        {p.expiries.length > 1 && p.expiries.map((e: string) => <button key={e} className={p.expiry === e ? "on" : ""} onClick={() => setEx(e)}>{e}</button>)}
+      </div>
+      <LineChart height={220} xFmt={timeFmt} yFmt={(v) => fmt(v, 2)} refs={[{ y: 1, label: "1.0", color: "var(--muted)" } as any]} series={[
+        { name: "PCR (OI)", color: "var(--c2)", points: p.points.filter((x: any) => x.pcr_oi != null).map((x: any) => ({ x: x.t, y: x.pcr_oi })) },
+        { name: "PCR (volume)", color: "var(--c5)", points: p.points.filter((x: any) => x.pcr_vol != null).map((x: any) => ({ x: x.t, y: x.pcr_vol })) },
+      ]} />
+      <p className="small muted">{p.snapshots} snapshots, one about every {fmt(p.median_gap_s, 0)} s for this expiry (DhanHQ allows one option-chain call every 3 s, shared across expiries). Before the app caught up with the morning, one snapshot a minute is kept. {p.note}</p>
     </Card>
   );
 }

@@ -65,13 +65,26 @@ def _f(x: Any) -> float | None:
         return None
 
 
+IST_SKEW_MS = 19_800_000          # 5 h 30 m
+
+
+def _exchange_ms(rec: dict[str, Any]) -> int:
+    """The recorder's last-trade time. Recordings made while it assumed DhanHQ sends IST wall-clock
+    seconds came out exactly 5 h 30 m early on Manoj's account (4 Dec 2026); that skew is undone here."""
+    recv = int(rec["receive_ms"])
+    ex = int(rec.get("exchange_ms") or recv)
+    if abs((recv - ex) - IST_SKEW_MS) < 15 * 60_000:
+        ex += IST_SKEW_MS
+    return ex
+
+
 def observation_from_record(rec: dict[str, Any], simulated: bool = False) -> Observation:
     prov = Provenance(rec.get("provenance", "REAL"))
     if simulated:
         prov = Provenance.SYNTHETIC   # never let simulated data pass as REAL
     return Observation(
         instrument_id=rec["instrument_id"],
-        exchange_ms=int(rec.get("exchange_ms") or rec["receive_ms"]),
+        exchange_ms=_exchange_ms(rec),
         receive_ms=int(rec["receive_ms"]),
         process_ms=int(rec.get("process_ms") or rec["receive_ms"]),
         ltp=_f(rec.get("ltp")), bid=_f(rec.get("bid")), ask=_f(rec.get("ask")),

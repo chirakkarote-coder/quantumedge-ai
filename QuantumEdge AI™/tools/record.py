@@ -18,6 +18,9 @@ if not (SRC / "qe_recorder").is_dir():
 sys.path.insert(0, str(SRC))
 os.chdir(APP)                                   # the recorder reads .env from the current folder
 os.environ.setdefault("QE_DATA_DIR", str(APP / "data"))
+# DhanHQ sends last-trade time as a real UTC epoch on this account: with the recorder's IST
+# wall-clock reading every trade time came out 5 h 30 m early (measured 4 Dec 2026).
+os.environ.setdefault("QE_LTT_IST_WALLCLOCK", "false")
 
 from qe_recorder.cli import main  # noqa: E402
 

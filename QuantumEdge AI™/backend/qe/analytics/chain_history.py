@@ -48,14 +48,44 @@ def buildup(d_price: float | None, d_oi: float | None) -> str | None:
     return "SHORT COVERING" if d_price > 0 else "LONG UNWINDING" if d_price < 0 else "OI CUT, PRICE FLAT"
 
 
+PCR_KEEP = 6000            # every snapshot's PCR (DhanHQ allows one chain call per 3 s): a full day per expiry
+PCR_INTERVALS_S = (0, 15, 30, 60, 180, 300, 900)
+
+
 class ChainHistory:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.data: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.pcr: dict[tuple[str, str], list[dict[str, Any]]] = {}     # one point per snapshot, not thinned
 
     def reset(self) -> None:
         with self.lock:
             self.data.clear()
+            self.pcr.clear()
+
+    def pcr_view(self, u: str, expiry: str | None = None, interval_s: int = 0) -> dict[str, Any]:
+        """PCR at every option-chain snapshot, or the last value in each interval (0 = every snapshot)."""
+        with self.lock:
+            keys = sorted(k for k in self.pcr if k[0] == u)
+            if not keys:
+                return {"underlying": u, "available": False, "points": [], "expiries": [],
+                        "note": "No option chain snapshots in this run yet.", "decision_use": False}
+            exp = expiry if (u, expiry) in self.pcr else keys[0][1]
+            pts = list(self.pcr[(u, exp)])
+            expiries = [e for _u, e in keys]
+        if interval_s:
+            b: dict[int, dict] = {}
+            for x in pts:
+                b[x["t"] // (interval_s * 1000)] = x
+            out = [{**x, "t": k * interval_s * 1000} for k, x in sorted(b.items())]
+        else:
+            out = pts
+        gaps = [b["t"] - a["t"] for a, b in zip(pts, pts[1:])]
+        return {"underlying": u, "expiry": exp, "expiries": expiries, "available": True, "interval_s": interval_s,
+                "points": out, "snapshots": len(pts),
+                "median_gap_s": round(statistics.median(gaps) / 1000, 1) if gaps else None,
+                "last": pts[-1], "decision_use": False,
+                "note": "PCR (OI) = total put OI / total call OI across the chain DhanHQ returns; PCR (volume) likewise."}
 
     def add(self, snap) -> None:  # noqa: ANN001
         if not snap.rows:
@@ -64,6 +94,11 @@ class ChainHistory:
         with self.lock:
             xs = self.data.setdefault(key, [])
             s = _summ(snap)
+            ps = self.pcr.setdefault(key, [])
+            if not ps or s["t"] > ps[-1]["t"]:
+                ps.append({"t": s["t"], "pcr_oi": s["pcr_oi"], "pcr_vol": s["pcr_vol"], "spot": s["spot"]})
+                if len(ps) > PCR_KEEP:
+                    del ps[: len(ps) - PCR_KEEP]
             if len(xs) >= 2 and xs[-1]["t"] - xs[-2]["t"] < SAMPLE_MS:
                 xs[-1] = s                                # the newest point is still inside its minute: refresh it
             else:

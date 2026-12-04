@@ -4,9 +4,9 @@ import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavail
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { AuditView, Legs, PnlChart, RealtimeCheck, pickFeatured } from "./views";
-import { DhanLastPrices, GlobalMarkets, OtherIndices, UsYields } from "./context";
+import { DhanLastPrices, GlobalMarkets, OtherIndices, Spark, UsYields } from "./context";
 import { BreadthCard } from "./board";
-import { IvHistoryPanel, OiChangePanel, PcrHistoryPanel, UnusualVolumePanel } from "./options_history";
+import { IvHistoryPanel, OiChangePanel, PcrHistoryPanel, PcrLivePanel, UnusualVolumePanel } from "./options_history";
 
 export const UNDERLYINGS = ["NIFTY", "BANKNIFTY"];
 export type Go = (section: string, item: string) => void;
@@ -250,13 +250,15 @@ export function IndianMarkets({ focus }: { focus: string }) {
       <Card title="NIFTY and BANK NIFTY" className="span2">
         <Table cols={[
           { k: "u", label: "Index" },
-          { k: "spot", label: "Spot", num: true, r: (x) => fmt(x.c.close, 1) }, { k: "fut", label: "Futures", num: true, r: (x) => fmt(x.c.fut_close, 1) },
+          { k: "spot", label: "Spot", num: true, r: (x) => fmt(x.q?.ltp ?? x.c.close, 1) }, { k: "fut", label: "Futures", num: true, r: (x) => fmt(x.fq?.ltp ?? x.c.fut_close, 1) },
           { k: "basis", label: "Basis", num: true, r: (x) => fmt(x.c.basis, 1) }, { k: "vwap", label: "VWAP", num: true, r: (x) => fmt(x.c.vwap, 1) },
           { k: "atr", label: "ATR 14", num: true, r: (x) => fmt(x.c.atr, 1) }, { k: "rvol", label: "Rel. volume", num: true, r: (x) => fmt(x.c.rvol, 2) },
           { k: "bu", label: "Futures OI build-up", r: (x) => x.c.buildup?.replace(/_/g, " ") ?? "—" },
-          { k: "reg", label: "Regime", r: (x) => x.r ? `${x.r.regime_ref} ${x.r.regime_name}` : "—" },
+          { k: "reg", label: "Regime", r: (x) => x.r?.regime_ref != null ? `${x.r.regime_ref} ${x.r.regime_name}` : <span className="muted small">{x.r ? "warming up (needs more 5-minute bars)" : "—"}</span> },
           { k: "src", label: "Source", r: (x) => <Prov p={x.p} /> },
-        ]} rows={UNDERLYINGS.map((u) => ({ u, c: mk?.features?.[u]?.ctx ?? {}, r: rg?.regime?.[u], p: mk?.features?.[u]?.provenance }))} />
+        ]} rows={UNDERLYINGS.map((u) => ({ u, c: mk?.features?.[u]?.ctx ?? {}, r: rg?.regime?.[u], p: mk?.features?.[u]?.provenance,
+               q: (mk?.quotes ?? []).find((q: any) => q.instrument_id === `NSE_IDX_${u}`),
+               fq: (mk?.quotes ?? []).find((q: any) => q.instrument_id?.startsWith(`NSE_FUT_${u}_`)) }))} />
       </Card>
       <Card title={`${focus} · price chart`} className="span2"><PriceChart underlying={focus} forecasts={rg?.forecasts?.[focus]} /></Card>
       <DhanLastPrices />
@@ -429,6 +431,7 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
           <p className="small muted span2">Greeks are Black-76 on the futures with the chain IV ({missing("delta") ? "not supplied by the feed" : "as supplied or derived"}).</p>
         </>}
         {sub === "PCR Analytics" && <>
+          <PcrLivePanel u={u} expiry={ch.expiry} />
           <Card title="Put–call ratios by expiry" className="span2">
             <Table dense cols={[{ k: "expiry", label: "Expiry" }, { k: "pcr_oi", label: "PCR (OI)", num: true, r: (c) => fmt(c.pcr_oi, 3) }, { k: "pcr_volume", label: "PCR (volume)", num: true, r: (c) => fmt(c.pcr_volume, 3) },
               { k: "oi", label: "CE / PE OI", num: true, r: (c) => `${fmt(c.totals.oi_ce, 0)} / ${fmt(c.totals.oi_pe, 0)}` }]} rows={data.chains} />
@@ -626,16 +629,32 @@ const IND_GROUPS: [string, [string, string, number][]][] = [
   ["Volume", [["vwap", "VWAP (futures volume)", 1], ["volume", "Futures volume (bar)", 0]]],
 ];
 export function IndicatorExplorer({ focus }: { focus: string }) {
-  const { data: ind } = usePoll<any>(`/api/indicators/${focus}`, 5000);
+  const [tf, setTf] = useState(1);
+  const { data: ind } = usePoll<any>(`/api/indicators/${focus}?tf=${tf}`, 5000);
   const { data: mk } = usePoll<any>("/api/market", 5000);
   const c = mk?.features?.[focus]?.ctx ?? {};
   const n = (ind?.t?.length ?? 0) - 1;
-  const v = (k: string) => (n >= 0 ? ind?.[k]?.[n] : null);
+  const v = (k: string) => { for (let i = n; i >= 0; i--) { const x = ind?.[k]?.[i]; if (x != null) return x; } return null; };
+  const at = (k: string) => { for (let i = n; i >= 0; i--) if (ind?.[k]?.[i] != null) return ind.t[i]; return null; };
+  const hist = (k: string) => ((ind?.[k] ?? []) as (number | null)[]).slice(-60).filter((x) => x != null) as number[];
+  const bars = n + 1;
   return (
     <div className="grid two">
+      <Card title={`Indicators · ${focus}`} className="span2" right={<span className="subtabs inline">{[1, 5, 15].map((m) => <button key={m} className={tf === m ? "on" : ""} onClick={() => setTf(m)}>{m} min</button>)}</span>}>
+        <p className="small muted">{bars > 0 ? `${bars} closed ${tf}-minute bars, last ${istTime(ind?.t?.[n])} IST. Values are from the last closed bar; the line shows the last 60 bars.` : `No closed ${tf}-minute bars yet.`} An indicator shows "warming up" until it has enough bars (EMA 50 needs 50, MACD 35, ADX 28).</p>
+      </Card>
       {IND_GROUPS.map(([g, items]) => (
         <Card key={g} title={`${g} · ${focus}`}>
-          <Table dense cols={[{ k: "n", label: "Indicator" }, { k: "v", label: "Latest (5 m)", num: true }]} rows={items.map(([k, name, d]) => ({ n: name, v: k === "supertrend" ? (v(k) == null ? "—" : v(k) > 0 ? "UP" : "DOWN") : fmt(v(k), d) }))} />
+          <Table dense cols={[{ k: "n", label: "Indicator" }, { k: "v", label: `Latest (${tf} m)`, num: true }, { k: "s", label: "Last 60 bars", r: (x) => x.s }, { k: "t", label: "At", r: (x) => x.t }]}
+            rows={items.map(([k, name, d]) => {
+              const x = v(k);
+              return {
+                n: name,
+                v: x == null ? <span className="muted small">warming up</span> : k === "supertrend" ? (x > 0 ? "UP" : "DOWN") : fmt(x, d),
+                s: <Spark pts={hist(k)} w={110} h={22} />,
+                t: <span className="small muted">{at(k) ? istTime(at(k)) : ""}</span>,
+              };
+            })} />
         </Card>
       ))}
       <Card title={`Market structure and options · ${focus}`}>

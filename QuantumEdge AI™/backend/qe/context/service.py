@@ -7,7 +7,9 @@ served to the browser for display; it is never a decision input.
 from __future__ import annotations
 
 import logging
+import re
 import threading
+import urllib.parse
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +23,8 @@ from .sources import (FRED_LICENCE, FRED_SERIES, INTERVALS_S, RSS_FEEDS, RSS_LIC
 
 log = logging.getLogger("qe.context")
 IST = timezone(timedelta(hours=5, minutes=30))
+_GN_REMARK = "https://news.google.com/rss/search?hl=en-IN&gl=IN&ceid=IN:en&q="
+REMARK_QUERY = {"Central bank": "decision", "Inflation": "data", "Growth": "data"}
 CALENDAR_FILE = Path(__file__).resolve().parents[2] / "config" / "economic_calendar.yaml"
 
 
@@ -46,6 +50,10 @@ def freshness(age_ms: int | None, expected_s: float, stated_delay_min: int | Non
     return "FRESH" if age_ms <= limit else "STALE"
 
 
+REGION = {"Indian market": "India", "Policy": "India", "Global": "Global", "Commodities": "Global"}
+REMARK_TTL_S = 900
+
+
 class ContextService:
     def __init__(self, env: Callable[[str], str | None], get: Callable[..., bytes] = F.http_get,
                  calendar_file: Path = CALENDAR_FILE, pause: Callable[[float], None] = time.sleep) -> None:
@@ -57,10 +65,11 @@ class ContextService:
         self.markets: dict[str, dict[str, Any]] = {}
         self.yields: dict[str, dict[str, Any]] = {}
         self.headlines: list[dict[str, Any]] = []
+        self.remarks: dict[str, dict[str, Any]] = {}       # calendar event key -> latest headlines after it
         self.status: dict[str, dict[str, Any]] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._due = {"yahoo": 0.0, "fred": 0.0, "rss": 0.0}
+        self._due = {"yahoo": 0.0, "fred": 0.0, "rss": 0.0, "remarks": 0.0}
 
     # ---- lifecycle ----------------------------------------------------------
     def start(self) -> None:
@@ -81,9 +90,10 @@ class ContextService:
     def _loop(self) -> None:
         while not self._stop.is_set():
             now = time.monotonic()
-            for k, fn in (("yahoo", self.poll_yahoo), ("fred", self.poll_fred), ("rss", self.poll_rss)):
+            for k, fn in (("yahoo", self.poll_yahoo), ("fred", self.poll_fred), ("rss", self.poll_rss),
+                          ("remarks", self.poll_remarks)):
                 if now >= self._due[k]:
-                    self._due[k] = now + INTERVALS_S[k]
+                    self._due[k] = now + INTERVALS_S.get(k, REMARK_TTL_S)
                     try:
                         fn()
                     except Exception as e:   # one bad source never stops the others
@@ -157,6 +167,29 @@ class ContextService:
             with self.lock:
                 self.headlines = F.dedupe_headlines(items)[:200]
 
+    def poll_remarks(self, today: date | None = None) -> None:
+        """For calendar events that have started (today or the last 3 days), the latest news
+        headlines that mention them, as remarks. Headlines are reports, not the official result."""
+        today = today or datetime.now(IST).date()
+        for ev in self.calendar_view(today, with_remarks=False).get("events", []):
+            if ev["status"] == "UPCOMING" or self._stop.is_set():
+                continue
+            key = f'{ev["date"]}|{ev["country"]}|{ev["event"]}'
+            q = REMARK_QUERY.get(ev.get("category") or "", "") + " " + re.sub(r"\(.*?\)", "", ev["event"])
+            q = " ".join(q.split()) + {"IN": " India", "US": " US", "EA": " euro area"}.get(ev.get("country") or "", "")
+            url = _GN_REMARK + urllib.parse.quote_plus(q)
+            try:
+                got = F.parse_rss(self.get(url, accept="application/rss+xml, application/xml"), "gn_remark", "Google News", "Remark")
+            except Exception as e:  # noqa: BLE001
+                self.remarks[key] = {"ok": False, "detail": type(e).__name__, "checked_ms": _now_ms(), "items": []}
+                continue
+            start = int(datetime.fromisoformat(ev["date"]).replace(tzinfo=IST).timestamp() * 1000)
+            items = sorted((h for h in got if (h.get("published_ms") or 0) >= start),
+                           key=lambda h: -(h.get("published_ms") or 0))[:3]
+            self.remarks[key] = {"ok": True, "checked_ms": _now_ms(), "query": q,
+                                 "items": [{**h, **F.headline_tone(h["title"])} for h in items]}
+            self.pause(1.0)
+
     # ---- views ---------------------------------------------------------------
     def markets_view(self) -> dict[str, Any]:
         now = _now_ms()
@@ -203,16 +236,20 @@ class ContextService:
                 "licence": {"yahoo": YAHOO_LICENCE, "fred": FRED_LICENCE},
                 "rule": "CONTEXT ONLY: never used by the regime, strategy, risk or supervisor services."}
 
-    def news_view(self, topic: str | None = None, limit: int = 60) -> dict[str, Any]:
+    def news_view(self, topic: str | None = None, limit: int = 60, region: str | None = None) -> dict[str, Any]:
         with self.lock:
-            items = [h for h in self.headlines if not topic or h["topic"] == topic][:limit]
+            items = [h for h in self.headlines if (not topic or h["topic"] == topic)
+                     and (not region or REGION.get(h["topic"], "Global") == region)][:limit]
+        items = [{**h, "region": REGION.get(h["topic"], "Global"), **F.headline_tone(h["title"])} for h in items]
         feeds = [{"id": fid, "label": label, "topic": t, **{k: v for k, v in self.status.get(f"rss:{fid}", {}).items()
                                                             if k in ("ok", "detail", "last_ok_ms", "checked_ms")}}
                  for fid, label, _u, t in RSS_FEEDS]
         return {"now_ms": _now_ms(), "items": items, "feeds": feeds, "licence": RSS_LICENCE,
-                "rule": "Headlines and links only. No sentiment score: no validated model exists."}
+                "rule": "Headlines and links only. Tone is keyword tagging of the headline's own direction words "
+                        "(a fixed, visible word list), not a validated sentiment model and not market impact.",
+                "tones": F.TONES}
 
-    def calendar_view(self, today: date | None = None, days_back: int = 3) -> dict[str, Any]:
+    def calendar_view(self, today: date | None = None, days_back: int = 3, with_remarks: bool = True) -> dict[str, Any]:
         today = today or datetime.now(IST).date()
         try:
             data = yaml.safe_load(self.calendar_file.read_text(encoding="utf-8")) or {}
@@ -235,10 +272,18 @@ class ContextService:
                         "expected": None, "actual": None, "consensus_status": "CONSENSUS UNAVAILABLE",
                         "days_away": (d0 - today).days, "status": ("TODAY" if d0 <= today <= d1 else
                                                                    "PAST" if d1 < today else "UPCOMING")})
+        if with_remarks:
+            for e in out:
+                r = self.remarks.get(f'{e["date"]}|{e["country"]}|{e["event"]}')
+                e["remarks"] = r
+                if e["status"] != "UPCOMING" and r is None:
+                    e["remarks"] = {"ok": None, "items": [], "detail": "Fetching the latest headlines…"}
         out.sort(key=lambda e: (e["date"], e["country"] or ""))
         return {"today": today.isoformat(), "events": out,
                 "sources": {k: {kk: (str(vv) if kk == "checked" else vv) for kk, vv in v.items()} for k, v in sources.items()},
-                "rule": "Official schedules only. Expected values are not available from a free permitted source."}
+                "rule": "Official schedules only. Expected values are not available from a free permitted source. "
+                        "Once an event starts, Remarks show the latest news headlines about it (Google News, links only, "
+                        "refreshed every 15 minutes); they are press reports, so check the official source for the result."}
 
     def sources_view(self) -> dict[str, Any]:
         rows = []

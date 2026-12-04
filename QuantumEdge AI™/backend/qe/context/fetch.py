@@ -122,3 +122,32 @@ def dedupe_headlines(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         seen.add(k)
         out.append(it)
     return out
+
+
+# ---- headline tone (keyword tagging, display only) ---------------------------------
+# Not a sentiment model: a fixed, visible word list that tags the direction words a
+# headline uses. It reads the headline's own wording, not the market impact (for example
+# "crude oil surges" is tagged bullish although it can weigh on Indian stocks).
+_BULL = {"surge": 2, "surges": 2, "soar": 2, "soars": 2, "skyrocket": 2, "record high": 2, "all-time high": 2,
+         "rally": 2, "rallies": 2, "boom": 2, "jumps": 1, "jump": 1, "gains": 1, "gain": 1, "rises": 1, "rise": 1,
+         "climbs": 1, "climb": 1, "up": 1, "higher": 1, "advances": 1, "rebound": 1, "rebounds": 1, "recovers": 1,
+         "upgrade": 1, "beats": 1, "strong": 1, "bullish": 2, "inflows": 1, "rate cut": 1, "cuts rates": 1, "green": 1}
+_BEAR = {"crash": 2, "crashes": 2, "plunge": 2, "plunges": 2, "tumble": 2, "tumbles": 2, "collapse": 2, "rout": 2,
+         "selloff": 2, "sell-off": 2, "slump": 2, "slumps": 2, "bloodbath": 2, "falls": 1, "fall": 1, "drops": 1,
+         "drop": 1, "declines": 1, "decline": 1, "slips": 1, "slip": 1, "down": 1, "lower": 1, "losses": 1, "loss": 1,
+         "weak": 1, "downgrade": 1, "misses": 1, "bearish": 2, "outflows": 1, "rate hike": 1, "hikes rates": 1,
+         "red": 1, "fears": 1, "recession": 2, "slowdown": 1}
+TONES = ["STRONG BEARISH", "BEARISH", "NEUTRAL", "BULLISH", "STRONG BULLISH"]
+
+
+def headline_tone(title: str) -> dict[str, Any]:
+    t = " " + re.sub(r"[^a-z0-9\- ]+", " ", title.lower()) + " "
+    hits: list[str] = []
+    score = 0
+    for words, sign in ((_BULL, 1), (_BEAR, -1)):
+        for w, v in words.items():
+            if f" {w} " in t:
+                score += sign * v
+                hits.append(("+" if sign > 0 else "−") + w)
+    level = 4 if score >= 2 else 3 if score >= 1 else 0 if score <= -2 else 1 if score <= -1 else 2
+    return {"tone": TONES[level], "tone_score": score, "tone_words": hits}
