@@ -10,6 +10,7 @@ import {
   PositionSizing, ReleaseView, SafetyPanel, SecurityView, SentimentView, SystemHealth, TransitionMatrix, UNDERLYINGS,
 } from "./pages";
 import { IndicatorStudio } from "./studio";
+import { ScalpingEngine } from "./scalping";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
@@ -67,6 +68,7 @@ const NAV: Section[] = [
   { id: "strategy", n: "05", icon: "🎯", name: "Strategy Center", items: [
     { name: "Strategy Marketplace", view: () => <Marketplace /> },
     { name: "AI Strategy Selector", view: () => <StrategyWs sub="Decision" /> },
+    { name: "Scalping Engine", view: (c) => <ScalpingEngine focus={c.focus} /> },
     { name: "Strategy Evaluation", view: () => <StrategyWs sub="Calculation" /> },
     { name: "Strategy Comparison", view: () => stack(<StrategyWs sub="Candidates" />, <StrategyWs sub="Contract selection" />) },
     { name: "Strategy Builder", view: (c) => <StrategyBuilder focus={c.focus} /> },

@@ -586,6 +586,13 @@ def options_ep(underlying: str) -> dict:
         return {"underlying": u, "chains": chains}
 
 
+@app.get("/api/scalping/{underlying}")
+def scalping_ep(underlying: str) -> dict:
+    """Scalping identification (Manoj's top-10 spec): setups, score, permission, shadow outcomes. Display only."""
+    with runner.lock:
+        return {**runner.p().scalping.view(underlying.upper()), "decision_use": False}
+
+
 @app.get("/api/pcr/{underlying}")
 def pcr_ep(underlying: str, expiry: str | None = None, interval_s: int = 0) -> dict:
     """PCR at every option-chain snapshot (about every 3 s per expiry cycle), or resampled."""

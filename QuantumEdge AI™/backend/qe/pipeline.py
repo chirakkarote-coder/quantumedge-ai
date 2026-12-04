@@ -119,6 +119,8 @@ class Platform:
 
         self.now_ms = 0
         self.catching_up = False                  # live start mid-session: replaying the morning, no entries
+        from .p07_strategy.scalping import ScalpingEngine
+        self.scalping = ScalpingEngine()          # identification only (never orders); Manoj's scalping spec
         self.last_lock_check_ms = 0
         self.last_exit_eval_s = 0
         self.last_spot_by_s: dict[str, tuple[int, float]] = {}
@@ -194,6 +196,8 @@ class Platform:
                 self.publish("candle", c.to_dict(), "P04", obs.instrument_id)
                 if c.timeframe == 1:
                     self.closed_1m[inst.underlying] = c.close
+                    if inst.underlying in self.underlyings:
+                        self._scalp(inst.underlying)
                 if c.timeframe == 5 and inst.underlying in self.underlyings:
                     self.decision_cycle(inst.underlying)
         elif inst.kind == "FUT":
@@ -396,6 +400,18 @@ class Platform:
             self.recheck_stats["entered"] += 1
             t = list(self.trades.values())[-1]
             t.record.update(entry_trigger="10S_RECHECK", validation="UNVALIDATED (10-second entry re-check, not yet re-tested)")
+
+    def _scalp(self, u: str) -> None:
+        try:
+            s = self.candles.get(f"NSE_IDX_{u}", 1)
+            fid = self.fut_ids.get(u)
+            f = self.candles.get(fid, 1) if fid else None
+            last = self._last_signal.get(u)
+            self.scalping.on_bar(u, list(s.closed) if s else [], list(f.closed) if f else [],
+                                 self.latest_regime.get(u), last[1] if last else None, self.catching_up)
+        except Exception:  # noqa: BLE001  identification must never stop the engine
+            import logging
+            logging.getLogger("qe.scalping").exception("scalping identification failed for %s", u)
 
     def _ctx_stub(self, u: str) -> MarketContext:
         return MarketContext(u, self.now_ms, None, None, [], {}, {}, self.universe, self.session_date)  # type: ignore[arg-type]
