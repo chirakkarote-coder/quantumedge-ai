@@ -32,10 +32,11 @@ export function RunPanel({ onClose }: { onClose: () => void }) {
       ) : (
         <label>Session <select value={session} onChange={(e) => setSession(e.target.value)}>
           <option value="">Choose…</option>
-          {(data?.sessions ?? []).filter((s: any) => !s.recording).map((s: any) => <option key={s.name} value={s.name}>{s.name}{s.simulated ? " (simulated)" : ""}</option>)}
+          {[...(data?.sessions ?? [])].filter((s: any) => !s.recording).reverse().map((s: any) => <option key={s.name} value={s.name}>{new Date(`${s.trading_date ?? s.name.slice(0, 10)}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", year: "numeric" })} · {s.name}{s.simulated ? " (simulated)" : ""}</option>)}
         </select></label>
       )}
       {mode === "replay" && !data?.sessions?.length && <p className="muted small">No sessions in {data?.data_dir}. Record one with the recorder first.</p>}
+      {mode === "replay" && <p className="muted small">Pick any recorded day. Speed "As fast as possible" jumps straight to the end of that day. CSV copies and DhanHQ history fetches are in Administration › Data Library.</p>}
       {mode !== "live" && <label>Speed <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
         {[1, 10, 60, 120, 600, 0].map((s) => <option key={s} value={s}>{s === 0 ? "As fast as possible" : `${s}×`}</option>)}
       </select></label>}

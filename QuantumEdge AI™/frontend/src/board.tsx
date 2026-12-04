@@ -54,8 +54,9 @@ const DisplayOnly = () => <Badge kind="info" title="Not used by the regime, stra
 
 /** Shown when the tables come from a DhanHQ quote snapshot rather than the live feed. */
 function RestNote({ rest }: { rest?: any }) {
-  if (!rest || rest.status !== "OK") return null;
-  return <p className="small"><Badge kind={rest.market_open ? "warn" : "muted"}>{rest.market_open ? "REST SNAPSHOT" : "LAST CLOSE"}</Badge> {rest.message} Fetched {istTime(rest.fetched_ms)} IST.</p>;
+  if (!rest || (rest.status !== "OK" && rest.status !== "SAVED")) return null;
+  if (rest.status === "SAVED") return <p className="small"><Badge kind="muted">SAVED SNAPSHOT</Badge> {rest.message}</p>;
+  return <p className="small"><Badge kind={rest.market_open ? "warn" : "muted"}>{rest.market_open ? "REST SNAPSHOT" : "LAST CLOSE"}</Badge> {rest.message} Fetched {istTime(rest.fetched_ms)} IST. Saved to data/csv/quotes.</p>;
 }
 
 function NotAvailable({ note }: { note?: string }) {
@@ -205,7 +206,7 @@ export function MarketsBoard() {
   return (
     <div className="stack">
       <BreadthCard />
-      {data?.rest?.status === "OK" && <RestNote rest={data.rest} />}
+      <RestNote rest={data?.rest} />
       <Card title="NIFTY 50 stocks" className="span2" right={<DisplayOnly />}>
         {!data ? <Empty>Loading…</Empty> : !data.available ? <NotAvailable note={data.note} /> : <SortTable cols={QUOTE_COLS(false)} rows={data.stocks} />}
       </Card>

@@ -13,6 +13,7 @@ import { IndicatorStudio } from "./studio";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
+import { DataLibrary, MarketStatusBadge } from "./datalib";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
@@ -137,9 +138,11 @@ const NAV: Section[] = [
     { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Trade Research", view: () => <div className="grid two"><TradeResearch /></div> },
     { name: "Research Governance", view: () => <ResearchGovernance /> },
+    { name: "Replay & Saved Data", view: () => <DataLibrary /> },
   ] },
   { id: "admin", n: "14", icon: "⚙", name: "Administration", items: [
     { name: "User Management", view: () => <UserManagement /> },
+    { name: "Data Library", view: () => <DataLibrary /> },
     { name: "Broker Integration", view: (c) => <DhanHQ st={c.st} admin /> },
     { name: "DhanHQ Administration", view: (c) => <DhanHQ st={c.st} /> },
     { name: "Context Data Sources", view: () => <ContextSources /> },
@@ -241,7 +244,8 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
       </div>
       <span className="spacer" />
       <div className="chips">
-        <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? "REPLAY" : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
+        <MarketStatusBadge />
+        <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? (run.last_available ? "LAST AVAILABLE DAY" : "REPLAY") : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
         <Badge kind={allPass ? "ok" : anyH ? "warn" : "muted"} title={UNDERLYINGS.map((u) => `${u} ${health[u]?.result ?? "—"}`).join(", ")}>Data {allPass ? "VALID" : anyH ? "DEGRADED" : "—"}</Badge>
         <Badge kind={nReg ? "ok" : "muted"} title="Regime classifier and ORACLE (uncalibrated)">AI {nReg ? "ACTIVE" : "WAITING"}</Badge>
         <Badge kind={st?.platform?.state === "NORMAL" ? "ok" : st?.platform?.state ? "bad" : "muted"}>Risk {st?.platform?.state ?? "—"}</Badge>

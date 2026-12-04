@@ -1,0 +1,27 @@
+# NSE trading holidays (weekday closures). Source: NSE circular "Trading holidays for the
+# calendar year 2026", Ref. NSE/CD/71962 (54/2025), 23 Dec 2025:
+# https://nsearchives.nseindia.com/content/circulars/CD71962.pdf
+# Weekend holidays are not listed (the market is shut anyway). Add next year's list
+# when NSE publishes it; until then only weekends are known for that year.
+muhurat:
+  2026-11-08: "Muhurat trading (Sunday); timings notified separately by NSE"
+holidays:
+  2026-01-26: Republic Day
+  2026-02-19: Chhatrapati Shivaji Maharaj Jayanti
+  2026-03-03: Holi
+  2026-03-19: Gudi Padwa
+  2026-03-26: Shri Ram Navami
+  2026-03-31: Shri Mahavir Jayanti
+  2026-04-01: Annual Bank Closing
+  2026-04-03: Good Friday
+  2026-04-14: Dr. Baba Saheb Ambedkar Jayanti
+  2026-05-01: Maharashtra Day / Buddha Pournima
+  2026-05-28: Bakri Id
+  2026-06-26: Muharram
+  2026-08-26: Id-E-Milad
+  2026-09-14: Ganesh Chaturthi
+  2026-10-02: Mahatma Gandhi Jayanti
+  2026-10-20: Dussehra
+  2026-11-10: Diwali-Balipratipada
+  2026-11-24: Prakash Gurpurb Sri Guru Nanak Dev
+  2026-12-25: Christmas

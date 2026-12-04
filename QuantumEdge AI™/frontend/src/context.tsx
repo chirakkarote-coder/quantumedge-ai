@@ -31,14 +31,16 @@ export function ContextOnlyNote({ text }: { text?: string }) {
 export function useDhanQuotes() {
   return usePoll<any>("/api/dhan/quotes", 60000).data;
 }
-const restBadge = (q: any) => <Badge kind={q?.market_open ? "warn" : "muted"} title={q?.message}>{q?.market_open ? "REST SNAPSHOT" : "LAST CLOSE"}</Badge>;
+const restBadge = (q: any) => q?.status === "SAVED"
+  ? <Badge kind="muted" title={q?.message}>SAVED {q.saved_ms ? new Date(q.saved_ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : ""}</Badge>
+  : <Badge kind={q?.market_open ? "warn" : "muted"} title={q?.message}>{q?.market_open ? "REST SNAPSHOT" : "LAST CLOSE"}</Badge>;
 
 export function DhanLastPrices() {
   const q = useDhanQuotes();
   const rows = [["NIFTY", "NIFTY 50"], ["BANKNIFTY", "NIFTY Bank"]].map(([k, label]) => ({ k, label, ...(q?.rows?.[k] ?? {}) }));
   return (
-    <Card title="NIFTY and BANK NIFTY · DhanHQ quote" className="span2" right={q?.status === "OK" ? restBadge(q) : <Badge kind="bad">{q?.status ?? "LOADING"}</Badge>}>
-      {!q ? <Empty>Loading…</Empty> : q.status !== "OK" ? <p className="small">{q.message}</p> : <>
+    <Card title="NIFTY and BANK NIFTY · DhanHQ quote" className="span2" right={q?.status === "OK" || q?.status === "SAVED" ? restBadge(q) : <Badge kind="bad">{q?.status ?? "LOADING"}</Badge>}>
+      {!q ? <Empty>Loading…</Empty> : q.status !== "OK" && q.status !== "SAVED" ? <p className="small">{q.message}</p> : <>
         <Table dense cols={[
           { k: "label", label: "Index" }, { k: "last", label: "Last", num: true, r: (r) => fmt(r.last, 2) },
           { k: "chg", label: "Change", num: true, r: (r) => chg(r.change_pct) },
@@ -66,7 +68,7 @@ export function OtherIndices({ compact }: { compact?: boolean }) {
           { k: "label", label: "Index" },
           { k: "ltp", label: "Last", num: true, r: (r) => r.status === "OK" || r.status === "REST" ? fmt(r.ltp, 2) : <Badge kind="bad">UNAVAILABLE</Badge> },
           { k: "chg", label: "Change", num: true, r: (r) => r.status === "OK" || r.status === "REST" ? chg(r.change_pct) : "—" },
-          { k: "age", label: "Age", num: true, r: (r) => r.status === "OK" ? ageText(r.age_ms) : r.status === "REST" ? ageText(Date.now() - q.fetched_ms) : "—" },
+          { k: "age", label: "Age", num: true, r: (r) => r.status === "OK" ? ageText(r.age_ms) : r.status === "REST" ? ageText(Date.now() - (q.saved_ms ?? q.fetched_ms)) : "—" },
           { k: "src", label: "Source / reason", r: (r) => r.status === "OK" ? <Badge kind={r.provenance === "REAL" ? "ok" : "synthetic"}>{r.provenance}</Badge> : r.status === "REST" ? restBadge(q) : <span className="small muted">{q?.status && q.status !== "OK" ? q.message : r.reason}</span> },
         ]} rows={rows} />
         {!any && <p className="small muted">None of these are in the current session. They arrive in real time when the recorder runs (<b>run.bat</b> option 2) (it now subscribes them through your DhanHQ Data API plan) and the app follows it in LIVE mode. Simulated days contain NIFTY and BANK NIFTY only.</p>}

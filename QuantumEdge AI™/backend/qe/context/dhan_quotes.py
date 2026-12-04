@@ -24,8 +24,9 @@ BASE = {"NIFTY": ("13", "NIFTY 50"), "BANKNIFTY": ("25", "NIFTY Bank")}
 
 
 def market_open(now: datetime | None = None) -> bool:
-    n = (now or datetime.now(IST)).astimezone(IST)
-    return n.weekday() < 5 and (9, 15) <= (n.hour, n.minute) < (15, 30)
+    """NSE normal session, Monday to Friday, minus the NSE holiday list (qe.datalib.market_hours)."""
+    from ..datalib.market_hours import market_open as _mo
+    return _mo(now)
 
 
 def _latest_master(data_dir: Path) -> Path | None:
@@ -70,6 +71,26 @@ class DhanQuotes:
             return self.cache
 
     def _fetch(self) -> dict[str, Any]:
+        out = self._fetch_live()
+        if out.get("status") == "OK":
+            return out
+        from ..datalib import quotes_csv
+        snap = quotes_csv.load_last(self.data_dir, "dhan_index_ohlc")
+        if not snap or not snap["idx"]:
+            return out
+        rows = {}
+        for name, key in snap["idx"].items():
+            q = snap["latest"].get(key) or {}
+            last, ref = q.get("ltp"), q.get("prev_close")
+            rows[name] = {"last": last, "open": q.get("open"), "high": q.get("high"), "low": q.get("low"), "ref_close": ref,
+                          "change_pct": round((last / ref - 1) * 100, 2) if last and ref else None}
+        when = datetime.fromtimestamp(snap["fetched_ms"] / 1000, IST).strftime("%d %b %Y %H:%M")
+        return {**out, "status": "SAVED", "rows": rows, "saved_ms": snap["fetched_ms"],
+                "message": f"Last saved DhanHQ prices from {when} IST (data/csv/quotes/{snap['file']}). "
+                           f"A fresh fetch failed: {out.get('message', '')}",
+                "change_note": "Change is against the 'close' DhanHQ reported in the OHLC block at that time."}
+
+    def _fetch_live(self) -> dict[str, Any]:
         now_ms = int(self.clock() * 1000)
         base = {"fetched_ms": now_ms, "market_open": market_open(), "decision_use": False,
                 "source": "DhanHQ Data API · market quote (REST)", "rows": {}}
@@ -104,6 +125,14 @@ class DhanQuotes:
             last, ref = q.get("last_price"), o.get("close")
             rows[name] = {"last": last, "open": o.get("open"), "high": o.get("high"), "low": o.get("low"), "ref_close": ref,
                           "change_pct": round((last / ref - 1) * 100, 2) if last and ref else None}
+        try:
+            from ..datalib import quotes_csv
+            quotes_csv.save_snapshot(self.data_dir, {f"IDX_I:{ids[n]}": {"ltp": r["last"], "open": r["open"], "high": r["high"],
+                                                                          "low": r["low"], "prev_close": r["ref_close"]}
+                                                     for n, r in rows.items()},
+                                     {}, {n: f"IDX_I:{ids[n]}" for n in rows}, now_ms, name="dhan_index_ohlc")
+        except OSError:
+            pass
         return {**base, "status": "OK", "rows": rows, "ids_note": ids_note,
                 "message": ("Market open: REST snapshot, refreshed every minute; the live feed is faster (run.bat option 2)."
                             if base["market_open"] else "Market closed: last traded prices from the previous session."),

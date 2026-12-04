@@ -31,7 +31,7 @@ from ..sim.synthetic import SCRIPTS, SimSession
 from ..store.bus import EventBus
 from ..store.db import EventStore
 from ..context.service import ContextService
-from ..context.dhan_quotes import DhanQuotes
+from ..context.dhan_quotes import DhanQuotes, _latest_master, index_ids
 from ..board import board as board_mod
 from ..board.board import Board
 from ..board.rest_board import RestBoardService
@@ -202,18 +202,49 @@ def _autostart_live(wait_s: float = 180.0, step_s: float = 3.0, clock=time.monot
     return False
 
 
+def _last_real_session() -> str | None:
+    """Newest closed, non-simulated recorded session that can be replayed."""
+    from ..p01_acquisition.live_source import is_recording
+    root = DATA_DIR / "sessions"
+    if not root.is_dir():
+        return None
+    for d in sorted(root.iterdir(), reverse=True):
+        if d.is_dir() and (d / "universe.json").exists() and not is_recording(d) and not load_manifest(d).get("simulated"):
+            return d.name
+    return None
+
+
+def _autostart_default() -> None:
+    """Default start: the last recorded DhanHQ day, replayed to its end, so the screens show the
+    last available real data. Only when no day has been recorded yet does it fall back to a
+    simulated (SYNTHETIC, clearly labelled) day."""
+    from ..datalib.market_hours import market_open as _mo
+    name = _last_real_session()
+    if name is None:
+        runner.start(RunRequest())
+        return
+    runner.start(RunRequest(mode="replay", session=name, speed=0))
+    why = "Market closed" if not _mo() else "No live recording running"
+    runner.info["label"] = (f"{why}: last available DhanHQ data, recorded session {name} (replayed to its end). "
+                            "Use Session to go live or replay another day.")
+    runner.info["last_available"] = True
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     auto = (env("QE_AUTOSTART", "1") or "1").strip().lower()
     if auto == "live":
         threading.Thread(target=_autostart_live, name="autostart-live", daemon=True).start()
     elif auto != "0":
-        runner.start(RunRequest())
+        _autostart_default()
+    if (env("QE_CSV_EXPORT", "1") or "1") != "0":
+        csv_exporter.start()     # CSV copies of closed recorded sessions (data/csv/sessions)
     if (env("QE_CONTEXT_FEEDS", "1") or "1") != "0":
         context.start()      # Yahoo, FRED and RSS polling (display only)
     if (env("QE_AUTOMATION", "1") or "1") != "0":
         automation.start()   # paper-only workflows (no action can touch an order)
     yield
+    csv_exporter.stop()
     automation.stop()
     context.stop()
     runner.stop()
@@ -1040,6 +1071,156 @@ def user_save(body: ProfileIn) -> dict:
         raise HTTPException(422, str(e)) from None
     gov.audit(DATA_DIR, "Profile name changed", f"{old} -> {p['name']}", p["name"])
     return user_get()
+
+
+# ---- Data library: market status, CSV copies, DhanHQ history fetches, replay of saved days ----
+from ..datalib import csv_export as csvx  # noqa: E402
+from ..datalib import history as hist  # noqa: E402
+from ..datalib import market_hours  # noqa: E402
+
+csv_exporter = csvx.Exporter(DATA_DIR)
+history_jobs = hist.HistoryJobs(ENV_FILE, DATA_DIR)
+CSV_KINDS = ("sessions", "quotes", "history", "options_history")
+
+
+@app.get("/api/market_status")
+def market_status_ep() -> dict:
+    """NSE market state for the top panel (OPEN / PRE-OPEN / CLOSED) and the next open."""
+    return market_hours.status()
+
+
+def _csv_files(kind: str) -> list[dict]:
+    root = csvx.csv_root(DATA_DIR) / kind
+    out = []
+    if root.is_dir():
+        for f in sorted(root.glob("*.csv"), reverse=True):
+            st = f.stat()
+            out.append({"path": f"{kind}/{f.name}", "name": f.name, "bytes": st.st_size, "modified_ms": int(st.st_mtime * 1000)})
+    return out
+
+
+@app.get("/api/datalib")
+def datalib_ep() -> dict:
+    """Saved data: recorded days (replayable, with their CSV copies), quote snapshots and fetched history."""
+    return {"data_dir": str(DATA_DIR), "csv_dir": str(csvx.csv_root(DATA_DIR)), "sessions": csvx.list_sessions(DATA_DIR),
+            "quotes": _csv_files("quotes"), "history": _csv_files("history"), "options_history": _csv_files("options_history"),
+            "exporter": csv_exporter.status(), "jobs": history_jobs.list(), "intervals": list(hist.INTERVALS),
+            "segments": list(hist.SEGMENTS), "instruments": list(hist.INSTRUMENTS),
+            "indices": {k: v for k, v in index_ids(DATA_DIR, APP_ROOT)[0].items()}, "decision_use": False}
+
+
+class ExportIn(BaseModel):
+    session: str | None = None
+
+
+@app.post("/api/datalib/export", dependencies=[Depends(_local_only)])
+def datalib_export(body: ExportIn) -> dict:
+    """Write (or rewrite) the CSV copy of one recorded session, or of every closed session without one."""
+    if body.session is not None:
+        if "/" in body.session or "\\" in body.session or ".." in body.session or not (DATA_DIR / "sessions" / body.session).is_dir():
+            raise HTTPException(404, "session not found")
+    if csv_exporter.busy:
+        raise HTTPException(409, f"An export is already running ({csv_exporter.busy}).")
+    threading.Thread(target=csv_exporter.run_once, args=(body.session,), daemon=True, name="csv-export-now").start()
+    return {"ok": True, "started": body.session or "all pending"}
+
+
+def _csv_path(path: str) -> Path:
+    root = csvx.csv_root(DATA_DIR).resolve()
+    parts = path.replace("\\", "/").split("/")
+    if not parts or parts[0] not in CSV_KINDS or any(x in ("", ".", "..") for x in parts):
+        raise HTTPException(404, "file not found")
+    p = (root / Path(*parts)).resolve()
+    if root not in p.parents or not p.is_file() or p.suffix not in (".csv", ".txt", ".json"):
+        raise HTTPException(404, "file not found")
+    return p
+
+
+@app.get("/api/datalib/file", dependencies=[Depends(_local_only)])
+def datalib_file(path: str) -> FileResponse:
+    """Download one saved CSV file."""
+    p = _csv_path(path)
+    return FileResponse(p, filename=p.name, media_type="text/csv" if p.suffix == ".csv" else "text/plain")
+
+
+@app.get("/api/datalib/preview")
+def datalib_preview(path: str, column: str = "close", limit: int = 1500) -> dict:
+    """The first rows and a thinned series of one column, for a quick look in the app."""
+    import csv as _csv
+    p = _csv_path(path)
+    limit = max(10, min(limit, 5000))
+    with open(p, newline="", encoding="utf-8") as fh:
+        rdr = _csv.reader(fh)
+        header = next(rdr, [])
+        rows = list(rdr)
+    head = rows[:20]
+    series = []
+    if column in header and "epoch_s" in header:
+        ci, ti = header.index(column), header.index("epoch_s")
+        step = max(1, len(rows) // limit)
+        for r in rows[::step]:
+            try:
+                series.append({"x": int(r[ti]) * 1000, "y": float(r[ci])})
+            except (ValueError, IndexError):
+                continue
+    return {"path": path, "header": header, "rows": len(rows), "head": head, "series": series, "decision_use": False}
+
+
+@app.get("/api/datalib/search")
+def datalib_search(q: str) -> dict:
+    """Find an instrument's DhanHQ security ID in the latest instrument master."""
+    m = _latest_master(DATA_DIR)
+    if m is None:
+        return {"results": [], "note": "No instrument master on disk. Run run.bat option 5 once."}
+    return {"results": hist.search_master(m.read_text(encoding="utf-8", errors="replace"), q,
+                                          market_hours.datetime.now(market_hours.IST).date()), "master": m.name}
+
+
+class CandlesIn(BaseModel):
+    items: list[dict]
+    interval: str = "1"
+    from_date: str
+    to_date: str
+    oi: bool = False
+
+
+@app.post("/api/datalib/fetch_candles", dependencies=[Depends(_local_only)])
+def datalib_fetch_candles(body: CandlesIn) -> dict:
+    """Fetch DhanHQ historical candles into data/csv/history (paced under DhanHQ's 5 requests a second)."""
+    try:
+        return history_jobs.start_candles(body.items, body.interval, body.from_date, body.to_date, body.oi)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+class OptionsIn(BaseModel):
+    underlying: str
+    security_id: str
+    instrument: str = "OPTIDX"
+    expiry_flag: str = "MONTH"
+    expiry_code: int = 1
+    strikes: int = 2
+    sides: list[str] = ["CALL", "PUT"]
+    interval: str = "1"
+    from_date: str
+    to_date: str
+
+
+@app.post("/api/datalib/fetch_options", dependencies=[Depends(_local_only)])
+def datalib_fetch_options(body: OptionsIn) -> dict:
+    """Fetch DhanHQ expired-options minute data (strikes relative to ATM) into data/csv/options_history."""
+    try:
+        return history_jobs.start_options(body.underlying, body.security_id, body.instrument, body.expiry_flag,
+                                          body.expiry_code, body.strikes, body.sides, body.interval,
+                                          body.from_date, body.to_date)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@app.post("/api/datalib/jobs/{jid}/stop", dependencies=[Depends(_local_only)])
+def datalib_job_stop(jid: str) -> dict:
+    history_jobs.stop(jid)
+    return {"ok": True}
 
 
 # ---- static dashboard -----------------------------------------------------------

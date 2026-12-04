@@ -63,8 +63,31 @@ class RestBoardService:
             ttl = CACHE_OPEN_S if market_open() else CACHE_CLOSED_S
             if not self.status or self.clock() - self.t >= ttl or (self.status.get("status") != "OK" and self.clock() - self.t >= 30):
                 self.board, self.status = self._build()
+                if self.board is None:
+                    self.board, self.status = self._saved(self.status)
                 self.t = self.clock()
             return self.board, self.status
+
+    def _saved(self, failed: dict[str, Any]) -> tuple[RestBoard | None, dict[str, Any]]:
+        """DhanHQ could not be asked: show the newest snapshot saved in data/csv/quotes instead."""
+        from ..datalib import quotes_csv
+        snap = quotes_csv.load_last(self.data_dir)
+        if not snap:
+            return None, failed
+        b = RestBoard()
+        b.idx, b.latest = snap["idx"], snap["latest"]
+        unders = {c["underlying"] for c in snap["contracts"].values() if c.get("kind") in ("CE", "PE")}
+        expiry: dict[str, str] = {}
+        for c in snap["contracts"].values():
+            if c.get("kind") in ("CE", "PE") and c.get("expiry"):
+                expiry.setdefault(c["underlying"], c["expiry"])
+        b.meta = {"contracts": snap["contracts"], "strikes_shown": 5,
+                  "option_stocks": [s for s in read_option_stocks(self.data_dir) if s in unders],
+                  "option_expiry": expiry, "missing": {}, "limits": {"per_request": MAX_PER_REQUEST}}
+        when = datetime.fromtimestamp(snap["fetched_ms"] / 1000, IST).strftime("%d %b %Y %H:%M")
+        return b, {**failed, "status": "SAVED", "saved_ms": snap["fetched_ms"], "saved_file": snap["file"],
+                   "message": f"Showing the last saved DhanHQ snapshot ({when} IST, data/csv/quotes/{snap['file']}). "
+                              f"A fresh fetch failed: {failed.get('message', '')}"}
 
     # ------------------------------------------------------------------ fetch
     def _quote(self, body: dict[str, list[int]], headers: dict[str, str]) -> tuple[dict | None, str | None]:
@@ -139,6 +162,11 @@ class RestBoardService:
         b.meta = {"contracts": contracts, "strikes_shown": X.STRIKES_SHOWN, "option_stocks": stocks,
                   "option_expiry": cat.expiry, "missing": cat.missing,
                   "limits": {"per_request": MAX_PER_REQUEST, "per_connection": 5000, "per_message": 100}}
+        try:
+            from ..datalib import quotes_csv
+            quotes_csv.save_snapshot(self.data_dir, b.latest, contracts, b.idx, base["fetched_ms"])
+        except OSError:
+            pass
         status = {**base, "status": "OK", "master": master.name,
                   "message": ("Market open: DhanHQ quote snapshot, refreshed every minute. Start run.bat option 2 (LIVE) for streaming prices."
                               if base["market_open"] else

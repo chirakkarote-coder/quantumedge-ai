@@ -1,0 +1,209 @@
+/* Data Library: market status, every saved DhanHQ data set as CSV, fetching history from
+ * DhanHQ, and replaying any recorded day. Display and research only. */
+import React, { useState } from "react";
+import { fmt, post, usePoll } from "./api";
+import { LineChart, timeFmt } from "./charts";
+import { Badge, Card, Empty, Tile } from "./ui";
+import { SortTable } from "./board";
+
+const errText = (e: any) => String(e?.message || e).replace(/^\d+ /, "").replace(/^\{"detail":"(.*)"\}$/, "$1");
+const IST_OPTS: Intl.DateTimeFormatOptions = { timeZone: "Asia/Kolkata" };
+const dayName = (d: string) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString("en-IN", { ...IST_OPTS, weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+const at = (iso?: string) => (iso ? new Date(iso).toLocaleString("en-IN", { ...IST_OPTS, weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "—");
+const size = (b: number) => (b > 1e6 ? `${fmt(b / 1e6, 1)} MB` : `${fmt(b / 1e3, 0)} KB`);
+const dl = (path: string) => `/api/datalib/file?path=${encodeURIComponent(path)}`;
+const todayIst = () => new Date().toLocaleDateString("en-CA", IST_OPTS);
+const daysAgo = (n: number) => new Date(Date.now() - n * 864e5).toLocaleDateString("en-CA", IST_OPTS);
+
+/* ---------- top panel ---------- */
+export function MarketStatusBadge() {
+  const { data: m } = usePoll<any>("/api/market_status", 30000);
+  if (!m) return null;
+  const kind = m.state === "OPEN" ? "ok" : m.state === "PRE-OPEN" ? "warn" : "muted";
+  const tail = m.state === "OPEN" ? "till 15:30" : m.next_open ? `opens ${at(m.next_open)}` : "";
+  return <Badge kind={kind} title={`${m.reason}. NSE session ${m.session}.${m.note ? " " + m.note : ""}`}>Market {m.state} · {tail}</Badge>;
+}
+
+export function MarketStatusCard() {
+  const { data: m } = usePoll<any>("/api/market_status", 30000);
+  return (
+    <Card title="NSE market status">
+      {!m ? <Empty>Loading…</Empty> : <div className="tiles four">
+        <Tile label="Now" value={m.state} cls={m.state === "OPEN" ? "pos" : m.state === "PRE-OPEN" ? "" : "neg"} sub={m.reason} />
+        <Tile label={m.state === "OPEN" ? "Closes" : "Next open"} value={m.state === "OPEN" ? "15:30 IST" : at(m.next_open)} />
+        <Tile label="Session" value={m.session} sub="Pre-open 09:00 to 09:15" />
+        <Tile label="Holiday list" value={m.calendar_known ? "Loaded" : "Not loaded"} sub={m.note ?? "From NSE's circular (config/nse_holidays.yaml)"} />
+      </div>}
+    </Card>
+  );
+}
+
+/* ---------- recorded days: replay and CSV ---------- */
+function RecordedDays({ data, reload }: { data: any; reload: () => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const replay = async (session: string, speed: number) => {
+    try { await post("/api/run", { mode: "replay", session, speed }); setMsg(`Replay of ${session} started${speed ? ` at ${speed}×` : ", running to the end"}. Every screen now shows that day.`); } catch (e) { setMsg(errText(e)); }
+  };
+  const exp = async (session?: string) => { try { await post("/api/datalib/export", { session: session ?? null }); setMsg("CSV export started; this list updates when it is done."); setTimeout(reload, 3000); } catch (e) { setMsg(errText(e)); } };
+  const rows = data?.sessions ?? [];
+  return (
+    <Card title="Recorded days" right={<button className="chip" onClick={() => exp()} disabled={!!data?.exporter?.busy}>{data?.exporter?.busy ? `Exporting ${data.exporter.busy}…` : "Export all new days to CSV"}</button>}>
+      {msg && <p className="small">{msg}</p>}
+      {!rows.length ? <Empty>No recorded days in {data?.data_dir}. Record one with run.bat option 2 (LIVE) during market hours.</Empty> :
+        <div className="table-wrap"><table className="dense"><thead><tr><th>Day</th><th>Session</th><th>Data</th><th>CSV copy</th><th>Replay</th><th /></tr></thead><tbody>
+          {rows.map((s: any) => (
+            <React.Fragment key={s.name}>
+              <tr>
+                <td>{dayName(s.trading_date)}</td>
+                <td className="mono small">{s.name}</td>
+                <td>{s.recording ? <Badge kind="ok">RECORDING</Badge> : s.simulated ? <Badge kind="synthetic">SIMULATED</Badge> : <Badge kind="info">DhanHQ</Badge>}</td>
+                <td>{s.recording ? <span className="small muted">After the day closes</span> : s.csv ? <><Badge kind={s.csv.current ? "ok" : "warn"}>{s.csv.current ? "SAVED" : "OUT OF DATE"}</Badge> <span className="small muted">{Object.keys(s.csv.files).length} files</span></> : <Badge kind="muted">NOT YET</Badge>}</td>
+                <td>{s.replayable && !s.recording ? <><button className="link" onClick={() => replay(s.name, 0)}>To the end</button> · <button className="link" onClick={() => replay(s.name, 60)}>60×</button> · <button className="link" onClick={() => replay(s.name, 1)}>Real time</button></> : "—"}</td>
+                <td>{!s.recording && <button className="link" onClick={() => exp(s.name)}>{s.csv ? "Export again" : "Export CSV"}</button>}{s.csv && <> · <button className="link" onClick={() => setOpen(open === s.name ? null : s.name)}>{open === s.name ? "Hide files" : "Files"}</button></>}</td>
+              </tr>
+              {open === s.name && s.csv && <tr><td colSpan={6}>
+                <ul className="small filelist">{Object.entries(s.csv.files).map(([f, n]: any) => <li key={f}><a href={dl(`sessions/${s.csv.folder.split("/").pop()}/${f}`)} download>{f}</a> <span className="muted">({fmt(n, 0)} rows)</span></li>)}
+                  <li><a href={dl(`sessions/${s.csv.folder.split("/").pop()}/README.txt`)} download>README.txt</a></li></ul>
+                <p className="small muted">Folder: {data.csv_dir}/{s.csv.folder} · exported {at(s.csv.exported)}</p>
+              </td></tr>}
+            </React.Fragment>))}
+        </tbody></table></div>}
+      <p className="small muted">Replaying a day sends its recorded DhanHQ data through the whole paper pipeline, so every tab shows that day. Each closed day is also copied to CSV automatically (checked every {Math.round((data?.exporter?.interval_s ?? 300) / 60)} minutes): ticks, 1-minute OHLC, option chain snapshots, depth and the market boards, in {data?.csv_dir}/sessions. Simulated days are marked SIMULATED in every file name.{data?.exporter?.last?.error ? ` Last export error: ${data.exporter.last.error}` : ""}</p>
+    </Card>
+  );
+}
+
+/* ---------- file lists with preview ---------- */
+function FileList({ title, files, note, previewCol = "close" }: { title: string; files?: any[]; note: string; previewCol?: string }) {
+  const [pv, setPv] = useState<any>(null);
+  const show = async (path: string) => {
+    try { const r = await fetch(`/api/datalib/preview?path=${encodeURIComponent(path)}&column=${previewCol}`); setPv(await r.json()); } catch { setPv(null); }
+  };
+  return (
+    <Card title={title}>
+      {!files?.length ? <Empty>No files yet.</Empty> : <SortTable rows={files} cols={[
+        { k: "name", label: "File", r: (f) => <a href={dl(f.path)} download className="mono small">{f.name}</a> },
+        { k: "bytes", label: "Size", num: true, r: (f) => size(f.bytes) },
+        { k: "modified_ms", label: "Saved", r: (f) => at(new Date(f.modified_ms).toISOString()) },
+        { k: "x", label: "", r: (f) => <button className="link" onClick={() => show(f.path)}>Preview</button> },
+      ]} />}
+      {pv && <div>
+        <p className="small"><b>{pv.path}</b> · {fmt(pv.rows, 0)} rows</p>
+        {pv.series?.length ? <LineChart series={[{ name: previewCol, color: "#7aa2f7", points: pv.series }]} height={180} xFmt={(v) => `${new Date(v).toLocaleDateString("en-IN", { ...IST_OPTS, day: "2-digit", month: "short" })} ${timeFmt(v)}`} yFmt={(v) => fmt(v, 2)} aria={pv.path} /> : null}
+        <div className="table-wrap"><table className="dense"><thead><tr>{pv.header.map((h: string) => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>{pv.head.slice(0, 8).map((r: string[], i: number) => <tr key={i}>{r.map((c, j) => <td key={j} className="small">{c}</td>)}</tr>)}</tbody></table></div>
+      </div>}
+      <p className="small muted">{note}</p>
+    </Card>
+  );
+}
+
+/* ---------- fetch from DhanHQ ---------- */
+function FetchCandles({ data, reload }: { data: any; reload: () => void }) {
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<any[]>([]);
+  const [items, setItems] = useState<any[]>([]);
+  const [iv, setIv] = useState("1");
+  const [from, setFrom] = useState(daysAgo(7));
+  const [to, setTo] = useState(todayIst());
+  const [oi, setOi] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const search = async () => { try { const r = await fetch(`/api/datalib/search?q=${encodeURIComponent(q)}`).then((x) => x.json()); setFound(r.results ?? []); setMsg(r.note ?? null); } catch (e) { setMsg(errText(e)); } };
+  const add = (it: any) => setItems((xs) => (xs.some((x) => x.security_id === it.security_id && x.segment === it.segment) ? xs : [...xs, it]));
+  const go = async () => { try { await post("/api/datalib/fetch_candles", { items, interval: iv, from_date: from, to_date: to, oi }); setMsg("Fetching; progress is under Fetch jobs."); reload(); } catch (e) { setMsg(errText(e)); } };
+  return (
+    <Card title="Fetch candles from DhanHQ" right={<Badge kind="info">DhanHQ DATA API</Badge>}>
+      <div className="picker">{Object.entries(data?.indices ?? {}).map(([n, sid]: any) => <button key={n} className="chip" onClick={() => add({ name: n, segment: "IDX_I", instrument: "INDEX", security_id: String(sid) })}>+ {n}</button>)}</div>
+      <div className="picker">
+        <label>Find a stock, future or commodity <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search()} placeholder="e.g. RELIANCE, NIFTY, CRUDEOIL" /></label>
+        <button className="chip" onClick={search}>Search</button>
+      </div>
+      {found.length > 0 && <ul className="small filelist">{found.map((f) => <li key={`${f.segment}${f.security_id}`}><button className="link" onClick={() => add(f)}>+ {f.name}</button> <span className="muted">{f.instrument} · {f.segment} · {f.security_id}{f.expiry ? ` · expires ${f.expiry}` : ""}</span></li>)}</ul>}
+      <p className="small">Selected: {!items.length ? <span className="muted">none</span> : items.map((it) => <span key={it.security_id + it.segment} className="board-chip">{it.name} <button className="link" onClick={() => setItems(items.filter((x) => x !== it))} aria-label={`Remove ${it.name}`}>✕</button></span>)}</p>
+      <div className="picker">
+        <label>Candle <select value={iv} onChange={(e) => setIv(e.target.value)}>{(data?.intervals ?? ["1"]).map((x: string) => <option key={x} value={x}>{x === "D" ? "Daily" : `${x} min`}</option>)}</select></label>
+        <label>From <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label>To <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <label><input type="checkbox" checked={oi} onChange={(e) => setOi(e.target.checked)} /> Open interest (futures)</label>
+        <button className="chip" onClick={go} disabled={!items.length}>Fetch and save</button>
+      </div>
+      {msg && <p className="small">{msg}</p>}
+      <p className="small muted">Minute candles go back about 5 years; long ranges are split into 90-day requests. Files are saved as NAME_SEGMENT_INTERVAL_FROM_to_TO.csv in data/csv/history. Needs the DhanHQ token in .env and the Data API plan.</p>
+    </Card>
+  );
+}
+
+function FetchOptions({ data, reload }: { data: any; reload: () => void }) {
+  const names = Object.keys(data?.indices ?? { NIFTY: "13" });
+  const [u, setU] = useState("NIFTY");
+  const [flag, setFlag] = useState("MONTH");
+  const [code, setCode] = useState(1);
+  const [n, setN] = useState(2);
+  const [sides, setSides] = useState(["CALL", "PUT"]);
+  const [iv, setIv] = useState("1");
+  const [from, setFrom] = useState(daysAgo(7));
+  const [to, setTo] = useState(daysAgo(1));
+  const [msg, setMsg] = useState<string | null>(null);
+  const toggle = (s: string) => setSides(sides.includes(s) ? sides.filter((x) => x !== s) : [...sides, s]);
+  const go = async () => {
+    try {
+      await post("/api/datalib/fetch_options", { underlying: u, security_id: String(data.indices[u]), instrument: "OPTIDX", expiry_flag: flag, expiry_code: code, strikes: n, sides, interval: iv, from_date: from, to_date: to });
+      setMsg("Fetching; progress is under Fetch jobs."); reload();
+    } catch (e) { setMsg(errText(e)); }
+  };
+  return (
+    <Card title="Fetch past option prices from DhanHQ" right={<Badge kind="info">DhanHQ DATA API</Badge>}>
+      <div className="picker">
+        <label>Index <select value={u} onChange={(e) => setU(e.target.value)}>{names.map((x) => <option key={x}>{x}</option>)}</select></label>
+        <label>Expiry <select value={flag} onChange={(e) => setFlag(e.target.value)}><option value="MONTH">Monthly</option><option value="WEEK">Weekly</option></select></label>
+        <label>Which <select value={code} onChange={(e) => setCode(Number(e.target.value))}><option value={1}>Near</option><option value={2}>Next</option><option value={3}>Far</option></select></label>
+        <label>Strikes around ATM <select value={n} onChange={(e) => setN(Number(e.target.value))}>{[0, 1, 2, 3, 5, 10].map((x) => <option key={x} value={x}>±{x}</option>)}</select></label>
+        <label><input type="checkbox" checked={sides.includes("CALL")} onChange={() => toggle("CALL")} /> Calls</label>
+        <label><input type="checkbox" checked={sides.includes("PUT")} onChange={() => toggle("PUT")} /> Puts</label>
+      </div>
+      <div className="picker">
+        <label>Candle <select value={iv} onChange={(e) => setIv(e.target.value)}>{["1", "5", "15", "25", "60"].map((x) => <option key={x} value={x}>{x} min</option>)}</select></label>
+        <label>From <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label>To <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <button className="chip" onClick={go} disabled={!sides.length || !data?.indices?.[u]}>Fetch and save</button>
+      </div>
+      {msg && <p className="small">{msg}</p>}
+      <p className="small muted">DhanHQ's expired-options data: minute prices, OI and IV by strike relative to the day's ATM (ATM, ATM+1, …), up to 5 years back. One request per day, strike and side, so ±2 strikes of calls and puts for 20 days is 200 requests (under a minute). Saved in data/csv/options_history.</p>
+    </Card>
+  );
+}
+
+function Jobs({ jobs, reload }: { jobs?: any[]; reload: () => void }) {
+  if (!jobs?.length) return null;
+  return (
+    <Card title="Fetch jobs">
+      <SortTable rows={jobs} cols={[
+        { k: "kind", label: "What", r: (j) => (j.kind === "CANDLES" ? `Candles · ${j.spec.items.map((i: any) => i.name).join(", ")} · ${j.spec.interval === "D" ? "daily" : j.spec.interval + " min"}` : `Options · ${j.spec.underlying} ${j.spec.expiry_flag.toLowerCase()} · ${j.spec.refs.length} strikes`) },
+        { k: "range", label: "Dates", r: (j) => `${j.spec.from} to ${j.spec.to}` },
+        { k: "state", label: "State", r: (j) => <Badge kind={j.state === "FINISHED" ? "ok" : j.state === "FAILED" ? "bad" : j.state === "RUNNING" ? "info" : "muted"}>{j.state}</Badge> },
+        { k: "done", label: "Requests", num: true, r: (j) => `${j.done} / ${j.total}` },
+        { k: "rows", label: "Rows saved", num: true, r: (j) => fmt(j.rows, 0) },
+        { k: "x", label: "", r: (j) => (j.state === "RUNNING" ? <button className="link" onClick={() => post(`/api/datalib/jobs/${j.id}/stop`, {}).then(reload)}>Stop</button> : null) },
+      ]} />
+      {jobs.filter((j) => j.error || j.errors?.length).slice(0, 3).map((j) => <p key={j.id} className="small neg">{j.error ?? ""} {j.errors?.slice(-3).join(" · ")}</p>)}
+    </Card>
+  );
+}
+
+export function DataLibrary() {
+  const { data, reload } = usePoll<any>("/api/datalib", 5000);
+  return (
+    <div className="stack">
+      <MarketStatusCard />
+      <RecordedDays data={data} reload={reload} />
+      <FetchCandles data={data} reload={reload} />
+      <FetchOptions data={data} reload={reload} />
+      <Jobs jobs={data?.jobs} reload={reload} />
+      <FileList title="Fetched candles (data/csv/history)" files={data?.history} note="One file per instrument and fetch. Columns: time_ist, epoch_s, open, high, low, close, volume, oi." />
+      <FileList title="Fetched option prices (data/csv/options_history)" files={data?.options_history} note="Columns: time_ist, epoch_s, strike_ref (ATM, ATM+1…), type, strike, spot, open, high, low, close, volume, oi, iv." />
+      <FileList title="Saved quote snapshots (data/csv/quotes)" files={data?.quotes} previewCol="ltp" note="Every DhanHQ quote snapshot the app fetched, one file per day. When DhanHQ can't be reached, the app shows the newest snapshot saved here, marked SAVED." />
+      <p className="small muted">Fetched candles and option prices are for charts and research. Replay needs a recorded day, because the decision pipeline needs full option chain quotes that DhanHQ's history does not provide.</p>
+    </div>
+  );
+}
