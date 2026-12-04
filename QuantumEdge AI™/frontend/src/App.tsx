@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { GlossaryPage, Reg } from "./glossary";
 import { fmt, inr, istTime, post, usePoll } from "./api";
 import { Badge, Codes, GapStatus, Unavailable } from "./ui";
 import {
@@ -36,6 +37,7 @@ const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
     { name: "Executive Overview", view: (c) => <Dashboard {...c} /> },
     { name: "Live Commentary (all)", view: (c) => <AllCommentary focus={c.focus} /> },
+    { name: "Glossary (codes explained)", view: () => <GlossaryPage /> },
     { name: "Market Snapshot", view: () => <MarketSnapshot /> },
     { name: "Regime Gauge", view: () => stack(<RegimeWs sub="Regime" />, <TransitionMatrix />) },
     { name: "AI Assistant", view: (c) => <div className="grid two"><div className="card"><CopilotBody {...c} /></div></div> },
@@ -458,7 +460,7 @@ function CopilotBody({ st, focus, go }: Ctx) {
       <section>
         <h4>Market context</h4>
         {!r ? <p className="muted small">No regime yet.</p> : <div className="kv small">
-          <div><span>Regime</span><b className="regime">{r.regime_ref} {r.regime_name}</b></div>
+          <div><span>Regime</span><b><Reg r={r} /></b></div>
           <div><span>Directional bias</span><b>{dirOf(r)}</b></div>
           <div><span>Confidence</span><b>{fmt(r.confidence, 2)}</b> <Badge kind={r.confidence_band === "HIGH" ? "ok" : r.confidence_band === "MODERATE" ? "info" : "warn"}>{r.confidence_band}</Badge></div>
           <div><span>ORACLE 30 m</span><b>{fc ? `${fmt(fc.p10, 0)} · ${fmt(fc.p50, 0)} · ${fmt(fc.p90, 0)}` : "—"}</b></div>

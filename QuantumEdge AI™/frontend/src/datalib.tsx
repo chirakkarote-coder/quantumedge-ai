@@ -100,12 +100,22 @@ function FileList({ title, files, note, previewCol = "close" }: { title: string;
 }
 
 /* ---------- fetch from DhanHQ ---------- */
+/** Type a number of days (10, 30, 100…) instead of picking dates. */
+function LastDays({ onSet, endYesterday }: { onSet: (from: string, to: string) => void; endYesterday?: boolean }) {
+  const [n, setN] = useState("30");
+  const apply = () => { const k = Math.max(1, Math.min(1830, Number(n) || 0)); onSet(daysAgo(k), endYesterday ? daysAgo(1) : todayIst()); };
+  return (
+    <label title="Calendar days back from today (weekends and holidays have no data)">Last <input type="number" min={1} max={1830} value={n} onChange={(e) => setN(e.target.value)} onKeyDown={(e) => e.key === "Enter" && apply()} style={{ width: 70 }} /> days <button className="chip" onClick={apply}>Set dates</button>
+      {" "}{[10, 30, 100, 365].map((k) => <button key={k} className="chip" onClick={() => { setN(String(k)); onSet(daysAgo(k), endYesterday ? daysAgo(1) : todayIst()); }}>{k}</button>)}
+    </label>
+  );
+}
 function FetchCandles({ data, reload }: { data: any; reload: () => void }) {
   const [q, setQ] = useState("");
   const [found, setFound] = useState<any[]>([]);
   const [items, setItems] = useState<any[]>([]);
   const [iv, setIv] = useState("1");
-  const [from, setFrom] = useState(daysAgo(7));
+  const [from, setFrom] = useState(daysAgo(30));
   const [to, setTo] = useState(todayIst());
   const [oi, setOi] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -123,13 +133,14 @@ function FetchCandles({ data, reload }: { data: any; reload: () => void }) {
       <p className="small">Selected: {!items.length ? <span className="muted">none</span> : items.map((it) => <span key={it.security_id + it.segment} className="board-chip">{it.name} <button className="link" onClick={() => setItems(items.filter((x) => x !== it))} aria-label={`Remove ${it.name}`}>✕</button></span>)}</p>
       <div className="picker">
         <label>Candle <select value={iv} onChange={(e) => setIv(e.target.value)}>{(data?.intervals ?? ["1"]).map((x: string) => <option key={x} value={x}>{x === "D" ? "Daily" : `${x} min`}</option>)}</select></label>
+        <LastDays onSet={(a, b) => { setFrom(a); setTo(b); }} />
         <label>From <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         <label>To <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         <label><input type="checkbox" checked={oi} onChange={(e) => setOi(e.target.checked)} /> Open interest (futures)</label>
         <button className="chip" onClick={go} disabled={!items.length}>Fetch and save</button>
       </div>
       {msg && <p className="small">{msg}</p>}
-      <p className="small muted">Minute candles go back about 5 years; long ranges are split into 90-day requests. Files are saved as NAME_SEGMENT_INTERVAL_FROM_to_TO.csv in data/csv/history. Needs the DhanHQ token in .env and the Data API plan.</p>
+      <p className="small muted">For 1-minute index history for internal analysis: press + NIFTY and + BANKNIFTY, Candle 1 min, type the number of days, Fetch and save. 1 minute is DhanHQ's finest interval. Index and stock minute candles go back about 5 years; long ranges are split into 90-day requests automatically (100 days = 2 requests per instrument). Futures minute data exists only for contracts still listed; DhanHQ has no intraday history for expired futures. Files are saved as NAME_SEGMENT_INTERVAL_FROM_to_TO.csv in data/csv/history. Needs the DhanHQ token in .env and the Data API plan.</p>
     </Card>
   );
 }
@@ -142,7 +153,7 @@ function FetchOptions({ data, reload }: { data: any; reload: () => void }) {
   const [n, setN] = useState(2);
   const [sides, setSides] = useState(["CALL", "PUT"]);
   const [iv, setIv] = useState("1");
-  const [from, setFrom] = useState(daysAgo(7));
+  const [from, setFrom] = useState(daysAgo(30));
   const [to, setTo] = useState(daysAgo(1));
   const [msg, setMsg] = useState<string | null>(null);
   const toggle = (s: string) => setSides(sides.includes(s) ? sides.filter((x) => x !== s) : [...sides, s]);
@@ -178,12 +189,12 @@ function FetchOptions({ data, reload }: { data: any; reload: () => void }) {
 function HistoryDays({ reload }: { reload: () => void }) {
   const { data, reload: again } = usePoll<any>("/api/datalib/history_days", 4000);
   const [us, setUs] = useState(["NIFTY", "BANKNIFTY"]);
-  const [from, setFrom] = useState(daysAgo(7));
+  const [from, setFrom] = useState(daysAgo(30));
   const [to, setTo] = useState(daysAgo(1));
   const [msg, setMsg] = useState<string | null>(null);
   const toggle = (u: string) => setUs(us.includes(u) ? us.filter((x) => x !== u) : [...us, u]);
   const go = async () => {
-    try { await post("/api/datalib/history_days", { underlyings: us, from_date: from, to_date: to }); setMsg("Building; each finished day appears in Recorded days, ready to replay or backtest."); again(); setTimeout(reload, 5000); }
+    try { await post("/api/datalib/history_days", { underlyings: us, from_date: from, to_date: to }); setMsg("Building; each finished day appears in Recorded days, ready to replay or backtest. Days already built are skipped."); again(); setTimeout(reload, 5000); }
     catch (e) { setMsg(errText(e)); }
   };
   const jobs = data?.jobs ?? [];
@@ -192,6 +203,7 @@ function HistoryDays({ reload }: { reload: () => void }) {
       <div className="picker">
         <label><input type="checkbox" checked={us.includes("NIFTY")} onChange={() => toggle("NIFTY")} /> NIFTY (weekly expiry)</label>
         <label><input type="checkbox" checked={us.includes("BANKNIFTY")} onChange={() => toggle("BANKNIFTY")} /> BANK NIFTY (monthly expiry)</label>
+        <LastDays endYesterday onSet={(a, b) => { setFrom(a); setTo(b); }} />
         <label>From <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         <label>To <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         <button className="chip" onClick={go} disabled={!us.length}>Build days</button>
@@ -200,10 +212,10 @@ function HistoryDays({ reload }: { reload: () => void }) {
       {jobs.length > 0 && <Table dense cols={[
         { k: "s", label: "Started", r: (j) => at(new Date(j.started * 1000).toISOString()) }, { k: "spec", label: "Days", r: (j) => `${j.spec.underlyings.join(", ")} · ${j.spec.from} to ${j.spec.to}` },
         { k: "st", label: "State", r: (j) => <Badge kind={j.state === "FINISHED" ? "ok" : j.state === "RUNNING" ? "info" : "warn"}>{j.state}</Badge> },
-        { k: "p", label: "Progress", r: (j) => `${j.done} / ${j.total}` }, { k: "d", label: "Days built", r: (j) => j.sessions.join(", ") || "—" },
+        { k: "p", label: "Progress", r: (j) => <>{j.done} / {j.total}{j.skipped_existing ? <span className="muted small"> ({j.skipped_existing} already built)</span> : null}{j.state === "RUNNING" && j.eta_min ? <span className="muted small"> · about {Math.max(1, Math.round(j.eta_min * (1 - j.done / Math.max(1, j.total))))} min left</span> : null}</> }, { k: "d", label: "Days built", r: (j) => j.sessions.join(", ") || "—" },
         { k: "e", label: "Notes", r: (j) => <span className="small">{[j.error, ...(j.errors ?? []).slice(-3)].filter(Boolean).join(" · ") || "—"}</span> },
       ]} rows={jobs} />}
-      <p className="small muted">For each past trading day this fetches the index's 1-minute candles, the expired option prices ATM−10 to ATM+10 (calls and puts, near expiry) and, while the contract is still listed, the near-month futures, then writes a day in the recorder's format. About 45 DhanHQ requests per day and index (well under the 100,000 a day allowed). The bid/ask is modelled around each 1-minute close (0.3% near ATM, up to 1% far out), so these days test the rules on real prices but are not as precise as a recorded day. They are labelled HISTORY everywhere.</p>
+      <p className="small muted">For each past trading day this fetches the index's 1-minute candles, the expired option prices ATM−10 to ATM+10 (calls and puts, near expiry) and, while the contract is still listed, the near-month futures, then writes a day in the recorder's format. About 45 DhanHQ requests per day and index, at under 5 a second: 30 trading days of both indices take about 25 minutes, 100 days about 1.5 hours. Up to 250 trading days per job; days already built are skipped, so a stopped or failed job can simply be started again. DhanHQ keeps about 5 years of this data (100,000 requests a day allowed). Futures are only available for contracts still listed, so older days have no futures volume/OI. The bid/ask is modelled around each 1-minute close (0.3% near ATM, up to 1% far out), so these days test the rules on real prices but are not as precise as a recorded day. They are labelled HISTORY everywhere.</p>
     </Card>
   );
 }
@@ -225,12 +237,43 @@ function Jobs({ jobs, reload }: { jobs?: any[]; reload: () => void }) {
   );
 }
 
+/** Rolling store: the last N days of DhanHQ 1-minute history, topped up on app start and after each close. */
+function RollingHistory() {
+  const { data: h, reload } = usePoll<any>("/api/datalib/history_auto", 10000);
+  const [days, setDays] = useState<string>("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const save = async (b: any) => { try { await post("/api/datalib/history_auto", b); setMsg(null); reload(); } catch (e) { setMsg(errText(e)); } };
+  const now = async () => { try { await post("/api/datalib/history_auto/run", {}); setMsg("Updating now; only missing days are fetched."); setTimeout(reload, 3000); } catch (e) { setMsg(errText(e)); } };
+  if (!h) return null;
+  return (
+    <Card title="Rolling 1-minute history (kept up to date)" right={<Badge kind={h.enabled ? "ok" : "muted"}>{h.enabled ? "AUTO-UPDATE ON" : "OFF"}</Badge>}>
+      <div className="picker">
+        <label><input type="checkbox" checked={!!h.enabled} onChange={(e) => save({ enabled: e.target.checked })} /> Keep updated</label>
+        <label>Window <input type="number" min={1} max={1825} value={days || h.days} onChange={(e) => setDays(e.target.value)} style={{ width: 70 }} /> days</label>
+        <button className="chip" onClick={() => save({ days: Number(days || h.days) })}>Save</button>
+        {[30, 100, 365].map((k) => <button key={k} className="chip" onClick={() => { setDays(String(k)); save({ days: k }); }}>{k}</button>)}
+        <label><input type="checkbox" checked={!!h.backtest_days} onChange={(e) => save({ backtest_days: e.target.checked })} /> Also build backtest days (with options)</label>
+        <button className="chip" onClick={now} disabled={h.running}>{h.running ? "Updating…" : "Update now"}</button>
+      </div>
+      {msg && <p className="small">{msg}</p>}
+      <Table dense cols={[
+        { k: "underlying", label: "Index" }, { k: "rows", label: "1-minute rows", num: true, r: (f) => fmt(f.rows, 0) },
+        { k: "first", label: "From" }, { k: "last", label: "To" },
+        { k: "path", label: "File", r: (f) => f.path ? <a href={dl(f.path)}>{f.path.split("/").pop()}</a> : <span className="muted small">not fetched yet</span> },
+      ]} rows={h.files ?? []} />
+      <p className="small">Last update: {h.last_run ? at(h.last_run) : "not yet"}{h.last_result ? ` · ${h.last_result}` : ""}{(h.notes ?? []).length ? <> · {h.notes.join(" · ")}</> : null}</p>
+      <p className="small muted">{h.rule} Default window is one month (30 days); raise it to 100 or 365 for longer studies (DhanHQ keeps about 5 years). Files are in data/csv/history/rolling; backtest days appear in Recorded days, labelled HISTORY.</p>
+    </Card>
+  );
+}
+
 export function DataLibrary() {
   const { data, reload } = usePoll<any>("/api/datalib", 5000);
   return (
     <div className="stack">
       <MarketStatusCard />
       <LiveCard />
+      <RollingHistory />
       <RecordedDays data={data} reload={reload} />
       <FetchCandles data={data} reload={reload} />
       <FetchOptions data={data} reload={reload} />

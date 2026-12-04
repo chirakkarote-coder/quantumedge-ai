@@ -54,7 +54,10 @@ def _regime(src: Src, u: str) -> tuple[list[dict], Any]:
     dims = r.get("dimensions") or {}
     tone = "pos" if D > 0 else "neg" if D < 0 else "neutral"
     since = (r.get("previous") or {}).get("since_ms")
-    out = [L("Regime", f"{u} is in {r.get('regime_name')} (code {r.get('regime_code')}), direction {str(dims.get('direction', '—')).replace('_', ' ').lower()}, "
+    from ..p05_regime.glossary import REGIME_TEXT
+    code = r.get("regime_code")
+    plain = REGIME_TEXT.get(code, ("", ""))[0] if code else ""
+    out = [L("Regime", f"{u} is in REG{(code or 0):02d} {r.get('regime_name')}" + (f" ({plain.rstrip('.')})" if plain else "") + f", direction {str(dims.get('direction', '—')).replace('_', ' ').lower()}, "
                        f"composite score D {_f(D)}" + (f", in this regime since {_t(since)} IST" if since else "") + ".", tone, ts),
            L("Confidence", f"Confidence {_f(r.get('confidence'), 2)} ({r.get('confidence_band', '—')}); the evidence families agree "
                            f"{_f((r.get('agreement') or 0) * 100, 0)}% and cover {_f((r.get('coverage') or 0) * 100, 0)}% of the inputs. "

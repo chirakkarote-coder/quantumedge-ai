@@ -295,7 +295,10 @@ async def lifespan(_app: FastAPI):
         context.start()      # Yahoo, FRED and RSS polling (display only)
     if (env("QE_AUTOMATION", "1") or "1") != "0":
         automation.start()   # paper-only workflows (no action can touch an order)
+    if (env("QE_HISTORY_AUTO", "1") or "1") != "0":
+        history_keeper.start()   # rolling 1-month DhanHQ 1-minute history, updated after each close
     yield
+    history_keeper.stop()
     live_supervisor.stop()
     csv_exporter.stop()
     automation.stop()
@@ -591,6 +594,13 @@ def scalping_ep(underlying: str) -> dict:
     """Scalping identification (Manoj's top-10 spec): setups, score, permission, shadow outcomes. Display only."""
     with runner.lock:
         return {**runner.p().scalping.view(underlying.upper()), "decision_use": False}
+
+
+@app.get("/api/glossary")
+def glossary_ep() -> dict:
+    """Plain-language meaning of every code the app shows (regimes, strategies, scalping setups, terms)."""
+    from ..p05_regime.glossary import glossary
+    return glossary()
 
 
 @app.get("/api/patterns/{underlying}")
@@ -1413,6 +1423,37 @@ def datalib_history_days(body: HistoryDaysIn) -> dict:
 @app.get("/api/datalib/history_days")
 def datalib_history_days_list() -> dict:
     return {"jobs": history_days.list()}
+
+
+from ..datalib.keeper import HistoryKeeper  # noqa: E402
+
+history_keeper = HistoryKeeper(DATA_DIR, ENV_FILE, lambda us, f, t: history_days.start(us, f, t))
+
+
+class HistoryAutoIn(BaseModel):
+    enabled: bool | None = None
+    days: int | None = None
+    backtest_days: bool | None = None
+    underlyings: list[str] | None = None
+
+
+@app.get("/api/datalib/history_auto")
+def history_auto_status() -> dict:
+    """Rolling history store: settings, last update, and the 1-minute files it keeps."""
+    return history_keeper.status()
+
+
+@app.post("/api/datalib/history_auto", dependencies=[Depends(_local_only)])
+def history_auto_save(body: HistoryAutoIn) -> dict:
+    history_keeper.save(**{k: v for k, v in body.model_dump().items() if v is not None})
+    return history_keeper.status()
+
+
+@app.post("/api/datalib/history_auto/run", dependencies=[Depends(_local_only)])
+def history_auto_run() -> dict:
+    """Update now (fetches only what is missing)."""
+    threading.Thread(target=history_keeper.run_once, daemon=True, name="history-keeper-now").start()
+    return history_keeper.status()
 
 
 

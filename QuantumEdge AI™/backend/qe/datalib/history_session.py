@@ -35,6 +35,7 @@ from .history import BASE, PACE_S, _ist  # noqa: F401
 from .market_hours import IST, is_trading_day
 
 INDEX_SID = {"NIFTY": "13", "BANKNIFTY": "25"}
+MAX_JOB_DAYS = 250          # trading days per job (~1 year); 45 requests a day and index keeps a 2-index year under 23,000
 EXPIRY = {"NIFTY": ("WEEK", 10), "BANKNIFTY": ("MONTH", 10)}     # expiry flag, strikes each side of ATM
 DEFAULT_LOT = {"NIFTY": 65, "BANKNIFTY": 30}
 TICK = 0.05
@@ -256,7 +257,11 @@ class HistorySessions:
         return {"access-token": v["DHAN_ACCESS_TOKEN"], "client-id": v["DHAN_CLIENT_ID"],
                 "Content-Type": "application/json", "Accept": "application/json"}
 
-    def start(self, underlyings: list[str], f: str, t: str) -> dict[str, Any]:
+    @staticmethod
+    def requests_per_day() -> int:
+        return 1 + 2 * (2 * EXPIRY["NIFTY"][1] + 1) + 1          # index + calls/puts ATM±10 + futures
+
+    def start(self, underlyings: list[str], f: str, t: str, skip_existing: bool = True) -> dict[str, Any]:
         headers = self._headers()
         us = [x.upper() for x in underlyings if x.upper() in INDEX_SID]
         if not us:
@@ -267,17 +272,25 @@ class HistorySessions:
             raise ValueError("Pick past trading days (the end date must be before today).")
         days = [d0 + timedelta(days=i) for i in range((d1 - d0).days + 1)]
         days = [d for d in days if is_trading_day(d)]
-        if not days or len(days) > 22:
-            raise ValueError("Between 1 and 22 trading days per job (about 45 DhanHQ requests per day and index).")
+        if d0 < today - timedelta(days=5 * 366):
+            raise ValueError("DhanHQ keeps about 5 years of minute data; pick a later start date.")
+        if not days or len(days) > MAX_JOB_DAYS:
+            raise ValueError(f"Between 1 and {MAX_JOB_DAYS} trading days per job (you picked {len(days)}). "
+                             f"For longer spans run several jobs; each uses about {self.requests_per_day()} DhanHQ requests "
+                             f"per day and index, and the Data API allows 100,000 a day.")
+        have = {p.name for p in (self.data_dir / "sessions").glob("*_HIST_*")} if skip_existing else set()
+        todo = [(d, u) for d in days for u in us if f"{d.isoformat()}_HIST_{u}" not in have]
+        est_s = len(todo) * self.requests_per_day() * (PACE_S + 0.15)
         job = {"id": uuid.uuid4().hex[:10], "state": "RUNNING", "started": time.time(), "done": 0,
-               "total": len(days) * len(us), "sessions": [], "errors": [], "spec": {"underlyings": us, "from": f, "to": t},
-               "_stop": False}
+               "total": len(todo), "skipped_existing": len(days) * len(us) - len(todo), "sessions": [], "errors": [],
+               "requests_est": len(todo) * self.requests_per_day(), "eta_min": round(est_s / 60, 1),
+               "spec": {"underlyings": us, "from": f, "to": t, "trading_days": len(days)}, "_stop": False}
         with self.lock:
             self.jobs[job["id"]] = job
-        threading.Thread(target=self._run, args=(job, headers, us, days), daemon=True, name=f"histsess-{job['id']}").start()
+        threading.Thread(target=self._run, args=(job, headers, todo), daemon=True, name=f"histsess-{job['id']}").start()
         return self.public(job)
 
-    def _call(self, path: str, body: dict, headers: dict) -> tuple[dict | None, str | None, bool]:
+    def _call(self, path: str, body: dict, headers: dict, retry: bool = False) -> tuple[dict | None, str | None, bool]:
         self.sleep(PACE_S)
         try:
             code, raw = self.post(f"{BASE}/{path}", json.dumps(body).encode(), headers, 30.0)
@@ -290,71 +303,72 @@ class HistorySessions:
         if code in (401, 403):
             return None, "DhanHQ rejected the token or the Data API subscription", True
         if code == 429:
-            self.sleep(2.0)
+            if not retry:
+                self.sleep(2.0)
+                return self._call(path, body, headers, retry=True)
             return None, "Rate limited by DhanHQ", False
         if code != 200:
             return None, f"DhanHQ: {j.get('errorMessage') or j.get('remarks') or f'HTTP {code}'}", False
         return j, None, False
 
-    def _run(self, job: dict, headers: dict, us: list[str], days: list[date]) -> None:
+    def _run(self, job: dict, headers: dict, todo: list[tuple[date, str]]) -> None:
         lots, lot_note = lot_sizes(self.data_dir)
         futs = listed_futures(self.data_dir)
         try:
-            for d in days:
-                for u in us:
-                    if job["_stop"]:
-                        raise StopIteration
-                    nxt = (d + timedelta(days=1)).isoformat()
-                    idx, err, fatal = self._call("intraday", {"securityId": INDEX_SID[u], "exchangeSegment": "IDX_I",
-                                                              "instrument": "INDEX", "interval": "1", "oi": False,
-                                                              "fromDate": d.isoformat(), "toDate": nxt}, headers)
-                    if err:
-                        job["errors"].append(f"{d} {u} index: {err}")
-                        if fatal:
-                            raise RuntimeError(err)
-                        job["done"] += 1
-                        continue
-                    if not (idx or {}).get("timestamp"):
-                        job["errors"].append(f"{d} {u}: no index candles (holiday?)")
-                        job["done"] += 1
-                        continue
-                    flag, n = EXPIRY[u]
-                    opts: dict[tuple[int, str], dict] = {}
-                    for off in range(-n, n + 1):
-                        ref = "ATM" if off == 0 else f"ATM{'+' if off > 0 else '-'}{abs(off)}"
-                        for side, kind in (("CALL", "CE"), ("PUT", "PE")):
-                            if job["_stop"]:
-                                raise StopIteration
-                            data, err, fatal = self._call("rollingoption", {
-                                "exchangeSegment": "NSE_FNO", "interval": "1", "securityId": INDEX_SID[u], "instrument": "OPTIDX",
-                                "expiryFlag": flag, "expiryCode": 1, "strike": ref, "drvOptionType": side,
-                                "requiredData": ["open", "high", "low", "close", "iv", "volume", "strike", "oi", "spot"],
-                                "fromDate": d.isoformat(), "toDate": nxt}, headers)
-                            if err:
-                                job["errors"].append(f"{d} {u} {ref} {side}: {err}")
-                                if fatal:
-                                    raise RuntimeError(err)
-                                continue
-                            blk = ((data or {}).get("data") or {}).get(kind.lower()) or {}
-                            if blk.get("timestamp"):
-                                opts[(off, kind)] = blk
-                    fut = None
-                    fx = future_for(futs.get(u, []), d)
-                    if fx is not None:
-                        fd, err, _ = self._call("intraday", {"securityId": fx[1], "exchangeSegment": "NSE_FNO", "instrument": "FUTIDX",
-                                                             "interval": "1", "oi": True, "fromDate": d.isoformat(), "toDate": nxt}, headers)
-                        if fd and fd.get("timestamp"):
-                            fut = (fx[0], fd)
-                        elif err:
-                            job["errors"].append(f"{d} {u} futures: {err}")
-                    if fut is None:
-                        job["errors"].append(f"{d} {u}: no futures data for that day (contract no longer listed), so participation is missing")
-                    if not opts:
-                        job["errors"].append(f"{d} {u}: DhanHQ returned no option data")
-                    else:
-                        sdir = build_session(self.data_dir, u, d, idx, opts, lots, lot_note, fut)
-                        job["sessions"].append(sdir.name)
+            for d, u in todo:
+                if job["_stop"]:
+                    raise StopIteration
+                nxt = (d + timedelta(days=1)).isoformat()
+                idx, err, fatal = self._call("intraday", {"securityId": INDEX_SID[u], "exchangeSegment": "IDX_I",
+                                                          "instrument": "INDEX", "interval": "1", "oi": False,
+                                                          "fromDate": d.isoformat(), "toDate": nxt}, headers)
+                if err:
+                    job["errors"].append(f"{d} {u} index: {err}")
+                    if fatal:
+                        raise RuntimeError(err)
                     job["done"] += 1
+                    continue
+                if not (idx or {}).get("timestamp"):
+                    job["errors"].append(f"{d} {u}: no index candles (holiday?)")
+                    job["done"] += 1
+                    continue
+                flag, n = EXPIRY[u]
+                opts: dict[tuple[int, str], dict] = {}
+                for off in range(-n, n + 1):
+                    ref = "ATM" if off == 0 else f"ATM{'+' if off > 0 else '-'}{abs(off)}"
+                    for side, kind in (("CALL", "CE"), ("PUT", "PE")):
+                        if job["_stop"]:
+                            raise StopIteration
+                        data, err, fatal = self._call("rollingoption", {
+                            "exchangeSegment": "NSE_FNO", "interval": "1", "securityId": INDEX_SID[u], "instrument": "OPTIDX",
+                            "expiryFlag": flag, "expiryCode": 1, "strike": ref, "drvOptionType": side,
+                            "requiredData": ["open", "high", "low", "close", "iv", "volume", "strike", "oi", "spot"],
+                            "fromDate": d.isoformat(), "toDate": nxt}, headers)
+                        if err:
+                            job["errors"].append(f"{d} {u} {ref} {side}: {err}")
+                            if fatal:
+                                raise RuntimeError(err)
+                            continue
+                        blk = ((data or {}).get("data") or {}).get(kind.lower()) or {}
+                        if blk.get("timestamp"):
+                            opts[(off, kind)] = blk
+                fut = None
+                fx = future_for(futs.get(u, []), d)
+                if fx is not None:
+                    fd, err, _ = self._call("intraday", {"securityId": fx[1], "exchangeSegment": "NSE_FNO", "instrument": "FUTIDX",
+                                                         "interval": "1", "oi": True, "fromDate": d.isoformat(), "toDate": nxt}, headers)
+                    if fd and fd.get("timestamp"):
+                        fut = (fx[0], fd)
+                    elif err:
+                        job["errors"].append(f"{d} {u} futures: {err}")
+                if fut is None:
+                    job["errors"].append(f"{d} {u}: no futures data for that day (contract no longer listed), so participation is missing")
+                if not opts:
+                    job["errors"].append(f"{d} {u}: DhanHQ returned no option data")
+                else:
+                    sdir = build_session(self.data_dir, u, d, idx, opts, lots, lot_note, fut)
+                    job["sessions"].append(sdir.name)
+                job["done"] += 1
         except StopIteration:
             pass
         except Exception as e:  # noqa: BLE001

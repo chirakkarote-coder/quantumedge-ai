@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Reg } from "./glossary";
 import { fmt, get, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavailable } from "./ui";
 import PriceChart from "./PriceChart";
@@ -39,7 +40,7 @@ export function Dashboard({ st, focus, go }: { st: any; focus: string; go: Go })
   return (
     <div className="g12">
       <div className="c12 kpis6">
-        <Tile label={`Regime · ${focus}`} value={r ? `${r.regime_ref} ${r.regime_name}` : "—"} sub={r ? `${dirOf(r)} · ${r.status}` : "no evaluation yet"} cls="regime" />
+        <Tile label={`Regime · ${focus}`} value={r ? <Reg r={r} /> : "—"} sub={r ? `${dirOf(r)} · ${r.status}` : "no evaluation yet"} cls="regime" />
         <Tile label="Regime confidence" value={fmt(r?.confidence, 2)} sub={r ? <><Badge kind={bandKind(r.confidence_band)}>{r.confidence_band}</Badge> gate 0.65</> : "—"}><Meter value={r?.confidence} /></Tile>
         <Tile label="ORACLE outlook (30 m P50)" value={fc ? `${fc.p50 - fc.spot >= 0 ? "+" : ""}${fmt(fc.p50 - fc.spot, 1)} pts` : "—"} sub={fc ? <>P10 {fmt(fc.p10, 0)} · P90 {fmt(fc.p90, 0)} <Badge kind="warn">UNCALIBRATED</Badge></> : "—"} />
         <Tile label="Best strategy" value={best ? `${best.strategy_id} ${best.strategy_name}` : "None eligible"} sub={best ? <><Badge kind={best.state === "SELECTED" ? "ok" : "info"}>{best.state}</Badge> score {fmt(best.score, 1)}</> : sel?.decision?.replace(/_/g, " ")} />
@@ -112,7 +113,7 @@ export function MarketBrainCard({ u, r, fc, sel, f }: { u: string; r: any; fc: a
   return (
     <Card title={`AI Market Brain · ${u}`} right={<Badge kind={r.status === "CLASSIFIED" ? "ok" : "warn"}>{r.status}</Badge>}>
       <p className="conclusion">
-        <b>{bias || "No"} bias</b> in <b className="regime">{r.regime_ref} {r.regime_name}</b> with confidence <b>{fmt(r.confidence, 2)}</b> ({r.confidence_band}).{" "}
+        <b>{bias || "No"} bias</b> in <b><Reg r={r} plain /></b> with confidence <b>{fmt(r.confidence, 2)}</b> ({r.confidence_band}).{" "}
         {sel ? (sel.decision === "SELECTED" ? <>Strategy selected.</> : <>Decision: <b>{sel.decision.replace(/_/g, " ")}</b>.</>) : null}
       </p>
       {sel?.decision === "NO_TRADE" && <div className="small">Why not: <Codes codes={sel.no_trade_reasons} /></div>}
@@ -254,7 +255,7 @@ export function IndianMarkets({ focus }: { focus: string }) {
           { k: "basis", label: "Basis", num: true, r: (x) => fmt(x.c.basis, 1) }, { k: "vwap", label: "VWAP", num: true, r: (x) => fmt(x.c.vwap, 1) },
           { k: "atr", label: "ATR 14", num: true, r: (x) => fmt(x.c.atr, 1) }, { k: "rvol", label: "Rel. volume", num: true, r: (x) => fmt(x.c.rvol, 2) },
           { k: "bu", label: "Futures OI build-up", r: (x) => x.c.buildup?.replace(/_/g, " ") ?? "—" },
-          { k: "reg", label: "Regime", r: (x) => x.r?.regime_ref != null ? `${x.r.regime_ref} ${x.r.regime_name}` : <span className="muted small">{x.r ? "warming up (needs more 5-minute bars)" : "—"}</span> },
+          { k: "reg", label: "Regime", r: (x) => x.r?.regime_ref != null ? <Reg r={x.r} /> : <span className="muted small">{x.r ? "warming up (needs more 5-minute bars)" : "—"}</span> },
           { k: "src", label: "Source", r: (x) => <Prov p={x.p} /> },
         ]} rows={UNDERLYINGS.map((u) => ({ u, c: mk?.features?.[u]?.ctx ?? {}, r: rg?.regime?.[u], p: mk?.features?.[u]?.provenance,
                q: (mk?.quotes ?? []).find((q: any) => q.instrument_id === `NSE_IDX_${u}`),

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Reg } from "./glossary";
 import { fmt, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, Empty, Meter, Prov, Table, Tile } from "./ui";
 import PriceChart from "./PriceChart";
@@ -74,7 +75,7 @@ export function OverviewWs({ st }: { st: any }) {
         return (
           <Card key={u} title={`${u}`} right={<Badge kind={h?.result === "PASS" ? "ok" : "warn"}>data {h?.result ?? "—"}</Badge>}>
             <div className="kv">
-              <div><span>Regime</span><b className="regime">{r ? `${r.regime_ref} ${r.regime_name}` : "—"}</b> {r && <Badge kind={r.confidence_band === "HIGH" ? "ok" : r.confidence_band === "MODERATE" ? "info" : "warn"}>confidence {fmt(r.confidence, 2)}</Badge>}</div>
+              <div><span>Regime</span><b>{r ? <Reg r={r} /> : "—"}</b> {r && <Badge kind={r.confidence_band === "HIGH" ? "ok" : r.confidence_band === "MODERATE" ? "info" : "warn"}>confidence {fmt(r.confidence, 2)}</Badge>}</div>
               <div><span>Composite D</span><b className={r?.composite_D > 0 ? "pos" : r?.composite_D < 0 ? "neg" : ""}>{fmt(r?.composite_D, 1)}</b></div>
               <div><span>Latest decision</span><b>{s ? s.decision.replace(/_/g, " ") : "—"}</b> <span className="muted small">{s ? istTime(s.ts_ms) : ""}</span></div>
               {s?.decision === "NO_TRADE" && <div><span>Why</span><Codes codes={s.no_trade_reasons} /></div>}
@@ -280,7 +281,7 @@ export function RegimeWs({ sub }: { sub: string }) {
         if (!r) return <Card key={u} title={u}><Empty>No regime yet: the first evaluation runs on the first closed 5-minute bar.</Empty></Card>;
         const f = mk?.features?.[u];
         return (
-          <Card key={u} title={<>{u} · <span className="regime">{r.regime_ref} {r.regime_name}</span></>} right={<Badge kind={r.status === "CLASSIFIED" ? "ok" : "warn"}>{r.status}</Badge>}>
+          <Card key={u} title={<>{u} · <span><Reg r={r} plain /></span></>} right={<Badge kind={r.status === "CLASSIFIED" ? "ok" : "warn"}>{r.status}</Badge>}>
             {sub === "Regime" && <>
             <div className="kv">
               <div><span>Confidence</span><b>{fmt(r.confidence, 2)}</b> <Badge kind={r.confidence_band === "HIGH" ? "ok" : r.confidence_band === "MODERATE" ? "info" : "warn"}>{r.confidence_band}</Badge><Meter value={r.confidence} /></div>

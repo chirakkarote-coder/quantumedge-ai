@@ -119,3 +119,12 @@ def test_new_topics_and_summary_never_fail_without_data():
         assert out["lines"] and out["decision_use"] is False
     s = lcm.build("summary", "NIFTY", src)
     assert s["lines"][0]["label"] == "Overall" and len(s["lines"]) > 10
+
+
+def test_regime_line_names_code_and_plain_meaning():
+    from qe.api import live_commentary as lcm
+    reg = {"regime": {"NIFTY": {"regime_code": 20, "regime_name": "Choppy / Whipsaw", "composite_D": 5.0, "as_of_ms": 1,
+                                "dimensions": {"direction": "WEAK_BULL"}, "confidence": 0.7}}}
+    src = lambda k: reg if k == "regime" else 1  # noqa: E731
+    txt = lcm.build("regime", "NIFTY", src)["lines"][0]["text"]
+    assert "REG20" in txt and "flipping direction" in txt and "weak bull" in txt and "{" not in txt

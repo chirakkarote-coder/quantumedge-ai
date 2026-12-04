@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { glossText } from "./glossary";
 import { istTime, usePoll } from "./api";
 import { Badge, reasonText } from "./ui";
 
@@ -42,36 +43,68 @@ const TITLE: Record<string, string> = {
   scalping: "Scalping", patterns: "Chart patterns", context: "News & events", system: "System & data", summary: "Summary of all areas",
 };
 
+/** Which index the commentary cards show: the focus index, NIFTY, BANK NIFTY, or both side by side. */
+type Which = "FOCUS" | "NIFTY" | "BANKNIFTY" | "BOTH";
+let whichNow: Which = (() => { try { return (localStorage.getItem("qe.cmWhich") as Which) || "BOTH"; } catch { return "BOTH"; } })();
+const whichSubs = new Set<(w: Which) => void>();
+export function useWhich(): [Which, (w: Which) => void] {
+  const [w, setW] = useState<Which>(whichNow);
+  useEffect(() => { whichSubs.add(setW); return () => { whichSubs.delete(setW); }; }, []);
+  return [w, (x: Which) => { whichNow = x; try { localStorage.setItem("qe.cmWhich", x); } catch { /* */ } whichSubs.forEach((f) => f(x)); }];
+}
+export function WhichPicker() {
+  const [w, setW] = useWhich();
+  return (
+    <span className="seg" role="group" aria-label="Commentary index">
+      {([["FOCUS", "Focus"], ["NIFTY", "NIFTY"], ["BANKNIFTY", "BANK NIFTY"], ["BOTH", "Both"]] as [Which, string][]).map(([k, l]) =>
+        <button key={k} className={w === k ? "on" : ""} aria-pressed={w === k} onClick={() => setW(k)}>{l}</button>)}
+    </span>
+  );
+}
+
+function Lines({ topic, u, ms, label }: { topic: string; u: string; ms: number; label?: boolean }) {
+  const { data, error } = usePoll<any>(`/api/commentary/${topic}?underlying=${u}`, ms);
+  const live = data?.mode === "live";
+  return (
+    <div>
+      {label && <h4 className="cm-u">{u === "BANKNIFTY" ? "BANK NIFTY" : u}</h4>}
+      <p className="muted small" style={{ margin: "0 0 6px" }}>
+        {data ? <>data as of {istTime(data.as_of_ms)} IST{live ? <> · <Badge kind="ok">LIVE</Badge></> : data.mode ? <> · <Badge kind="muted">{({ simulate: "SIMULATED", replay: "REPLAY" } as any)[data.mode] ?? String(data.mode).toUpperCase()}</Badge></> : null}</> : error ? `unavailable: ${error}` : "loading…"}
+      </p>
+      {data && <ul className="cm-lines">{data.lines.map((l: any, i: number) => {
+        const [kind, mark] = TONE[l.tone] ?? TONE.neutral;
+        return (
+          <li key={i}>
+            <Badge kind={kind}>{mark} {l.label}</Badge>
+            <span className="cm-text">{glossText(l.text)}{l.codes?.length ? <> {l.codes.map((c: string) => reasonText(c)).join("; ")}.</> : null}</span>
+            {l.ts_ms ? <span className="muted small cm-ts" title="time of the data this line describes">{istTime(l.ts_ms)}</span> : null}
+          </li>
+        );
+      })}</ul>}
+    </div>
+  );
+}
+
 /** Real-time commentary: what the numbers on this page mean right now, refreshed every 5 seconds. */
-export function LiveCommentary({ topic, focus, ms = 5000, fixedOpen }: { topic: string; focus: string; ms?: number; fixedOpen?: boolean }) {
-  const { data, error } = usePoll<any>(`/api/commentary/${topic}?underlying=${focus}`, ms);
+export function LiveCommentary({ topic, focus, ms = 5000, fixedOpen, single }: { topic: string; focus: string; ms?: number; fixedOpen?: boolean; single?: boolean }) {
   const [open0, setOpen] = useState(() => { try { return localStorage.getItem("qe.commentary") !== "0"; } catch { return true; } });
+  const [w] = useWhich();
   const open = fixedOpen || open0;
   const toggle = () => { setOpen((o) => { try { localStorage.setItem("qe.commentary", o ? "0" : "1"); } catch { /* */ } return !o; }); };
-  const live = data?.mode === "live";
+  const us = single || w === "FOCUS" ? [focus] : w === "BOTH" ? ["NIFTY", "BANKNIFTY"] : [w];
   return (
     <section className="card commentary" aria-live="polite">
       <header>
-        <h3>Live commentary · {TITLE[topic] ?? topic} · {focus}</h3>
+        <h3>Live commentary · {TITLE[topic] ?? topic}{us.length === 1 ? ` · ${us[0] === "BANKNIFTY" ? "BANK NIFTY" : us[0]}` : ""}</h3>
         <span className="muted small">
-          {data ? <>data as of {istTime(data.as_of_ms)} IST{live ? <> · <Badge kind="ok">LIVE</Badge></> : data.mode ? <> · <Badge kind="muted">{({ simulate: "SIMULATED", replay: "REPLAY" } as any)[data.mode] ?? String(data.mode).toUpperCase()}</Badge></> : null}</> : error ? "unavailable" : "loading…"}
+          {!single && <WhichPicker />}
           {!fixedOpen && <>{" "}<button className="ghost sm" onClick={toggle} aria-expanded={open}>{open ? "Hide" : "Show"}</button></>}
         </span>
       </header>
-      {open && <div className="card-body">
-        {error && !data && <p className="muted small">Commentary is unavailable: {error}</p>}
-        {data && <ul className="cm-lines">{data.lines.map((l: any, i: number) => {
-          const [kind, mark] = TONE[l.tone] ?? TONE.neutral;
-          return (
-            <li key={i}>
-              <Badge kind={kind}>{mark} {l.label}</Badge>
-              <span className="cm-text">{l.text}{l.codes?.length ? <> {l.codes.map((c: string) => reasonText(c)).join("; ")}.</> : null}</span>
-              {l.ts_ms ? <span className="muted small cm-ts" title="time of the data this line describes">{istTime(l.ts_ms)}</span> : null}
-            </li>
-          );
-        })}</ul>}
-        {data && <p className="muted small cm-note">{data.note}</p>}
+      {open && <div className={`card-body ${us.length > 1 ? "cm-both" : ""}`}>
+        {us.map((u) => <Lines key={`${topic}/${u}`} topic={topic} u={u} ms={ms} label={us.length > 1} />)}
       </div>}
+      {open && <p className="muted small cm-note" style={{ padding: "0 12px 8px" }}>Interpretation of the current numbers, refreshed every few seconds. Not a signal or an instruction. Hover a code such as REG20 for its meaning.</p>}
     </section>
   );
 }
@@ -95,9 +128,16 @@ export function CommentaryLines({ lines, onPick }: { lines: any[]; onPick?: (l: 
 
 /** One page with every area's live commentary, under a live summary of them all. */
 export function AllCommentary({ focus }: { focus: string }) {
+  const [u, setU] = useState(focus);
   return (
-    <div className="grid two">
-      {ALL_TOPICS.map((t) => <div key={`${t}/${focus}`}><LiveCommentary topic={t} focus={focus} ms={10000} fixedOpen /></div>)}
+    <div className="stack">
+      <LiveCommentary topic="summary" focus={focus} ms={10000} fixedOpen />
+      <div className="chart-bar"><span className="small">Areas below for</span>
+        <span className="seg">{["NIFTY", "BANKNIFTY"].map((x) => <button key={x} className={u === x ? "on" : ""} onClick={() => setU(x)}>{x === "BANKNIFTY" ? "BANK NIFTY" : x}</button>)}</span>
+        <span className="muted small">(the summary above follows the Focus / NIFTY / BANK NIFTY / Both switch)</span></div>
+      <div className="grid two">
+        {ALL_TOPICS.map((t) => <div key={`${t}/${u}`}><LiveCommentary topic={t} focus={u} ms={10000} fixedOpen single /></div>)}
+      </div>
     </div>
   );
 }

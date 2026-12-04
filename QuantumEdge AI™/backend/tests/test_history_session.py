@@ -94,3 +94,22 @@ def test_build_and_backtest_a_history_day(tmp_path, monkeypatch):
         not p.latest_candidates.get("NIFTY")
     monkeypatch.setattr(M, "DATA_DIR", tmp_path)
     assert any(s["name"] == "2026-12-02_HIST_NIFTY" for s in M.sessions()["sessions"])
+
+
+def test_long_jobs_allowed_and_built_days_skipped(tmp_path):
+    from datetime import timedelta
+    (tmp_path / ".env").write_text("DHAN_CLIENT_ID=1\nDHAN_ACCESS_TOKEN=tok\n")
+    (tmp_path / "sessions" / "2026-11-02_HIST_NIFTY").mkdir(parents=True)
+    calls = []
+
+    def post(url, body, headers, timeout):
+        calls.append(url)
+        return 200, b"{}"
+    jobs = hs.HistorySessions(tmp_path / ".env", tmp_path, post=post, sleep=lambda s: None)
+    j = jobs.start(["NIFTY"], "2026-08-03", "2026-11-27")          # ~4 months, far more than the old 22-day cap
+    assert j["spec"]["trading_days"] > 60 and j["skipped_existing"] == 1 and j["total"] == j["spec"]["trading_days"] - 1
+    assert j["eta_min"] > 0 and j["requests_est"] == j["total"] * hs.HistorySessions.requests_per_day()
+    jobs.stop(j["id"])
+    import pytest
+    with pytest.raises(ValueError):
+        jobs.start(["NIFTY"], (date(2026, 11, 27) - timedelta(days=500)).isoformat(), "2026-11-27")
