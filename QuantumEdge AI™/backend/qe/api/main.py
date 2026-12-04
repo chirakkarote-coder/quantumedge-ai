@@ -593,6 +593,23 @@ def scalping_ep(underlying: str) -> dict:
         return {**runner.p().scalping.view(underlying.upper()), "decision_use": False}
 
 
+@app.get("/api/patterns/{underlying}")
+def patterns_ep(underlying: str, tf: int = 1) -> dict:
+    """Rule-based chart patterns (not AI): pivots, support/resistance, double tops/bottoms, triangles,
+    flags and candlestick patterns on closed index bars. Display only, UNVALIDATED."""
+    from ..analytics import patterns
+    if tf not in (1, 5, 15):
+        raise HTTPException(400, "tf must be 1, 5 or 15")
+    u = underlying.upper()
+    with runner.lock:
+        s = runner.p().candles.get(f"NSE_IDX_{u}", tf)
+        bars = list(s.closed) if s else []
+    out = patterns.analyse(bars, tf)
+    out["underlying"] = u
+    out["bars_ohlc"] = [{"t": c.start_ms, "o": c.open, "h": c.high, "l": c.low, "c": c.close} for c in bars]
+    return out
+
+
 @app.get("/api/pcr/{underlying}")
 def pcr_ep(underlying: str, expiry: str | None = None, interval_s: int = 0) -> dict:
     """PCR at every option-chain snapshot (about every 3 s per expiry cycle), or resampled."""
@@ -848,7 +865,26 @@ def dhan_credentials_save(body: CredentialsIn) -> dict:
     except dhan_credentials.CredentialError as e:
         raise HTTPException(422, str(e)) from None
     log.info("DhanHQ credentials updated in the local .env (values not logged)")
+    if _backfill_missing():
+        threading.Thread(target=_rebuild_live, args=("token saved",), daemon=True).start()
     return dhan_credentials.status(ENV_FILE)
+
+
+def _backfill_missing() -> bool:
+    """A live run that started without a token never fetched the minutes before its recording."""
+    bf = (runner.feed or {}).get("backfill") or {}
+    return (runner.info.get("mode") == "live" and runner.info.get("state") == "RUNNING"
+            and not bf.get("from_ms") and any("No DhanHQ token" in n or "could not reach" in n or "HTTP" in n
+                                               for n in bf.get("dhan") or []))
+
+
+def _rebuild_live(why: str) -> str | None:
+    """Restart live follow so the day is rebuilt from 09:15 (only with no open paper position)."""
+    p = runner.platform
+    if p is not None and any(t.status in ("ORDERED", "OPEN", "EXITING") for t in p.trades.values()):
+        return "A paper position is open; rebuild after it closes."
+    log.info("Rebuilding the live day from market open (%s)", why)
+    return _follow_live()
 
 
 @app.post("/api/dhan/test", dependencies=[Depends(_local_only)])
@@ -1430,6 +1466,16 @@ def live_follow() -> dict:
     live_supervisor.tick()
     return live_status_ep()
 
+
+@app.post("/api/live/rebuild", dependencies=[Depends(_local_only)])
+def live_rebuild() -> dict:
+    """Rebuild today from 09:15 (DhanHQ minute candles + all of today's recordings), then follow live."""
+    err = _rebuild_live("requested")
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": True, "run": runner.info}
+
+
 # ---- real-time commentary -----------------------------------------------------
 from . import live_commentary as lcm  # noqa: E402
 
@@ -1443,7 +1489,9 @@ def commentary_ep(topic: str, underlying: str = "NIFTY") -> dict:
     getters = {"regime": regime, "strategy": strategy, "status": status, "execution": execution,
                "analytics": analytics_ep, "learning": learning, "market": market, "markets": board_markets,
                "intermarket": intermarket_ep, "portfolio": portfolio_ep,
-               f"options:{u}": lambda: options_ep(u), f"options_history:{u}": lambda: options_history_ep(u)}
+               f"options:{u}": lambda: options_ep(u), f"options_history:{u}": lambda: options_history_ep(u),
+               f"scalping:{u}": lambda: scalping_ep(u), f"patterns:{u}": lambda: patterns_ep(u, 1),
+               "calendar": context_calendar, "news": lambda: context_news(None, None, 60), "feed": feed}
     cache: dict[str, Any] = {}
 
     def src(key: str) -> Any:

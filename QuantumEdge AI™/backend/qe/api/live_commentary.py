@@ -12,7 +12,11 @@ from typing import Any, Callable
 
 IST = timezone(timedelta(hours=5, minutes=30))
 TOPICS = ("market", "regime", "forecast", "evidence", "strategy", "options", "execution", "risk", "performance",
-          "breadth", "intermarket", "learning")
+          "breadth", "intermarket", "learning", "scalping", "patterns", "context", "system", "summary")
+TITLES = {"market": "Market", "regime": "Regime", "forecast": "Forecast", "evidence": "Evidence", "strategy": "Strategy",
+          "options": "Options", "execution": "Paper trading", "risk": "Risk", "performance": "Performance",
+          "breadth": "Breadth", "intermarket": "Intermarket", "learning": "Learning", "scalping": "Scalping",
+          "patterns": "Chart patterns", "context": "News & events", "system": "System & data", "summary": "Summary"}
 
 
 def _t(ms: Any) -> str:
@@ -332,9 +336,121 @@ def _market(src: Src, u: str) -> tuple[list[dict], Any]:
     return out, ts
 
 
+def _scalping(src: Src, u: str) -> tuple[list[dict], Any]:
+    v = src(f"scalping:{u}") or {}
+    if v.get("status") != "OK":
+        return [L("Scalping", v.get("note") or "Waiting for closed 1-minute bars.", "neutral")], None
+    ts = v.get("as_of_ms")
+    out = [L(c["label"], c["text"], c.get("tone", "neutral"), ts) for c in (v.get("commentary") or [])]
+    ev = [e for e in v.get("events") or [] if e["kind"] in ("TRIGGERED", "INVALIDATED") and not e.get("catch_up")][:2]
+    for e in ev:
+        out.append(L("Alert", e["message"], "pos" if e["kind"] == "TRIGGERED" else "warn", e["t"]))
+    return out or [L("Scalping", "No reading yet.", "neutral", ts)], ts
+
+
+def _patterns(src: Src, u: str) -> tuple[list[dict], Any]:
+    v = src(f"patterns:{u}") or {}
+    if v.get("status") != "OK":
+        return [L("Chart patterns", v.get("note") or "Waiting for closed bars.", "neutral")], None
+    ts = v.get("as_of_ms")
+    return [L(c["label"], c["text"], c.get("tone", "neutral"), ts) for c in (v.get("commentary") or [])] + [
+        L("Method", "Fixed geometric rules on 1-minute bars (not an AI model); UNVALIDATED.", "neutral", ts)], ts
+
+
+def _context(src: Src, u: str) -> tuple[list[dict], Any]:
+    ts = src("now_ms")
+    out = []
+    cal = src("calendar") or {}
+    today = [e for e in cal.get("events") or [] if e.get("days_away") is not None and e["days_away"] <= 0 <= (e["days_away"] + 7)
+             and (e.get("end") or e.get("date") or "") >= (cal.get("today") or "")]
+    nxt = sorted([e for e in cal.get("events") or [] if (e.get("days_away") or -1) > 0], key=lambda e: e["days_away"])[:2]
+    for e in today[:3]:
+        r = e.get("remarks")
+        rem = ((r.get("items") if isinstance(r, dict) else r) or [])[:1]
+        out.append(L("Today", f"{e.get('event')} ({e.get('country')}) is under way or due today"
+                              + (f". Latest: {rem[0].get('title')}" if rem and isinstance(rem[0], dict) else "") + ".", "warn", ts))
+    for e in nxt:
+        out.append(L("Upcoming", f"{e.get('event')} ({e.get('country')}) in {e['days_away']} day{'s' if e['days_away'] != 1 else ''}, {e.get('date')}.", "neutral", ts))
+    news = src("news") or {}
+    items = news.get("items") or []
+    if not items:
+        bad = sum(1 for f in news.get("feeds") or [] if f.get("ok") is False)
+        out.append(L("News", "No headlines loaded" + (f": {bad} feeds could not be reached." if bad else "."), "warn", ts))
+    for region in ("India", "Global"):
+        xs = [h for h in items if h.get("region") == region][:20]
+        if not xs:
+            continue
+        sc = sum(h.get("tone_score") or 0 for h in xs)
+        bull, bear = sum(1 for h in xs if (h.get("tone_score") or 0) > 0), sum(1 for h in xs if (h.get("tone_score") or 0) < 0)
+        tone = "pos" if sc > 1 else "neg" if sc < -1 else "neutral"
+        out.append(L(f"{region} news", f"Of the latest {len(xs)} {region} headlines, {bull} read bullish and {bear} bearish by keyword "
+                                       f"(net {sc:+d}). Top: {xs[0].get('title')}", tone, ts))
+    return out or [L("News & events", "No calendar or news data yet.", "neutral", ts)], ts
+
+
+def _system(src: Src, u: str) -> tuple[list[dict], Any]:
+    st = src("status") or {}
+    f = src("feed") or {}
+    ts = st.get("now_ms") or src("now_ms")
+    out = [L("Mode", f"Operating mode {st.get('operating_mode', 'PAPER')}; live execution "
+                     f"{'locked' if str(st.get('live_lock', 'ENGAGED')).upper() in ('ENGAGED', 'LOCKED', 'TRUE') else str(st.get('live_lock'))}.", "neutral", ts)]
+    if f.get("mode"):
+        rate = f.get("per_s_10s")
+        out.append(L("Feed", f"{str(f['mode']).upper()} run {str(f.get('state', '')).lower()}: {_f(rate, 0)} records a second over the last 10 s, "
+                             f"{f.get('records', 0):,} in all" + (f"; last data {f['last_data_age_s']:.0f} s ago" if f.get("last_data_age_s") is not None else "") + ".",
+                     "pos" if (rate or 0) > 0 else "warn", ts))
+    if f.get("catching_up"):
+        out.append(L("Catching up", f"Reading this morning's data: {_f(f.get('catchup_pct'), 0)}% done, {_f((f.get('catchup_behind_s') or 0) / 60, 0)} min behind.", "warn", ts))
+    bf = f.get("backfill") or {}
+    if f.get("mode") == "live":
+        if bf.get("from_ist"):
+            out.append(L("From 09:15", f"Today's data starts at {bf['from_ist'][11:16]} IST (DhanHQ 1-minute candles and earlier recordings).", "pos", ts))
+        elif bf.get("dhan"):
+            out.append(L("From 09:15", "The minutes before the recording started are missing: " + bf["dhan"][0], "warn", ts))
+    for k, h in (st.get("data_health") or {}).items():
+        if isinstance(h, dict) and h.get("result") and k != "clock":
+            out.append(L(f"Data {k}", f"{h['result']}" + (f": {', '.join(h.get('reasons') or [])}" if h.get("reasons") else "") + ".",
+                         "pos" if h["result"] in ("PASS", "VALID") else "warn", ts))
+    for p in (st.get("problems") or [])[:3]:
+        out.append(L("Problem", str(p.get("message") if isinstance(p, dict) else p), "warn", ts))
+    return out, ts
+
+
+ORDER = ("market", "regime", "evidence", "forecast", "scalping", "patterns", "options", "strategy", "execution", "risk",
+         "breadth", "intermarket", "context", "performance", "learning", "system")
+
+
+def _summary(src: Src, u: str) -> tuple[list[dict], Any]:
+    ts = src("now_ms")
+    picks, pos, neg, warn, n = [], 0, 0, 0, 0
+    for t in ORDER:
+        try:
+            lines, _ = BUILDERS[t](src, u)
+        except Exception:  # noqa: BLE001
+            continue
+        if not lines:
+            continue
+        for x in lines:
+            n += 1
+            pos += x["tone"] == "pos"
+            neg += x["tone"] == "neg"
+            warn += x["tone"] == "warn"
+        best = next((x for x in lines if x["tone"] in ("pos", "neg")), next((x for x in lines if x["tone"] == "warn"), lines[0]))
+        text = best["text"] + (" " + ", ".join(c.replace("_", " ").lower() for c in best["codes"][:4]) + "." if best.get("codes") else "")
+        if t == "system" and best["label"].startswith("Data"):
+            text = f"{best['label']} {text}"
+        picks.append(L(TITLES[t], text, best["tone"], best.get("ts_ms")))
+    lean = ("leaning bullish" if pos > 1.5 * neg and pos >= 3 else "leaning bearish" if neg > 1.5 * pos and neg >= 3 else "mixed")
+    head = L("Overall", f"Across {len(picks)} areas, {pos} readings are positive, {neg} negative and {warn} need attention: "
+                        f"the picture for {u} is {lean}. This counts the tone of the commentary lines; it is not a signal.",
+             "pos" if lean == "leaning bullish" else "neg" if lean == "leaning bearish" else "neutral", ts)
+    return [head] + picks, ts
+
+
 BUILDERS = {"market": _market, "regime": _regime, "forecast": _forecast, "evidence": _evidence, "strategy": _strategy,
             "options": _options, "execution": _execution, "risk": _risk, "performance": _performance, "breadth": _breadth,
-            "intermarket": _intermarket, "learning": _learning}
+            "intermarket": _intermarket, "learning": _learning, "scalping": _scalping, "patterns": _patterns,
+            "context": _context, "system": _system, "summary": _summary}
 
 
 def build(topic: str, u: str, src: Src) -> dict[str, Any]:

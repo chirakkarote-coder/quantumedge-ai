@@ -1,6 +1,75 @@
 /* Scalping Engine (Manoj's top-10 scalping specification): identification only, never orders. */
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fmt, istTime, usePoll } from "./api";
+import { CommentaryLines } from "./commentary";
+import { COL, Level, LevelChart, Marker, Overlay } from "./levelchart";
 import { Badge, Card, Empty, Table } from "./ui";
+
+/** Which overlays each setup relies on (the chart shows those, plus the setup's entry, stop and targets). */
+const USES: Record<string, string[]> = {
+  SC01: ["vwap", "prev15"], SC02: ["vwap", "lvn", "hvn"], SC03: ["vwap", "sd1", "ema"], SC04: ["vwap", "or"],
+  SC05: ["profile", "vwap"], SC06: ["vwap", "sd1", "sd2"], SC07: [], SC08: ["vwap", "ema", "sd1"],
+  SC09: ["vwap", "prev15"], SC10: ["vwap", "prev15", "ema"],
+};
+const EV_KIND: Record<string, string> = { TRIGGERED: "ok", INVALIDATED: "bad", DEVELOPING: "warn" };
+
+function SetupChart({ v, sid }: { v: any; sid: string }) {
+  const S = v.series ?? {};
+  const L = v.levels ?? {};
+  const s = (v.setups ?? []).find((x: any) => x.sid === sid);
+  const uses = USES[sid] ?? ["vwap"];
+  const bars = useMemo(() => (S.t ?? []).map((t: number, i: number) => ({ t, o: S.o[i], h: S.h[i], l: S.l[i], c: S.c[i] })), [v]);
+  const overlays: Overlay[] = useMemo(() => {
+    const o: Overlay[] = [];
+    const band = (k: number) => (S.vwap ?? []).map((x: number | null, i: number) => (x == null || S.vwap_sd?.[i] == null ? null : x + k * S.vwap_sd[i]));
+    if (uses.includes("vwap")) o.push({ label: "VWAP", color: COL.vwap, values: S.vwap ?? [], width: 2 });
+    if (uses.includes("sd1")) o.push({ label: "+1 SD", color: COL.sd1, values: band(1), dashed: true }, { label: "−1 SD", color: COL.sd1, values: band(-1), dashed: true });
+    if (uses.includes("sd2")) o.push({ label: "+2 SD", color: COL.sd2, values: band(2), dashed: true }, { label: "−2 SD", color: COL.sd2, values: band(-2), dashed: true });
+    if (uses.includes("ema")) o.push({ label: "EMA 9", color: COL.ema9, values: S.ema9 ?? [] }, { label: "EMA 20", color: COL.ema20, values: S.ema20 ?? [] });
+    return o;
+  }, [v, sid]);
+  const levels: Level[] = useMemo(() => {
+    const lv: Level[] = [];
+    const or = L.or15 ?? L.or5;
+    if (uses.includes("or") && or) lv.push({ price: or.high, label: `OR${L.or15 ? 15 : 5} high`, color: COL.or }, { price: or.low, label: `OR${L.or15 ? 15 : 5} low`, color: COL.or });
+    if (uses.includes("prev15") && L.prev15) lv.push({ price: L.prev15.high, label: "prev 15m H", color: COL.prev, dashed: true }, { price: L.prev15.low, label: "prev 15m L", color: COL.prev, dashed: true });
+    if (uses.includes("profile") && L.profile) lv.push({ price: L.profile.poc, label: "POC", color: COL.prof }, { price: L.profile.vah, label: "VAH", color: COL.prof, dashed: true }, { price: L.profile.val, label: "VAL", color: COL.prof, dashed: true });
+    if (uses.includes("lvn") && L.profile) (L.profile.lvn ?? []).slice(-3).forEach((x: number) => lv.push({ price: x, label: "LVN", color: COL.lvn, dashed: true }));
+    if (uses.includes("hvn") && L.profile) (L.profile.hvn ?? []).slice(-3).forEach((x: number) => lv.push({ price: x, label: "HVN", color: COL.prof, dashed: true }));
+    if (s?.entry) lv.push({ price: s.entry, label: "entry", color: COL.entry });
+    if (s?.stop) lv.push({ price: s.stop, label: "stop", color: COL.neg });
+    (s?.targets ?? []).forEach((x: number, i: number) => lv.push({ price: x, label: `T${i + 1}`, color: COL.pos, dashed: true }));
+    return lv;
+  }, [v, sid]);
+  const markers: Marker[] = useMemo(() => (v.events ?? []).filter((e: any) => e.sid === sid && (e.kind === "TRIGGERED" || e.kind === "INVALIDATED"))
+    .map((e: any) => e.kind === "TRIGGERED"
+      ? { t: e.t - 60000, above: e.direction < 0, color: e.direction > 0 ? COL.pos : COL.neg, text: `${sid} ${e.direction > 0 ? "long" : "short"}` }
+      : { t: e.t - 60000, above: true, color: COL.neutral, text: "✗ invalid", shape: "square" as const }), [v, sid]);
+  if (sid === "SC07") return <Empty>SC07 needs trade-side (aggressor) data for cumulative delta. The DhanHQ feed has none, so there is nothing honest to chart.</Empty>;
+  return (
+    <>
+      <LevelChart bars={bars} overlays={overlays} levels={levels} markers={markers} height={380} aria={`${v.underlying} 1-minute chart for ${sid}`} />
+      <p className="small muted">1-minute index bars. Shows what {sid} uses: {uses.map((u) => ({ vwap: "VWAP (futures volume)", sd1: "±1 SD", sd2: "±2 SD", ema: "EMA 9/20", or: "opening range", prev15: "previous 15-min high/low", profile: "POC/VAH/VAL (approx.)", lvn: "LVNs (approx.)", hvn: "HVNs (approx.)" } as any)[u]).join(", ")}{s?.entry ? ", and this setup's entry, stop and targets" : ""}. Arrows mark triggers; squares mark invalidations.</p>
+    </>
+  );
+}
+
+/** Browser notification + sound for new triggers and invalidations (only after the person turns it on). */
+function useAlertSound(events: any[], on: boolean) {
+  const seen = useRef<Set<string>>(new Set());
+  const first = useRef(true);
+  useEffect(() => {
+    const fresh = (events ?? []).filter((e) => (e.kind === "TRIGGERED" || e.kind === "INVALIDATED") && !e.catch_up && !seen.current.has(`${e.t}${e.sid}${e.kind}`));
+    fresh.forEach((e) => seen.current.add(`${e.t}${e.sid}${e.kind}`));
+    if (first.current) { first.current = false; return; }
+    if (!on || !fresh.length) return;
+    try {
+      const ctx = new AudioContext(); const o = ctx.createOscillator(); const g = ctx.createGain();
+      o.frequency.value = fresh[0].kind === "TRIGGERED" ? 880 : 440; g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.25);
+    } catch { /* no audio */ }
+    try { if ("Notification" in window && Notification.permission === "granted") fresh.forEach((e) => new Notification(`QuantumEdge · ${e.kind} ${e.sid}`, { body: e.message })); } catch { /* */ }
+  }, [events, on]);
+}
 
 const PERM_KIND: Record<string, string> = {
   "ELIGIBLE FOR VALIDATION": "ok", OBSERVE: "warn", REJECTED: "bad", "NO TRADE": "muted", UNAVAILABLE: "muted",
@@ -23,12 +92,49 @@ function ScoreBar({ v }: { v?: number | null }) {
 
 export function ScalpingEngine({ focus }: { focus: string }) {
   const { data: v } = usePoll<any>(`/api/scalping/${focus}`, 4000);
+  const [pick, setPick] = useState<string | null>(null);
+  const [sound, setSound] = useState(() => { try { return localStorage.getItem("qe.scalpAlerts") === "1"; } catch { return false; } });
+  useAlertSound(v?.events ?? [], sound);
+  const toggleSound = () => {
+    const nv = !sound; setSound(nv);
+    try { localStorage.setItem("qe.scalpAlerts", nv ? "1" : "0"); } catch { /* */ }
+    try { if (nv && "Notification" in window && Notification.permission === "default") Notification.requestPermission(); } catch { /* */ }
+  };
   if (!v) return <Card title="Scalping engine"><Empty>Loading…</Empty></Card>;
   if (v.status !== "OK") return <Card title={`Scalping engine · ${focus}`}><Empty>{v.note ?? v.detail ?? "Waiting for 1-minute bars."}</Empty></Card>;
   const L = v.levels ?? {};
   const prim = (v.setups ?? []).find((s: any) => s.sid === v.primary);
+  const sid = pick ?? v.primary ?? "SC03";
+  const sel = (v.setups ?? []).find((s: any) => s.sid === sid);
+  const evs = (v.events ?? []).filter((e: any) => e.kind !== "DEVELOPING" || !e.catch_up);
   return (
     <div className="grid two">
+      <Card title={`Chart · ${sid} ${sel?.name ?? ""}`} className="span2" right={<span>
+        <select value={sid} onChange={(e) => setPick(e.target.value)} aria-label="Setup to chart">
+          {(v.setups ?? []).map((s: any) => <option key={s.sid} value={s.sid}>{s.sid} {s.name} · {s.state}</option>)}
+        </select>{" "}{sel && <Badge kind={STATE_KIND[sel.state] ?? "muted"}>{sel.state}</Badge>}</span>}>
+        {v.series ? <SetupChart v={v} sid={sid} /> : <Empty>Waiting for 1-minute bars.</Empty>}
+        {sel && sel.state !== "UNAVAILABLE" && <p className="small">
+          <b>Now:</b> {sel.state === "TRIGGERED" ? <>triggered {dir(sel.direction)} · entry {fmt(sel.entry, 1)} · stop {fmt(sel.stop, 1)} · R:R {fmt(sel.rr, 2)} · {sel.permission}</> : sel.state === "DEVELOPING" ? "developing" : "not present"}
+          {(sel.evidence ?? []).length ? <> · evidence: {sel.evidence.join("; ")}</> : null}
+          {(sel.contra ?? []).length ? <> · against: {sel.contra.join("; ")}</> : null}
+          {sel.trigger ? <> · trigger: {sel.trigger}</> : null}{sel.invalidation ? <> · invalidation: {sel.invalidation}</> : null}
+        </p>}
+      </Card>
+      <Card title={`Live commentary · scalping · ${focus}`} className="span2" right={<span className="muted small">bar to {istTime(v.as_of_ms)} IST · click a setup line to chart it</span>}>
+        <CommentaryLines lines={v.commentary ?? []} onPick={(l) => setPick(l.sid)} />
+        <p className="small muted">Interpretation of the current numbers on the last closed 1-minute bar. Not a signal or an instruction.</p>
+      </Card>
+      <Card title="Scalping alerts" className="span2" right={<button className={sound ? "sm" : "ghost sm"} onClick={toggleSound} aria-pressed={sound}>{sound ? "🔔 Sound and pop-up on" : "🔕 Sound and pop-up off"}</button>}>
+        {!evs.length ? <Empty>No trigger, invalidation or developing setup yet today.</Empty> :
+          <Table dense cols={[
+            { k: "t", label: "Time", r: (e) => istTime(e.t) },
+            { k: "kind", label: "Alert", r: (e) => <Badge kind={EV_KIND[e.kind] ?? "muted"}>{e.kind}</Badge> },
+            { k: "sid", label: "Setup", r: (e) => <button className="link" onClick={() => setPick(e.sid)}>{e.sid}</button> },
+            { k: "message", label: "What happened", r: (e) => <span className="small">{e.message}{e.catch_up ? <span className="muted"> (rebuilt from the morning, no alert raised)</span> : null}</span> },
+          ]} rows={evs.slice(0, 40)} />}
+        <p className="small muted">Triggers and invalidations on live bars are also raised in Smart Alerts (codes SCALP_TRIGGERED, SCALP_INVALIDATED). An invalidation means a bar crossed the stop level of a trigger from the last 30 minutes. Sound and pop-ups work while this page is open.</p>
+      </Card>
       <Card title={`Current read · ${focus}`} className="span2" right={<span><Badge kind={PERM_KIND[v.permission] ?? "muted"}>{v.permission}</Badge> <Badge kind="warn">UNVALIDATED</Badge></span>}>
         <Table dense cols={[{ k: "k", label: "" }, { k: "v", label: "" }]} rows={[
           { k: "Market regime", v: <>{v.market_regime?.engine ?? "—"} · structure {v.market_regime?.structure} · volatility {v.market_regime?.volatility ?? "—"}</> },
@@ -50,7 +156,7 @@ export function ScalpingEngine({ focus }: { focus: string }) {
       </Card>
       <Card title="Ten setups now" className="span2">
         <Table dense cols={[
-          { k: "sid", label: "ID" }, { k: "name", label: "Strategy" }, { k: "priority", label: "Priority" },
+          { k: "sid", label: "ID", r: (s) => <button className="link" onClick={() => setPick(s.sid)} title="Chart this setup">{s.sid}</button> }, { k: "name", label: "Strategy" }, { k: "priority", label: "Priority" },
           { k: "state", label: "State", r: (s) => <Badge kind={STATE_KIND[s.state] ?? "muted"}>{s.state}</Badge> },
           { k: "direction", label: "Direction", r: (s) => s.direction ? dir(s.direction) : "—" },
           { k: "strategy_score", label: "Strategy score", r: (s) => s.state === "UNAVAILABLE" ? "—" : <ScoreBar v={s.strategy_score} /> },

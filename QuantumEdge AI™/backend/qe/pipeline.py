@@ -407,8 +407,13 @@ class Platform:
             fid = self.fut_ids.get(u)
             f = self.candles.get(fid, 1) if fid else None
             last = self._last_signal.get(u)
-            self.scalping.on_bar(u, list(s.closed) if s else [], list(f.closed) if f else [],
-                                 self.latest_regime.get(u), last[1] if last else None, self.catching_up)
+            out = self.scalping.on_bar(u, list(s.closed) if s else [], list(f.closed) if f else [],
+                                       self.latest_regime.get(u), last[1] if last else None, self.catching_up)
+            if not self.catching_up:                 # alerts only on live bars, never on the morning rebuild
+                for e in out.get("new_events") or []:
+                    if e["kind"] in ("TRIGGERED", "INVALIDATED"):
+                        self.alert(e["severity"], f"SCALP_{e['kind']}",
+                                   {"underlying": u, "sid": e["sid"], "message": e["message"], "decision_use": False})
         except Exception:  # noqa: BLE001  identification must never stop the engine
             import logging
             logging.getLogger("qe.scalping").exception("scalping identification failed for %s", u)

@@ -82,3 +82,26 @@ def test_catch_up_bars_are_never_eligible():
     idx.append(C(t, orh - 2, orh + 10, orh - 3, orh + 8)); fut.append(C(t, 0, 0, 0, 0, 4000, 101000))
     out = ScalpingEngine().on_bar("NIFTY", idx, fut, None, None, catching_up=True)
     assert all(s["permission"] != "ELIGIBLE FOR VALIDATION" for s in out["setups"])
+
+
+def test_trigger_then_invalidation_raise_events_and_view_has_chart_and_commentary():
+    idx, fut = _day(40)
+    lo15 = min(c.low for c in idx[15:30])
+    t = idx[-1].start_ms + 60_000
+    idx.append(C(t, lo15 - 1, lo15, lo15 - 12, lo15 - 8)); fut.append(C(t, 0, 0, 0, 0, 5000, 100000))
+    t += 60_000
+    idx.append(C(t, lo15 - 6, lo15 + 6, lo15 - 7, lo15 + 5)); fut.append(C(t, 0, 0, 0, 0, 1500, 100000))
+    eng = ScalpingEngine()
+    eng.on_bar("NIFTY", idx[:-1], fut[:-1], None, None)
+    out = eng.on_bar("NIFTY", idx, fut, None, None)
+    trig = [e for e in out["new_events"] if e["kind"] == "TRIGGERED" and e["sid"] == "SC01"]
+    assert trig and "stop" in trig[0]["message"]
+    stop = next(s for s in out["setups"] if s["sid"] == "SC01")["stop"]
+    t += 60_000
+    idx.append(C(t, stop + 2, stop + 3, stop - 5, stop - 4)); fut.append(C(t, 0, 0, 0, 0, 1500, 100000))   # falls through the stop
+    out = eng.on_bar("NIFTY", idx, fut, None, None)
+    assert any(e["kind"] == "INVALIDATED" and e["sid"] == "SC01" for e in out["new_events"])
+    v = eng.view("NIFTY")
+    assert len(v["series"]["t"]) == len(idx) and v["series"]["vwap"][-1] is not None
+    assert v["commentary"] and any(e["kind"] == "INVALIDATED" for e in v["events"])
+    assert "new_events" not in v

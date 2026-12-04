@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { fmt, inr, istTime, usePoll } from "./api";
+import { fmt, inr, istTime, post, usePoll } from "./api";
 import { Badge, Codes, GapStatus, Unavailable } from "./ui";
 import {
   AnalyticsWs, ExecutionWs, LearningWs, MarketWs, RegimeWs, RunPanel, SettingsView, StrategyWs, pickFeatured,
@@ -11,12 +11,13 @@ import {
 } from "./pages";
 import { IndicatorStudio } from "./studio";
 import { ScalpingEngine } from "./scalping";
+import { ChartPatterns } from "./patterns";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { DataLibrary, LiveCard, LiveStrip, MarketStatusBadge } from "./datalib";
 import { ChartWindowToggle } from "./charts";
-import { COMMENTARY_TOPIC, LiveCommentary } from "./commentary";
+import { AllCommentary, COMMENTARY_TOPIC, LiveCommentary, SECTION_TOPIC } from "./commentary";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
@@ -34,6 +35,7 @@ const stack = (...xs: React.ReactNode[]) => <div className="stack">{xs.map((x, i
 const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
     { name: "Executive Overview", view: (c) => <Dashboard {...c} /> },
+    { name: "Live Commentary (all)", view: (c) => <AllCommentary focus={c.focus} /> },
     { name: "Market Snapshot", view: () => <MarketSnapshot /> },
     { name: "Regime Gauge", view: () => stack(<RegimeWs sub="Regime" />, <TransitionMatrix />) },
     { name: "AI Assistant", view: (c) => <div className="grid two"><div className="card"><CopilotBody {...c} /></div></div> },
@@ -109,7 +111,7 @@ const NAV: Section[] = [
     { name: "Indicator Studio", view: (c) => <IndicatorStudio focus={c.focus} /> },
     { name: "Chart Workspace", view: () => <MarketWs sub="Price & indicators" /> },
     { name: "Smart Overlays", view: () => <MarketWs sub="Market structure" /> },
-    { name: "AI Chart Analysis", view: NA("AI chart analysis", "A chart-pattern recognition model.", "Phase 3", undefined, "NEEDS AI MODEL") },
+    { name: "Chart Pattern Analysis (rule-based)", view: (c) => <ChartPatterns focus={c.focus} /> },
     { name: "Forecast Charts", view: () => <RegimeWs sub="ORACLE forecast" /> },
     { name: "Trade Charts", view: (c) => <ExecutionWs sub="Positions" st={c.st} /> },
   ] },
@@ -204,7 +206,7 @@ export default function App() {
         </nav>
         <main>
           <div className="crumb"><span className="muted">{S.n} · {S.name} ›</span> <h1>{I.name}</h1></div>
-          {COMMENTARY_TOPIC[I.name] && <LiveCommentary key={`${COMMENTARY_TOPIC[I.name]}/${focus}`} topic={COMMENTARY_TOPIC[I.name]} focus={focus} />}
+          {(() => { const t = COMMENTARY_TOPIC[I.name] ?? SECTION_TOPIC[S.id]; return t ? <LiveCommentary key={`${t}/${focus}`} topic={t} focus={focus} /> : null; })()}
           {I.view({ st, focus, go })}
         </main>
         {copilot && <aside className="copilot" aria-label="QuantumEdge AI™">
@@ -234,10 +236,18 @@ function FeedCounter() {
   if (f.catching_up)
     return <Badge kind="warn" title={tip}>Catching up {fmt(f.catchup_pct, 0)}% · {fmt((f.catchup_behind_s ?? 0) / 60, 0)} min behind</Badge>;
   const stale = f.mode === "live" && (age == null || age > 10);
+  const bf = f.backfill ?? {};
+  const noOpen = f.mode === "live" && !bf.from_ms;
+  const rebuild = async () => {
+    try { await post("/api/live/rebuild", {}); } catch (e: any) { alert(String(e.message || e)); }
+  };
   return (
-    <Badge kind={stale ? "warn" : "ok"} title={tip}>
-      Feed {fmt(f.per_s_10s, 0)}/s · last {f.last_data_ms ? istTime(f.last_data_ms) : "—"}{age != null && f.mode === "live" ? ` (${fmt(age, 0)} s)` : ""}
-    </Badge>
+    <>
+      <Badge kind={stale ? "warn" : "ok"} title={tip + (bf.dhan?.length ? "\nFrom 09:15: " + bf.dhan.join("; ") : "")}>
+        Feed {fmt(f.per_s_10s, 0)}/s · last {f.last_data_ms ? istTime(f.last_data_ms) : "—"}{age != null && f.mode === "live" ? ` (${fmt(age, 0)} s)` : ""}
+      </Badge>
+      {noOpen && <button className="ghost sm" onClick={rebuild} title={"Today's data before the recording started is missing" + (bf.dhan?.length ? `: ${bf.dhan.join("; ")}` : "") + ". Rebuild fetches DhanHQ 1-minute candles from 09:15 and re-reads today's recordings (takes seconds; not while a paper position is open)."}>↻ Load from 09:15</button>}
+    </>
   );
 }
 

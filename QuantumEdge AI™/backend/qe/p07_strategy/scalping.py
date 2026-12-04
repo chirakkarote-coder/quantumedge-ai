@@ -125,6 +125,10 @@ class _State:
     closed: list[Shadow] = field(default_factory=list)
     log: deque = field(default_factory=lambda: deque(maxlen=300))
     latest: dict[str, Any] | None = None
+    bars: list[dict] = field(default_factory=list)
+    prev: dict[str, str] = field(default_factory=dict)          # sid -> last state
+    armed: dict[str, dict] = field(default_factory=dict)        # sid -> last trigger still in play
+    events: deque = field(default_factory=lambda: deque(maxlen=300))
 
 
 class ScalpingEngine:
@@ -163,9 +167,74 @@ class ScalpingEngine:
                         tgt = s["entry"] + s["direction"] * 2 * risk
                         st.shadows.append(Shadow(s["sid"], u, s["direction"], b[-1]["t"], s["entry"], s["stop"], tgt,
                                                  s["score"], risk))
+        out["new_events"] = self._events(st, u, b, setups, catching_up)
         out["shadow"] = self.shadow_stats(u)
+        st.bars = b
         st.latest = out
         return out
+
+    # ------------------------------------------------------------ alerts
+    def _events(self, st: _State, u: str, b: list[dict], setups: list[dict], catching_up: bool) -> list[dict]:
+        """Setup transitions worth an alert: a trigger, a trigger invalidated (stop level crossed),
+        a setup starting to develop, and shadow outcomes. Identification only."""
+        x, t = b[-1], b[-1]["t"] + 60_000
+        new: list[dict] = []
+
+        def ev(kind: str, s: dict, msg: str, sev: str) -> None:
+            new.append({"t": t, "kind": kind, "sid": s["sid"], "name": s["name"], "underlying": u,
+                        "direction": s.get("direction"), "severity": sev, "message": msg, "catch_up": catching_up})
+        names = {sid: name for sid, name, *_ in STRATEGIES}
+        for sid, a in list(st.armed.items()):
+            d = a["direction"]
+            crossed = (x["l"] <= a["stop"]) if d > 0 else (x["h"] >= a["stop"])
+            if crossed:
+                ev("INVALIDATED", {"sid": sid, "name": names[sid], "direction": d},
+                   f"{sid} {names[sid]} ({'bullish' if d > 0 else 'bearish'}) invalidated: price crossed the "
+                   f"stop level {a['stop']:.1f} set at {_ist(a['t']).strftime('%H:%M')}.", "P2")
+                del st.armed[sid]
+            elif x["t"] - a["t"] > 30 * 60_000:
+                del st.armed[sid]                          # stale: the trigger is no longer in play
+        for s in setups:
+            was = st.prev.get(s["sid"])
+            if s["state"] == "TRIGGERED" and s.get("stop"):
+                prev_arm = st.armed.get(s["sid"])
+                if was != "TRIGGERED" or (prev_arm and prev_arm["direction"] != s["direction"]):
+                    tg = ", ".join(f"{v:.1f}" for v in s.get("targets") or [])
+                    ev("TRIGGERED", s, f"{s['sid']} {s['name']} triggered {'bullish' if s['direction'] > 0 else 'bearish'} "
+                       f"at {s['entry']:.1f}; stop {s['stop']:.1f}; targets {tg or '—'}; strategy score "
+                       f"{s['strategy_score']:.0f}; {s['permission']}.", "P3")
+                st.armed[s["sid"]] = {"t": x["t"], "direction": s["direction"], "stop": s["stop"], "entry": s["entry"]}
+            elif s["state"] == "DEVELOPING" and was not in ("DEVELOPING", "TRIGGERED"):
+                ev("DEVELOPING", s, f"{s['sid']} {s['name']} is developing: " + ("; ".join(s.get("evidence") or []) or "conditions forming") + ".", "INFO")
+            st.prev[s["sid"]] = s["state"]
+        for sh in st.closed:
+            if sh.t1 == x["t"]:
+                ev("SHADOW " + (sh.exit_reason or ""), {"sid": sh.sid, "name": names[sh.sid], "direction": sh.direction},
+                   f"Shadow outcome {sh.sid}: {sh.exit_reason} at {sh.result_r:+.2f}R (no order placed).", "INFO")
+        st.events.extend(new)
+        return new
+
+    # ------------------------------------------------------------ chart series
+    @staticmethod
+    def _series(b: list[dict]) -> dict[str, list]:
+        """Per-bar overlays for the charts: session VWAP and ±1/±2 SD (futures volume), EMA 9/20."""
+        e9, e20 = _ema([x["c"] for x in b], 9), _ema([x["c"] for x in b], 20)
+        vw, sd = [], []
+        pv = vv = pv2 = 0.0
+        for x in b:
+            v = x["v"] or 0
+            tp = (x["h"] + x["l"] + x["c"]) / 3
+            pv, vv, pv2 = pv + tp * v, vv + v, pv2 + tp * tp * v
+            if vv > 0:
+                m = pv / vv
+                vw.append(round(m, 2))
+                sd.append(round(math.sqrt(max(pv2 / vv - m * m, 0.0)), 2))
+            else:
+                vw.append(None)
+                sd.append(None)
+        return {"t": [x["t"] for x in b], "o": [x["o"] for x in b], "h": [x["h"] for x in b], "l": [x["l"] for x in b],
+                "c": [x["c"] for x in b], "v": [x["v"] for x in b], "vwap": vw, "vwap_sd": sd,
+                "ema9": [None if y is None else round(y, 2) for y in e9], "ema20": [None if y is None else round(y, 2) for y in e20]}
 
     # ------------------------------------------------------------ measures
     def _measures(self, u: str, b: list[dict]) -> dict[str, Any]:
@@ -645,4 +714,65 @@ class ScalpingEngine:
         st = self.st.get(u)
         if st is None or st.latest is None:
             return {"underlying": u, "status": "WAITING", "note": "No closed 1-minute bar yet."}
-        return {**st.latest, "log": list(st.log)[-100:][::-1], "shadow": self.shadow_stats(u)}
+        out = {**st.latest, "log": list(st.log)[-100:][::-1], "shadow": self.shadow_stats(u),
+               "events": list(st.events)[-100:][::-1]}
+        out.pop("new_events", None)
+        if st.bars:
+            out["series"] = self._series(st.bars)
+            out["commentary"] = commentary(out)
+        return out
+
+
+def _f(v: Any, d: int = 1) -> str:
+    return "—" if v is None else f"{v:,.{d}f}"
+
+
+def commentary(v: dict[str, Any]) -> list[dict[str, Any]]:
+    """Plain-language reading of the current scalping state (interpretation, never an instruction)."""
+    L = v.get("levels") or {}
+    ser = v.get("series") or {}
+    px = (ser.get("c") or [None])[-1]
+    out: list[dict[str, Any]] = []
+
+    def line(label: str, text: str, tone: str = "neutral", sid: str | None = None) -> None:
+        out.append({"label": label, "text": text, "tone": tone, **({"sid": sid} if sid else {})})
+    if px is None:
+        return out
+    vw, sd = L.get("vwap"), L.get("vwap_sd")
+    if vw:
+        z = (px - vw) / sd if sd else None
+        line("VWAP", f"Price {_f(px)} is {_f(abs(px - vw))} points {'above' if px >= vw else 'below'} VWAP {_f(vw)}"
+             + (f" ({_f(z, 2)} SD)." if z is not None else "."), "pos" if px >= vw else "neg")
+    else:
+        line("VWAP", "VWAP is unavailable: no futures volume yet.", "warn")
+    st = (v.get("market_regime") or {}).get("structure")
+    if st:
+        line("Structure", f"Swing structure is {st.lower()}; volatility {(v.get('market_regime') or {}).get('volatility') or 'not measured yet'}.",
+             "pos" if st == "BULLISH" else "neg" if st == "BEARISH" else "neutral")
+    if L.get("rvol") is not None:
+        r = L["rvol"]
+        line("Participation", f"Last bar volume is {_f(r, 2)}× the 20-bar average"
+             + (" (strong participation)." if r >= 1.5 else " (normal)." if r >= 0.8 else " (thin)."), "pos" if r >= 1.5 else "neutral" if r >= 0.8 else "warn")
+    for nm, k in (("5-minute", "or5"), ("15-minute", "or15")):
+        o = L.get(k)
+        if o:
+            where = "above" if px > o["high"] else "below" if px < o["low"] else "inside"
+            line("Opening range", f"Price is {where} the {nm} opening range {_f(o['low'], 0)}–{_f(o['high'], 0)}.",
+                 "pos" if where == "above" else "neg" if where == "below" else "neutral")
+            break
+    pr = L.get("profile")
+    if pr:
+        line("Profile", f"Approximate POC {_f(pr['poc'], 0)}, value area {_f(pr['val'], 0)}–{_f(pr['vah'], 0)}; price is "
+             + ("inside value." if pr["val"] <= px <= pr["vah"] else "above value." if px > pr["vah"] else "below value."), "neutral")
+    for s in v.get("setups") or []:
+        if s["state"] == "TRIGGERED":
+            line(s["sid"], f"{s['name']} TRIGGERED {'bullish' if s['direction'] > 0 else 'bearish'}: entry {_f(s.get('entry'))}, "
+                 f"stop {_f(s.get('stop'))}, R:R {_f(s.get('rr'), 2)}, strategy score {_f(s.get('strategy_score'), 0)} → {s['permission']}"
+                 + (f" ({'; '.join(s.get('permission_notes') or [])})" if s.get("permission_notes") else "") + ".",
+                 "pos" if s["permission"] == "ELIGIBLE FOR VALIDATION" else "warn", s["sid"])
+        elif s["state"] == "DEVELOPING":
+            line(s["sid"], f"{s['name']} developing: " + ("; ".join(s.get("evidence") or []) or "conditions forming")
+                 + (f". Against it: {'; '.join(s.get('contra') or [])}" if s.get("contra") else "") + ".", "warn", s["sid"])
+    if not any(s["state"] in ("TRIGGERED", "DEVELOPING") for s in v.get("setups") or []):
+        line("Setups", "None of the ten setups is developing or triggered on the last closed bar.", "neutral")
+    return out

@@ -696,7 +696,7 @@ export function AlertsView() {
       <Card title="Alerts by severity"><Bars valueFmt={(v) => fmt(v, 0)} items={by("severity")} /></Card>
       <Card title="Alerts by code"><Bars valueFmt={(v) => fmt(v, 0)} items={by("code")} /></Card>
       <Card title="Alert log (latest 50)" className="span2">
-        <Table dense cols={[{ k: "t", label: "Time", r: (a) => istTime(a.ts_ms) }, { k: "severity", label: "Severity", r: (a) => <Badge kind={a.severity === "P1" ? "bad" : "warn"}>{a.severity}</Badge> }, { k: "code", label: "Code", r: (a) => <code>{a.code}</code> }, { k: "d", label: "Detail", r: (a) => <code className="wrap">{JSON.stringify(a.detail ?? {}).slice(0, 160)}</code> }]} rows={al} />
+        <Table dense cols={[{ k: "t", label: "Time", r: (a) => istTime(a.ts_ms) }, { k: "severity", label: "Severity", r: (a) => <Badge kind={a.severity === "P1" ? "bad" : "warn"}>{a.severity}</Badge> }, { k: "code", label: "Code", r: (a) => <code>{a.code}</code> }, { k: "d", label: "Detail", r: (a) => a.message ? <span className="small">{a.message}</span> : <code className="wrap">{JSON.stringify(a.detail ?? Object.fromEntries(Object.entries(a).filter(([k]) => !["severity", "code", "ts_ms"].includes(k)))).slice(0, 160)}</code> }]} rows={al} />
         <p className="small muted">Alerts are raised in the app only. Email, SMS and push delivery are UNAVAILABLE in Phase 1.</p>
       </Card>
     </div>

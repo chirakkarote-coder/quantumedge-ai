@@ -21,18 +21,32 @@ export const COMMENTARY_TOPIC: Record<string, string> = {
   "Market Breadth": "breadth", "Stocks, ETFs & Commodities": "breadth",
   "Intermarket Intelligence": "intermarket", "Global Markets": "intermarket",
   "Self-Learning": "learning", "Champion/Challenger": "learning", "Learning Audit": "learning",
+  "Scalping Engine": "", "Chart Pattern Analysis (rule-based)": "",   // these pages carry their own commentary card
+  "News Intelligence": "context", "Economic Events": "context", "Economic Calendar": "context", "Event Impact Engine": "context",
+  "Live Commentary (all)": "summary",
 };
+
+/** Every other page shows the commentary of its section, so no tab is without one. */
+export const SECTION_TOPIC: Record<string, string> = {
+  dashboard: "market", market: "market", ai: "regime", options: "options", strategy: "strategy", trading: "execution",
+  risk: "risk", signals: "evidence", charts: "market", events: "context", alerts: "system", learning: "learning",
+  research: "learning", admin: "system", system: "system",
+};
+export const ALL_TOPICS = ["market", "regime", "evidence", "forecast", "scalping", "patterns", "options", "strategy", "execution",
+  "risk", "breadth", "intermarket", "context", "performance", "learning", "system"];
 
 const TONE: Record<string, [string, string]> = { pos: ["ok", "▲"], neg: ["bad", "▼"], warn: ["warn", "!"], neutral: ["muted", "•"] };
 const TITLE: Record<string, string> = {
   market: "Market", regime: "Regime", forecast: "Forecast", evidence: "Evidence", strategy: "Strategy", options: "Options",
   execution: "Paper trading", risk: "Risk", performance: "Performance", breadth: "Breadth", intermarket: "Intermarket", learning: "Learning",
+  scalping: "Scalping", patterns: "Chart patterns", context: "News & events", system: "System & data", summary: "Summary of all areas",
 };
 
 /** Real-time commentary: what the numbers on this page mean right now, refreshed every 5 seconds. */
-export function LiveCommentary({ topic, focus }: { topic: string; focus: string }) {
-  const { data, error } = usePoll<any>(`/api/commentary/${topic}?underlying=${focus}`, 5000);
-  const [open, setOpen] = useState(() => { try { return localStorage.getItem("qe.commentary") !== "0"; } catch { return true; } });
+export function LiveCommentary({ topic, focus, ms = 5000, fixedOpen }: { topic: string; focus: string; ms?: number; fixedOpen?: boolean }) {
+  const { data, error } = usePoll<any>(`/api/commentary/${topic}?underlying=${focus}`, ms);
+  const [open0, setOpen] = useState(() => { try { return localStorage.getItem("qe.commentary") !== "0"; } catch { return true; } });
+  const open = fixedOpen || open0;
   const toggle = () => { setOpen((o) => { try { localStorage.setItem("qe.commentary", o ? "0" : "1"); } catch { /* */ } return !o; }); };
   const live = data?.mode === "live";
   return (
@@ -41,7 +55,7 @@ export function LiveCommentary({ topic, focus }: { topic: string; focus: string 
         <h3>Live commentary · {TITLE[topic] ?? topic} · {focus}</h3>
         <span className="muted small">
           {data ? <>data as of {istTime(data.as_of_ms)} IST{live ? <> · <Badge kind="ok">LIVE</Badge></> : data.mode ? <> · <Badge kind="muted">{({ simulate: "SIMULATED", replay: "REPLAY" } as any)[data.mode] ?? String(data.mode).toUpperCase()}</Badge></> : null}</> : error ? "unavailable" : "loading…"}
-          {" "}<button className="ghost sm" onClick={toggle} aria-expanded={open}>{open ? "Hide" : "Show"}</button>
+          {!fixedOpen && <>{" "}<button className="ghost sm" onClick={toggle} aria-expanded={open}>{open ? "Hide" : "Show"}</button></>}
         </span>
       </header>
       {open && <div className="card-body">
@@ -59,5 +73,31 @@ export function LiveCommentary({ topic, focus }: { topic: string; focus: string 
         {data && <p className="muted small cm-note">{data.note}</p>}
       </div>}
     </section>
+  );
+}
+
+/** The same tone-badged lines, for pages that build their own commentary (scalping, chart patterns). */
+export function CommentaryLines({ lines, onPick }: { lines: any[]; onPick?: (l: any) => void }) {
+  if (!lines?.length) return <p className="muted small">No commentary yet.</p>;
+  return (
+    <ul className="cm-lines">{lines.map((l: any, i: number) => {
+      const [kind, mark] = TONE[l.tone] ?? TONE.neutral;
+      return (
+        <li key={i} onClick={onPick && l.sid ? () => onPick(l) : undefined} style={onPick && l.sid ? { cursor: "pointer" } : undefined}>
+          <Badge kind={kind}>{mark} {l.label}</Badge>
+          <span className="cm-text">{l.text}</span>
+          {l.ts_ms ? <span className="muted small cm-ts">{istTime(l.ts_ms)}</span> : null}
+        </li>
+      );
+    })}</ul>
+  );
+}
+
+/** One page with every area's live commentary, under a live summary of them all. */
+export function AllCommentary({ focus }: { focus: string }) {
+  return (
+    <div className="grid two">
+      {ALL_TOPICS.map((t) => <div key={`${t}/${focus}`}><LiveCommentary topic={t} focus={focus} ms={10000} fixedOpen /></div>)}
+    </div>
   );
 }

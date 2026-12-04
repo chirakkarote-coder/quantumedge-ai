@@ -109,3 +109,13 @@ def test_entry_recheck_can_be_turned_off(monkeypatch):
         assert t["entry_trigger"] in ("5M_SIGNAL", "10S_RECHECK")
         if t["entry_trigger"] == "10S_RECHECK":
             assert t["validation"].startswith("UNVALIDATED")
+
+
+def test_new_topics_and_summary_never_fail_without_data():
+    from qe.api import live_commentary as lcm
+    src = lambda k: 1_700_000_000_000 if k == "now_ms" else None  # noqa: E731
+    for t in ("scalping", "patterns", "context", "system", "summary"):
+        out = lcm.build(t, "NIFTY", src)
+        assert out["lines"] and out["decision_use"] is False
+    s = lcm.build("summary", "NIFTY", src)
+    assert s["lines"][0]["label"] == "Overall" and len(s["lines"]) > 10
