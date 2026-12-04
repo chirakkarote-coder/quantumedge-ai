@@ -537,3 +537,43 @@ ul.comps b { font-weight: 600; }
 .simnote { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 16px; font-size: 13px; background: var(--syn-bg); color: var(--ink); border-bottom: 1px solid var(--line); }
 .simnote b { color: var(--syn); }
 @media (max-width: 640px) { .ribbon { flex-direction: column; align-items: stretch; } .ribbon > header { flex-direction: row; width: auto; gap: 8px; align-items: center; } }
+
+/* ---------- Mirrored NIFTY | BANK NIFTY layout, hideable menu, heatmaps (4 Dec) ---------- */
+.shell.nav-hidden .body { grid-template-columns: 0 minmax(0, 1fr); }
+.shell.nav-hidden.with-copilot .body { grid-template-columns: 0 minmax(0, 1fr) 320px; }
+.shell.nav-hidden .sidebar { display: none; }
+.crumb { align-items: center; }
+.navtoggle { white-space: nowrap; }
+.split2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.split2 { row-gap: 0; }
+.split2 > .pane { display: contents; }
+.split2 .cell { min-width: 0; align-self: stretch; }
+.split2 .cell:not(:empty) { margin-bottom: 10px; }
+.split2 .cell > * { margin: 0; }
+.split2 .cell > .commentary { height: 100%; box-sizing: border-box; }
+.pane-h { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 8px;
+  background: var(--panel2); border: 1px solid var(--line); font-size: 14px; letter-spacing: .4px; }
+.pane.left .pane-h { border-left: 3px solid var(--c1); } .pane.right .pane-h { border-right: 3px solid var(--c4); justify-content: flex-end; }
+.split2 .ribbon { height: 100%; box-sizing: border-box; flex-direction: column; align-items: stretch; gap: 4px; }
+.split2 .ribbon > header { flex-direction: row; align-items: center; width: auto; gap: 8px; }
+.split2 .ribbon > header b { max-width: none; }
+.split2 .commentary .card-body { display: block; }
+.split2 + .dash-wrap { margin-top: 14px; }
+.split2 .g12 { gap: 10px; }
+@media (max-width: 1100px) { .split2 { grid-template-columns: minmax(0, 1fr); } }
+.heat .card-body { overflow: hidden; }
+table.heatgrid { width: 100%; border-collapse: separate; border-spacing: 2px; font-size: 11px; table-layout: fixed; }
+table.heatgrid th, table.heatgrid td { border: 0; padding: 0; text-align: center; white-space: nowrap; }
+table.heatgrid thead th { color: var(--muted); font-weight: 500; font-size: 10px; padding-bottom: 2px; overflow: hidden; }
+table.heatgrid tbody th { text-align: left; font-weight: 500; color: var(--muted); padding-right: 6px; width: 118px; overflow: hidden; text-overflow: ellipsis; }
+table.heatgrid td { height: 20px; border-radius: 3px; font-variant-numeric: tabular-nums; }
+table.heatgrid tr.comp td { height: 24px; font-weight: 700; font-size: 11px; }
+table.heatgrid tr.comp th { color: var(--ink); font-weight: 700; }
+table.heatgrid tr.mag:first-of-type th { padding-top: 6px; }
+table.heatgrid.cross { table-layout: auto; font-size: 12.5px; }
+table.heatgrid.cross td { padding: 4px 8px; height: auto; } table.heatgrid.cross tbody th { text-align: center; width: auto; color: var(--ink); }
+table.heatgrid.cross small { opacity: .85; }
+.heat-legend { display: inline-flex; gap: 2px; flex-wrap: wrap; } .heat-legend i { font-style: normal; font-size: 9.5px; padding: 1px 5px; border-radius: 3px; }
+
+table.heatgrid thead th:first-child { width: 118px; }
+@media (max-width: 1100px) { .split2 .cell { grid-column: 1 / -1 !important; grid-row: auto !important; } }

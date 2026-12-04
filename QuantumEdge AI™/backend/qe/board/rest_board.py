@@ -144,7 +144,7 @@ class RestBoardService:
         return j.get("data") or {}, None
 
     def _build(self) -> tuple[RestBoard | None, dict[str, Any]]:
-        now = datetime.now(IST)
+        now = datetime.fromtimestamp(self.clock(), IST)
         base = {"source_mode": "REST", "fetched_ms": int(self.clock() * 1000), "market_open": market_open(now)}
         vals = dc.read_env(self.env_path)
         cid, tok = vals.get("DHAN_CLIENT_ID", ""), vals.get("DHAN_ACCESS_TOKEN", "")

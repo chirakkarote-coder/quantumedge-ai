@@ -16,6 +16,7 @@ import { ChartPatterns } from "./patterns";
 import { OracleValidation } from "./oracle_validation";
 import { RegimeIntelligence } from "./regime_intel";
 import { ExecDashboard } from "./dash";
+import { CrossHeatmap, IndexHeatmap } from "./heatmap";
 import { AiCommandCentre, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
 import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
@@ -29,7 +30,7 @@ import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, 
 
 const VERSION = "0.2.0";
 type Ctx = { st: any; focus: string; go: Go };
-type Item = { name: string; view: (c: Ctx) => React.ReactNode };
+type Item = { name: string; view: (c: Ctx) => React.ReactNode; split?: boolean };
 type Section = { id: string; n: string; icon: string; name: string; items: Item[] };
 
 const NA = (title: string, needs: string, phase = "Phase 2", note?: string, status: GapStatus = "NOT BUILT") => () => (
@@ -40,7 +41,9 @@ const stack = (...xs: React.ReactNode[]) => <div className="stack">{xs.map((x, i
 /** The 15 sections and their sub-items (QEA-UI-001 section 4). Each item renders an existing view or an UNAVAILABLE panel. */
 const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
-    { name: "Executive Overview", view: (c) => <ExecDashboard {...c} /> },
+    { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, split: true },
+    { name: "Bull / Bear Heatmap", view: (c) => <div className="g12"><IndexHeatmap focus={c.focus} /></div>, split: true },
+    { name: "NIFTY vs BANK NIFTY heatmap", view: () => <div className="g12"><CrossHeatmap /></div>, split: false },
     { name: "Session Overview (classic)", view: (c) => <Dashboard {...c} /> },
     { name: "Live Commentary (all)", view: (c) => <AllCommentary focus={c.focus} /> },
     { name: "Glossary (codes explained)", view: () => <GlossaryPage /> },
@@ -192,6 +195,10 @@ export default function App() {
   const [copilot, setCopilot] = useState(() => safeGet("qe.copilot") !== "0" && window.innerWidth >= 1280);
   const [theme, setTheme] = useState(() => safeGet("qe.theme") ?? "dark");
   const [menu, setMenu] = useState(false);
+  const [navHidden, setNavHidden] = useState(() => safeGet("qe.navhide") === "1");
+  const [split, setSplit] = useState(() => safeGet("qe.split") !== "0");
+  useEffect(() => safeSet("qe.navhide", navHidden ? "1" : "0"), [navHidden]);
+  useEffect(() => safeSet("qe.split", split ? "1" : "0"), [split]);
   useEffect(() => { safeSet("qe.sec3", sec); safeSet("qe.item3", item); }, [sec, item]);
   useEffect(() => safeSet("qe.open3", JSON.stringify(open)), [open]);
   useEffect(() => safeSet("qe.focus", focus), [focus]);
@@ -203,7 +210,7 @@ export default function App() {
   const S = NAV.find((s) => s.id === sec)!;
   const I = S.items.find((i) => i.name === item) ?? S.items[0];
   return (
-    <div className={`shell ${copilot ? "with-copilot" : ""}`}>
+    <div className={`shell ${copilot ? "with-copilot" : ""} ${navHidden ? "nav-hidden" : ""}`}>
       <GlobalHeader st={st} focus={focus} setFocus={setFocus} go={go} copilot={copilot} setCopilot={setCopilot} theme={theme} setTheme={setTheme} onMenu={() => setMenu(!menu)} />
       <div className="safety" role="status">PAPER TRADING ONLY <span>|</span> LIVE EXECUTION LOCKED{st?.live_lock && st.live_lock !== "ENGAGED" && <b> · LOCK CHECK FAILED: PLATFORM HALTED</b>}</div>
       {st?.run?.mode === "simulate" && <SimNotice />}
@@ -223,11 +230,40 @@ export default function App() {
           ))}
         </nav>
         <main>
-          <div className="crumb"><span className="muted">{S.n} · {S.name} ›</span> <h1>{I.name}</h1></div>
-          <Ribbon key={`t-${S.id}`} level={2} scope={`tab:${S.id}`} title={S.name} focus={focus} onDrill={drill} />
-          <Ribbon key={`s-${I.name}`} level={3} scope={`sub:${I.name}`} title={I.name} focus={focus} onDrill={drill} />
-          {(() => { const t = COMMENTARY_TOPIC[I.name] ?? SECTION_TOPIC[S.id]; return t ? <LiveCommentary key={`${t}/${focus}`} topic={t} focus={focus} /> : null; })()}
-          <div className="dash-wrap">{I.view({ st, focus, go })}</div>
+          <div className="crumb">
+            <button className="ghost xs navtoggle" onClick={() => setNavHidden(!navHidden)} title={navHidden ? "Show the menu" : "Hide the menu"} aria-pressed={!navHidden}>{navHidden ? "☰ Menu" : "◂ Hide menu"}</button>
+            <span className="muted">{S.n} · {S.name} ›</span> <h1>{I.name}</h1><span className="spacer" />
+            <span className="seg" role="group" aria-label="Layout">
+              <button className={split ? "on" : ""} onClick={() => setSplit(true)} title="NIFTY on the left, BANK NIFTY on the right">NIFTY | BANK NIFTY</button>
+              <button className={!split ? "on" : ""} onClick={() => setSplit(false)} title="One index at a time (pick it in the header)">Single</button>
+            </span>
+          </div>
+          {(() => {
+            const t = COMMENTARY_TOPIC[I.name] ?? SECTION_TOPIC[S.id];
+            const perIndex = I.split ?? /\.focus\b/.test(I.view.toString());
+            if (!split) return <>
+              <Ribbon key={`t-${S.id}`} level={2} scope={`tab:${S.id}`} title={S.name} focus={focus} onDrill={drill} />
+              <Ribbon key={`s-${I.name}`} level={3} scope={`sub:${I.name}`} title={I.name} focus={focus} onDrill={drill} />
+              {t ? <LiveCommentary key={`${t}/${focus}`} topic={t} focus={focus} /> : null}
+              <div className="dash-wrap">{I.view({ st, focus, go })}</div>
+            </>;
+            return <>
+              {/* One grid for both panes: each block sits in the same row on both sides, so they stay top-aligned. */}
+              <div className="split2">{UNDERLYINGS.map((u, ci) => {
+                const cell = (row: number, el: React.ReactNode, cls = "") => <div className={`cell ${cls}`} style={{ gridColumn: ci + 1, gridRow: row }}>{el}</div>;
+                return (
+                  <section key={u} className={`pane ${u === "NIFTY" ? "left" : "right"}`} aria-label={u}>
+                    {cell(1, <div className="pane-h"><b>{u === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY 50"}</b></div>)}
+                    {cell(2, <Ribbon key={`t-${S.id}-${u}`} level={2} scope={`tab:${S.id}`} title={S.name} focus={u} onDrill={drill} />)}
+                    {cell(3, <Ribbon key={`s-${I.name}-${u}`} level={3} scope={`sub:${I.name}`} title={I.name} focus={u} onDrill={drill} />)}
+                    {t ? cell(4, <LiveCommentary key={`${t}/${u}`} topic={t} focus={u} single />) : null}
+                    {perIndex && cell(5, <div className="dash-wrap">{I.view({ st, focus: u, go })}</div>)}
+                  </section>);
+              })}
+              </div>
+              {!perIndex && <div className="dash-wrap">{I.view({ st, focus, go })}</div>}
+            </>;
+          })()}
         </main>
         {copilot && <aside className="copilot" aria-label="QuantumEdge AI™">
           <div className="cp-h"><b>QuantumEdge AI™</b><span className="muted small"> · {focus}</span><span className="spacer" /><button className="ghost sm" onClick={() => setCopilot(false)} aria-label="Close QuantumEdge AI™">✕</button></div>

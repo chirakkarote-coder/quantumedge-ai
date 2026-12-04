@@ -212,7 +212,8 @@ def test_rest_board_fills_tables_from_quotes(tmp_path):
             data = {"NSE_FNO": {"7002": {"last_price": 220.0, "net_change": 20.0, "oi": 1500, "volume": 900}}}
         return 200, json.dumps({"status": "success", "data": data}).encode()
 
-    svc = RestBoardService(tmp_path / ".env", tmp_path, APP, post=post, sleep=lambda s: None)
+    # Pinned to 3 Dec 2026 (the master file's date): the GOLD Dec contract expires on 4 Dec.
+    svc = RestBoardService(tmp_path / ".env", tmp_path, APP, post=post, sleep=lambda s: None, clock=lambda: 1796272200)
     b, st = svc.get()
     assert st["status"] == "OK" and len(calls) == 2 and set(calls[1]) == {"NSE_FNO"}
     v = B.options_view(b, "index")

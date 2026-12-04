@@ -15,7 +15,7 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -260,9 +260,24 @@ class Runner:
 runner = Runner()
 
 
-def _autostart_live(wait_s: float = 180.0, step_s: float = 3.0, clock=time.monotonic, sleep=time.sleep) -> bool:
+def _live_window(now: datetime | None = None) -> bool:
+    """A trading day between 08:45 and 15:35 IST: the only time a LIVE follow has anything to follow."""
+    from ..datalib.market_hours import IST, is_trading_day
+    n = (now or datetime.now(IST)).astimezone(IST)
+    return is_trading_day(n.date()) and (8, 45) <= (n.hour, n.minute) < (15, 35)
+
+
+def _autostart_live(wait_s: float = 180.0, step_s: float = 3.0, clock=time.monotonic, sleep=time.sleep,
+                    in_window=_live_window) -> bool:
     """QE_AUTOSTART=live (set by run.bat option 2): follow the recorder as soon as it is writing.
-    Never falls back to simulated data, so a LIVE launch can't quietly show synthetic prices."""
+    Never falls back to simulated data, so a LIVE launch can't quietly show synthetic prices.
+    Outside market hours (evening, weekend, holiday) there is nothing live: it shows the last market day
+    from DhanHQ instead. On 4 Dec 2026 a LIVE start after midnight followed an empty Saturday recording,
+    so BANK NIFTY had no data and the feed looked weeks old."""
+    if not in_window():
+        _autostart_default()
+        runner.info["label"] = "Market closed, so no LIVE feed: " + runner.info.get("label", "")
+        return False
     runner.info = {"state": "WAITING", "mode": "live", "label": "Waiting for the DhanHQ recorder to start writing"}
     end = clock() + wait_s
     while clock() < end:

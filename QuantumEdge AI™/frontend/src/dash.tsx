@@ -7,6 +7,7 @@ import { Columns } from "./charts";
 import { Badge, Card, Codes, Empty, Table } from "./ui";
 import PriceChart from "./PriceChart";
 import { Go } from "./pages";
+import { IndexHeatmap } from "./heatmap";
 
 const NAME: Record<string, string> = { NIFTY: "NIFTY 50", BANKNIFTY: "BANK NIFTY" };
 const pctText = (v: any, d = 2) => (v == null ? "—" : `${v >= 0 ? "+" : ""}${fmt(v, d)}%`);
@@ -274,6 +275,7 @@ export function ExecDashboard({ st, focus, go }: { st: any; focus: string; go: G
       <SignalCard focus={focus} go={go} />
       <div className="c3 stack"><BreadthGauge go={go} /><Sectors go={go} /><Watchlist /></div>
 
+      <IndexHeatmap focus={focus} n={12} />
       <ChainMini focus={focus} go={go} ch={ch} />
       <OiCard focus={focus} ch={ch} />
       <GreeksCard ch={ch} />
