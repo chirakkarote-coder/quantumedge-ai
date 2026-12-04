@@ -222,12 +222,14 @@ def _autostart_default() -> None:
     name = _last_real_session()
     if name is None:
         runner.start(RunRequest())
+        runner.info["auto"] = True
         return
     runner.start(RunRequest(mode="replay", session=name, speed=0))
     why = "Market closed" if not _mo() else "No live recording running"
     runner.info["label"] = (f"{why}: last available DhanHQ data, recorded session {name} (replayed to its end). "
                             "Use Session to go live or replay another day.")
     runner.info["last_available"] = True
+    runner.info["auto"] = True
 
 
 @asynccontextmanager
@@ -237,6 +239,7 @@ async def lifespan(_app: FastAPI):
         threading.Thread(target=_autostart_live, name="autostart-live", daemon=True).start()
     elif auto != "0":
         _autostart_default()
+    live_supervisor.start()  # goes live by itself in market hours when .env has a DhanHQ token
     if (env("QE_CSV_EXPORT", "1") or "1") != "0":
         csv_exporter.start()     # CSV copies of closed recorded sessions (data/csv/sessions)
     if (env("QE_CONTEXT_FEEDS", "1") or "1") != "0":
@@ -244,6 +247,7 @@ async def lifespan(_app: FastAPI):
     if (env("QE_AUTOMATION", "1") or "1") != "0":
         automation.start()   # paper-only workflows (no action can touch an order)
     yield
+    live_supervisor.stop()
     csv_exporter.stop()
     automation.stop()
     context.stop()
@@ -1222,6 +1226,57 @@ def datalib_job_stop(jid: str) -> dict:
     history_jobs.stop(jid)
     return {"ok": True}
 
+
+
+# ---- Automatic live start: the app runs the DhanHQ recorder in market hours and follows it ----
+from ..datalib.live_supervisor import LiveSupervisor  # noqa: E402
+
+
+def _follow_live() -> str | None:
+    try:
+        runner.start(RunRequest(mode="live"))
+    except HTTPException as e:
+        return str(e.detail)
+    runner.info["auto"] = True
+    return None
+
+
+def _latest_recording(d: Path) -> Path | None:
+    from ..p01_acquisition.live_source import latest_recording
+    return latest_recording(d)
+
+
+live_supervisor = LiveSupervisor(APP_ROOT, DATA_DIR, ENV_FILE, lambda: runner.info, _follow_live, _latest_recording)
+
+
+@app.get("/api/live_status")
+def live_status_ep() -> dict:
+    """Why the app is or is not on real-time DhanHQ data, and the recorder it runs."""
+    return {**live_supervisor.status(), "run": {k: runner.info.get(k) for k in ("mode", "state", "label", "auto")}}
+
+
+@app.post("/api/live/recorder/start", dependencies=[Depends(_local_only)])
+def live_recorder_start() -> dict:
+    """Start the DhanHQ recorder now (market data only) and follow it."""
+    live_supervisor.manual_start()
+    return live_status_ep()
+
+
+@app.post("/api/live/recorder/stop", dependencies=[Depends(_local_only)])
+def live_recorder_stop() -> dict:
+    """Ask the recorder to save and stop; it is not restarted by itself today."""
+    live_supervisor.stop_recorder()
+    return live_status_ep()
+
+
+@app.post("/api/live/follow", dependencies=[Depends(_local_only)])
+def live_follow() -> dict:
+    """Switch the screens to the recording in progress."""
+    err = _follow_live()
+    if err:
+        raise HTTPException(409, err)
+    live_supervisor.tick()
+    return live_status_ep()
 
 # ---- static dashboard -----------------------------------------------------------
 if FRONTEND_DIST.is_dir():

@@ -30,4 +30,68 @@ if os.environ.get("QE_EXTRA_INDICES", "1") != "0":
     if os.environ.get("QE_EXTRA_SEGMENTS", "1") != "0":
         extra_segments.install()  # stocks, ETFs, MCX, monthly index and stock options (display only; needs the indices for spot)
 
-sys.exit(main(sys.argv[1:] or ["record"]))
+ARGV = sys.argv[1:] or ["record"]
+DATA = Path(os.environ["QE_DATA_DIR"])
+
+
+def _alive(pid: int) -> bool:
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+if ARGV[0] == "record":
+    # One recorder at a time: the app may start one by itself during market hours (and run.bat option 2 another).
+    DATA.mkdir(parents=True, exist_ok=True)
+    pid_file, stop_file = DATA / "recorder.pid", DATA / "recorder.stop"
+    try:
+        other = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        other = 0
+    if _alive(other):
+        sys.exit(f"A DhanHQ recorder is already running (process {other}); the app follows that one. Nothing to do.")
+    stop_file.unlink(missing_ok=True)
+    pid_file.write_text(str(os.getpid()))
+
+    import _thread
+    import threading
+    import time
+
+    def _watch_stop() -> None:
+        # The app's "Stop recorder" button writes data/recorder.stop: stop as if Ctrl+C was pressed (the session is saved).
+        while True:
+            time.sleep(2)
+            if stop_file.exists():
+                stop_file.unlink(missing_ok=True)
+                print("Stop requested from the app; saving the session ...", flush=True)
+                _thread.interrupt_main()
+                return
+
+    threading.Thread(target=_watch_stop, daemon=True).start()
+    try:
+        code = main(ARGV)
+    finally:
+        try:
+            if pid_file.read_text().strip() == str(os.getpid()):
+                pid_file.unlink()
+        except OSError:
+            pass
+    sys.exit(code)
+
+sys.exit(main(ARGV))

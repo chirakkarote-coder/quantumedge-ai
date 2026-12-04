@@ -6,7 +6,9 @@ rem
 rem  Double-click this file and pick from the menu (it picks for you after
 rem  15 seconds: option 2 on a weekday in market hours when .env holds a
 rem  DhanHQ token, otherwise option 1):
-rem    1  Start the app (simulated day; replay recorded sessions from it)
+rem    1  Start the app. In market hours with a DhanHQ token in .env it starts
+rem       the recorder by itself and shows LIVE data; otherwise it shows the
+rem       last recorded day (set QE_AUTO_LIVE=0 in .env to turn this off)
 rem    2  Start the app with LIVE DhanHQ data: opens the recorder in a
 rem       second window and the app follows it automatically
 rem    3  Recorder only (no app)
@@ -218,7 +220,7 @@ set "DEF=1"
 set "MKT=0"
 for /f "usebackq delims=" %%H in (`powershell -NoProfile -Command "$d=Get-Date; if($d.DayOfWeek -ge 1 -and $d.DayOfWeek -le 5 -and $d.TimeOfDay -ge [TimeSpan]'08:30' -and $d.TimeOfDay -le [TimeSpan]'15:30'){'1'}else{'0'}" 2^>nul`) do set "MKT=%%H"
 call :hastoken && if "%MKT%"=="1" set "DEF=2"
-echo   1  Start the app (simulated day; replay recorded sessions from it)
+echo   1  Start the app (goes LIVE by itself in market hours when .env has a token)
 echo   2  Start the app with LIVE DhanHQ data (opens the recorder too)
 echo   3  Recorder only
 echo   4  Run the tests

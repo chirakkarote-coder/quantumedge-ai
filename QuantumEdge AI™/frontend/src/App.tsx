@@ -13,7 +13,8 @@ import { IndicatorStudio } from "./studio";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
-import { DataLibrary, MarketStatusBadge } from "./datalib";
+import { DataLibrary, LiveCard, LiveStrip, MarketStatusBadge } from "./datalib";
+import { ChartWindowToggle } from "./charts";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
 import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
 
@@ -144,7 +145,7 @@ const NAV: Section[] = [
     { name: "User Management", view: () => <UserManagement /> },
     { name: "Data Library", view: () => <DataLibrary /> },
     { name: "Broker Integration", view: (c) => <DhanHQ st={c.st} admin /> },
-    { name: "DhanHQ Administration", view: (c) => <DhanHQ st={c.st} /> },
+    { name: "DhanHQ Administration", view: (c) => stack(<LiveCard />, <DhanHQ st={c.st} />) },
     { name: "Context Data Sources", view: () => <ContextSources /> },
     { name: "API Management", view: () => <ApiList /> },
     { name: "Application Configuration", view: () => <SettingsView /> },
@@ -184,6 +185,7 @@ export default function App() {
     <div className={`shell ${copilot ? "with-copilot" : ""}`}>
       <GlobalHeader st={st} focus={focus} setFocus={setFocus} go={go} copilot={copilot} setCopilot={setCopilot} theme={theme} setTheme={setTheme} onMenu={() => setMenu(!menu)} />
       <div className="safety" role="status">PAPER TRADING ONLY <span>|</span> LIVE EXECUTION LOCKED{st?.live_lock && st.live_lock !== "ENGAGED" && <b> · LOCK CHECK FAILED: PLATFORM HALTED</b>}</div>
+      <LiveStrip />
       <div className="body">
         <nav className={`sidebar ${menu ? "open" : ""}`} aria-label="Sections">
           {NAV.map((s) => (
@@ -245,6 +247,7 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
       <span className="spacer" />
       <div className="chips">
         <MarketStatusBadge />
+        <ChartWindowToggle />
         <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? (run.last_available ? "LAST AVAILABLE DAY" : "REPLAY") : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
         <Badge kind={allPass ? "ok" : anyH ? "warn" : "muted"} title={UNDERLYINGS.map((u) => `${u} ${health[u]?.result ?? "—"}`).join(", ")}>Data {allPass ? "VALID" : anyH ? "DEGRADED" : "—"}</Badge>
         <Badge kind={nReg ? "ok" : "muted"} title="Regime classifier and ORACLE (uncalibrated)">AI {nReg ? "ACTIVE" : "WAITING"}</Badge>

@@ -7,7 +7,7 @@ import {
 } from "lightweight-charts";
 import { fmt, istTime, usePoll } from "./api";
 import { Badge, Card, Empty, Table } from "./ui";
-import { LineChart } from "./charts";
+import { LineChart, barLength, dayPad, useChartWindow } from "./charts";
 
 const IST_OFFSET_S = 19800;
 const T = (ms: number) => (ms / 1000 + IST_OFFSET_S) as UTCTimestamp;
@@ -24,7 +24,8 @@ export function StudyChart({ d, overlays = [], panes = [], extras = [], marks = 
   d: any; overlays?: Line[]; panes?: Pane[]; extras?: Extra[]; marks?: Mark[]; plines?: PLine[]; height?: number;
 }) {
   const el = useRef<HTMLDivElement>(null);
-  const sig = JSON.stringify([d?.t?.length, d?.close?.[d.close.length - 1], overlays.map((o) => o.key), panes.map((p) => p.lines.map((l) => l.key)), extras.length, marks.length, plines.length]);
+  const cw = useChartWindow();
+  const sig = JSON.stringify([cw, d?.t?.length, d?.close?.[d.close.length - 1], overlays.map((o) => o.key), panes.map((p) => p.lines.map((l) => l.key)), extras.length, marks.length, plines.length]);
   useEffect(() => {
     if (!el.current || !d?.t?.length) return;
     const css = getComputedStyle(document.documentElement);
@@ -37,7 +38,9 @@ export function StudyChart({ d, overlays = [], panes = [], extras = [], marks = 
     const opts = (l: Line | Extra) => ({ color: l.color, lineWidth: ("width" in l && l.width) || 2, lineStyle: l.dashed ? LineStyle.Dashed : LineStyle.Solid, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: l.label } as any);
     const ser = (l: Line) => (l.time ?? d.t).map((t: number, i: number) => (l.values[i] == null ? { time: T(t) } : { time: T(t), value: l.values[i] }));
     const candles = c.addSeries(CandlestickSeries, { upColor: "#2e9e6a", downColor: "#d4553f", borderVisible: false, wickUpColor: "#2e9e6a", wickDownColor: "#d4553f" });
-    candles.setData(d.t.map((t: number, i: number) => ({ time: T(t), open: d.open[i], high: d.high[i], low: d.low[i], close: d.close[i] })));
+    const pad = dayPad(d.t, barLength(d.t), cw);
+    candles.setData([...d.t.map((t: number, i: number) => ({ time: T(t), open: d.open[i], high: d.high[i], low: d.low[i], close: d.close[i] })),
+      ...pad.map((t) => ({ time: T(t) }))].sort((a: any, b: any) => a.time - b.time));
     overlays.forEach((l) => c.addSeries(LineSeries, opts(l)).setData(ser(l)));
     extras.forEach((x) => {
       const pts = [...x.points].sort((a, b) => a.t - b.t).filter((p, i, a) => i === 0 || p.t !== a[i - 1].t);

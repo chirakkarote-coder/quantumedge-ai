@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CandlestickSeries, ColorType, createChart, HistogramSeries, IChartApi, ISeriesApi, LineSeries, LineStyle, UTCTimestamp } from "lightweight-charts";
 import { fmt, get } from "./api";
+import { barLength, dayPad, useChartWindow } from "./charts";
 
 const IST_OFFSET_S = 19800; // render exchange time (IST) on the axis
 const T = (ms: number) => (ms / 1000 + IST_OFFSET_S) as UTCTimestamp;
@@ -21,6 +22,10 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
   const S = useRef<Record<string, ISeriesApi<any>>>({});
   const fc = useRef<ISeriesApi<"Line">[]>([]);
   const [last, setLast] = useState<any>(null);
+  const cw = useChartWindow();
+  const cwRef = useRef(cw);
+  const fitKey = useRef("");
+  cwRef.current = cw;
 
   useEffect(() => {
     if (!el.current) return;
@@ -65,7 +70,12 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
       try {
         const [d, ind] = await Promise.all([get(`/api/candles/${underlying}?tf=5`), get(`/api/indicators/${underlying}?tf=5`)]);
         if (stop || !S.current.candles) return;
-        S.current.candles.setData(d.bars.map((b: any) => ({ time: T(b.start_ms), open: b.open, high: b.high, low: b.low, close: b.close })));
+        const bt = d.bars.map((b: any) => b.start_ms);
+        const pad = dayPad(bt, barLength(bt), cwRef.current);
+        S.current.candles.setData([...d.bars.map((b: any) => ({ time: T(b.start_ms), open: b.open, high: b.high, low: b.low, close: b.close })),
+          ...pad.map((t) => ({ time: T(t) }))].sort((a: any, b: any) => a.time - b.time));
+        const key = `${cwRef.current}|${bt.length ? Math.floor((bt[0] + 19800_000) / 864e5) : ""}`;
+        if (bt.length && fitKey.current !== key) { chart.current?.timeScale().fitContent(); fitKey.current = key; }
         const ser = (k: string) => (ind.t ?? []).map((t: number, i: number) => ind[k]?.[i] == null ? { time: T(t) } : { time: T(t), value: ind[k][i] });
         S.current.ema20.setData(ser("ema20")); S.current.ema50.setData(ser("ema50")); S.current.vwap.setData(ser("vwap"));
         S.current.bbu.setData(ser("bb_up")); S.current.bbl.setData(ser("bb_lo"));

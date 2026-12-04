@@ -7,6 +7,65 @@ export type Pt = { x: number; y: number | null | undefined };
 export type Series = { name: string; color: string; points: Pt[]; dash?: boolean; width?: number; fillZero?: boolean; step?: boolean };
 export type RefLine = { x?: number; y?: number; label: string; color?: string; dash?: boolean };
 
+/* ---------- intraday chart window: market open to close (default) or 09:00 to 16:00 ---------- */
+export type ChartWindow = "session" | "extended";
+const IST_MS = 19800_000;
+const WIN: Record<ChartWindow, [number, number, string]> = { session: [555, 930, "09:15–15:30"], extended: [540, 960, "09:00–16:00"] };
+const listeners = new Set<(w: ChartWindow) => void>();
+let current: ChartWindow = (() => { try { return (localStorage.getItem("qe.chartWindow") as ChartWindow) === "extended" ? "extended" : "session"; } catch { return "session"; } })();
+export function setChartWindow(w: ChartWindow) {
+  current = w;
+  try { localStorage.setItem("qe.chartWindow", w); } catch { /* private mode */ }
+  listeners.forEach((f) => f(w));
+}
+export function useChartWindow(): ChartWindow {
+  const [w, setW] = useState(current);
+  useEffect(() => { listeners.add(setW); return () => { listeners.delete(setW); }; }, []);
+  return w;
+}
+export const chartWindowLabel = (w: ChartWindow) => WIN[w][2];
+/** [start, end] in epoch ms of the chart window on the IST day of `ms`. */
+export function dayWindow(ms: number, w: ChartWindow = current): [number, number] {
+  const day0 = Math.floor((ms + IST_MS) / 86400_000) * 86400_000 - IST_MS;
+  return [day0 + WIN[w][0] * 60_000, day0 + WIN[w][1] * 60_000];
+}
+/** True when every x is an epoch-ms time on one IST trading day. */
+function oneDay(x0: number, x1: number): boolean {
+  return x0 > 1e12 && Math.floor((x0 + IST_MS) / 86400_000) === Math.floor((x1 + IST_MS) / 86400_000);
+}
+function timeTicks(lo: number, hi: number, n: number): number[] {
+  const mins = (hi - lo) / 60_000 / Math.max(1, n);
+  const step = ([15, 30, 60, 120].find((m) => m >= mins) ?? 120) * 60_000;
+  const out = [];
+  for (let v = Math.ceil((lo + IST_MS) / step) * step - IST_MS; v <= hi; v += step) out.push(v);
+  return out;
+}
+
+/** Empty bar times that stretch an intraday candle chart over the whole chart window. */
+export function dayPad(times: number[], barMs: number, w: ChartWindow = current): number[] {
+  if (!times.length || !barMs || !oneDay(times[0], times[times.length - 1])) return [];
+  const [a, b] = dayWindow(times[0], w);
+  const out: number[] = [];
+  for (let t = times[0] - barMs; t >= a; t -= barMs) out.unshift(t);
+  for (let t = times[times.length - 1] + barMs; t < b; t += barMs) out.push(t);
+  return out;
+}
+/** Bar length from the bar times (the smallest gap), defaulting to 5 minutes. */
+export function barLength(times: number[]): number {
+  let m = Infinity;
+  for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] > 0) m = Math.min(m, times[i] - times[i - 1]);
+  return isFinite(m) ? m : 300_000;
+}
+
+export function ChartWindowToggle() {
+  const w = useChartWindow();
+  return (
+    <button className="ghost sm" title="Intraday charts span market open to close; switch to 09:00 to 16:00" onClick={() => setChartWindow(w === "session" ? "extended" : "session")}>
+      Charts {chartWindowLabel(w)}
+    </button>
+  );
+}
+
 /** Width of the wrapper in CSS pixels, so chart text stays at its real size. */
 function useWidth(): [React.RefObject<HTMLDivElement>, number] {
   const ref = useRef<HTMLDivElement>(null);
@@ -31,9 +90,12 @@ function ticks(lo: number, hi: number, n = 5): number[] {
   return out;
 }
 
-export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt = (v) => fmt(v, 0), refs = [], zero = false, yLabel, xLabel, aria }: {
+export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt = (v) => fmt(v, 0), refs = [], zero = false, yLabel, xLabel, aria, fullDay = true }: {
   series: Series[]; height?: number; xFmt?: (v: number) => string; yFmt?: (v: number) => string; refs?: RefLine[]; zero?: boolean; yLabel?: string; xLabel?: string; aria?: string;
+  /** For intraday time series: span the chart window (market open to close, or 09:00 to 16:00). */
+  fullDay?: boolean;
 }) {
+  const cw = useChartWindow();
   const [hover, setHover] = useState<number | null>(null);
   const svg = useRef<SVGSVGElement>(null);
   const [box, W] = useWidth();
@@ -46,6 +108,8 @@ export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt 
   refs.forEach((r) => { if (r.y != null) { y0 = Math.min(y0, r.y); y1 = Math.max(y1, r.y); } });
   if (zero) { y0 = Math.min(y0, 0); y1 = Math.max(y1, 0); }
   const pad = (y1 - y0) * 0.08 || Math.abs(y1) * 0.05 || 1; y0 -= pad; y1 += pad;
+  const timeAxis = fullDay && oneDay(x0, x1);
+  if (timeAxis) { const [a, b] = dayWindow(x0, cw); x0 = Math.min(x0, a); x1 = Math.max(x1, b); }
   if (x1 === x0) x1 = x0 + 1;
   const sx = (x: number) => L + ((x - x0) / (x1 - x0)) * (W - L - R);
   const sy = (y: number) => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
@@ -71,7 +135,7 @@ export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt 
         {ticks(y0, y1).map((v) => (
           <g key={`y${v}`}><line x1={L} x2={W - R} y1={sy(v)} y2={sy(v)} className="grid" /><text x={L - 6} y={sy(v) + 4} className="tk" textAnchor="end">{yFmt(v)}</text></g>
         ))}
-        {ticks(x0, x1, Math.max(2, Math.floor(W / 110))).map((v) => <text key={`x${v}`} x={sx(v)} y={H - 8} className="tk" textAnchor="middle">{xFmt(v)}</text>)}
+        {(timeAxis ? timeTicks(x0, x1, Math.max(2, Math.floor(W / 70))) : ticks(x0, x1, Math.max(2, Math.floor(W / 110)))).map((v) => <text key={`x${v}`} x={sx(v)} y={H - 8} className="tk" textAnchor="middle">{xFmt(v)}</text>)}
         {zero && y0 < 0 && y1 > 0 && <line x1={L} x2={W - R} y1={sy(0)} y2={sy(0)} className="zero" />}
         {series.filter((s) => s.fillZero).map((s) => {
           const pts = s.points.filter((p) => p.y != null);

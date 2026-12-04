@@ -196,6 +196,7 @@ export function DataLibrary() {
   return (
     <div className="stack">
       <MarketStatusCard />
+      <LiveCard />
       <RecordedDays data={data} reload={reload} />
       <FetchCandles data={data} reload={reload} />
       <FetchOptions data={data} reload={reload} />
@@ -205,5 +206,50 @@ export function DataLibrary() {
       <FileList title="Saved quote snapshots (data/csv/quotes)" files={data?.quotes} previewCol="ltp" note="Every DhanHQ quote snapshot the app fetched, one file per day. When DhanHQ can't be reached, the app shows the newest snapshot saved here, marked SAVED." />
       <p className="small muted">Fetched candles and option prices are for charts and research. Replay needs a recorded day, because the decision pipeline needs full option chain quotes that DhanHQ's history does not provide.</p>
     </div>
+  );
+}
+
+/* ---------- live data status: shown under the safety bar whenever the app is not on live data in market hours ---------- */
+export function LiveStrip() {
+  const { data: s, reload } = usePoll<any>("/api/live_status", 10000);
+  const [msg, setMsg] = useState<string | null>(null);
+  if (!s || ["LIVE", "MARKET CLOSED", "DISABLED"].includes(s.state)) return null;
+  const act = async (path: string) => { try { await post(path, {}); setMsg(null); reload(); } catch (e) { setMsg(errText(e)); } };
+  const kind = ["STARTING", "WAITING"].includes(s.state) ? "info" : "warn";
+  return (
+    <div className={`livestrip ${kind}`} role="status">
+      <b>Live DhanHQ data: {s.state}</b> · {s.reason}
+      {s.state === "RECORDING" && <button className="chip" onClick={() => act("/api/live/follow")}>Follow live</button>}
+      {(s.state === "FAILED" || s.state === "ERROR") && s.token && <button className="chip" onClick={() => act("/api/live/recorder/start")}>Start recorder</button>}
+      {msg && <span className="neg"> {msg}</span>}
+    </div>
+  );
+}
+
+export function LiveCard() {
+  const { data: s, reload } = usePoll<any>("/api/live_status", 10000);
+  const [msg, setMsg] = useState<string | null>(null);
+  const act = async (path: string) => { try { await post(path, {}); setMsg(null); reload(); } catch (e) { setMsg(errText(e)); } };
+  return (
+    <Card title="Live DhanHQ data" right={s ? <Badge kind={s.state === "LIVE" ? "ok" : ["STARTING", "WAITING"].includes(s.state) ? "info" : s.state === "MARKET CLOSED" ? "muted" : "warn"}>{s.state}</Badge> : null}>
+      {!s ? <Empty>Loading…</Empty> : <>
+        <p className="small">{s.reason}</p>
+        <div className="tiles four">
+          <Tile label="Token in .env" value={s.token ? "YES" : "NO"} cls={s.token ? "pos" : "neg"} />
+          <Tile label="Recorder" value={s.recorder_running ? "RUNNING" : "NOT RUNNING"} sub={s.recorder_started_by_app ? "Started by the app" : ""} />
+          <Tile label="Screens" value={s.run?.mode === "live" ? "LIVE" : (s.run?.mode ?? "—").toUpperCase()} sub={s.run?.state} />
+          <Tile label="Start attempts today" value={s.attempts_today} sub="At most 3 by itself" />
+        </div>
+        <div className="picker">
+          {s.token && !s.recorder_running && <button className="chip" onClick={() => act("/api/live/recorder/start")}>Start recorder now</button>}
+          {s.recorder_running && <button className="chip" onClick={() => act("/api/live/recorder/stop")}>Stop recorder (saves the day)</button>}
+          {s.state === "RECORDING" && <button className="chip" onClick={() => act("/api/live/follow")}>Follow live</button>}
+        </div>
+        {msg && <p className="neg small">{msg}</p>}
+        {s.last_error && <p className="neg small">{s.last_error}</p>}
+        {s.log_tail?.length > 0 && <details><summary className="small">Recorder log ({s.log})</summary><pre className="logbox small mono">{s.log_tail.join("\n")}</pre></details>}
+        <p className="small muted">From 09:00 IST on trading days, if .env has a DhanHQ token, the app starts the DhanHQ recorder (market data only, never orders) and switches the screens to LIVE. The recorder stops by itself at 15:35 and keeps recording if the app window is closed. Set QE_AUTO_LIVE=0 in .env to turn this off.</p>
+      </>}
+    </Card>
   );
 }
