@@ -680,6 +680,31 @@ def regime() -> dict:
                 "forecast_accuracy": p.oracle.tracker.summary()}
 
 
+@app.get("/api/ribbon")
+def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
+    """Summary-ribbon KPIs (UI spec v2.0): scope = global | tab:<section id> | sub:<subtab name>.
+    One backend definition per KPI; UNAVAILABLE / NOT COMPUTED are returned as such, never as zero."""
+    from . import kpis
+    u = underlying.upper()
+    keys = kpis.ribbon_keys(scope, u)
+    breadth = None
+    if "breadth" in keys:
+        try:
+            breadth = board_markets().get("breadth")
+        except Exception:  # noqa: BLE001
+            breadth = None
+    cx = context.markets_view() if "global" in keys else None
+
+    def last_bt():
+        done = [j for j in backtests.jobs.values() if j.get("state") == "FINISHED"]
+        return backtests.public(max(done, key=lambda j: j["started"])) if done else None
+    if runner.platform is None:
+        return {"scope": scope, "underlying": u, "items": [kpis._na(k, k, "No session running") for k in keys]}
+    with runner.lock:
+        return kpis.ribbon(runner.p(), runner.info, scope, u, breadth=lambda: breadth,
+                           backtest=last_bt, context=lambda: cx)
+
+
 @app.get("/api/regime_intelligence")
 def regime_intelligence() -> dict:
     """Regime spec v1.0 advisory engine: layer/level scores, transition stage, hysteresis state. decision_use False."""

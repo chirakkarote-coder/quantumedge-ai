@@ -15,6 +15,9 @@ import { ScalpingEngine } from "./scalping";
 import { ChartPatterns } from "./patterns";
 import { OracleValidation } from "./oracle_validation";
 import { RegimeIntelligence } from "./regime_intel";
+import { ExecDashboard } from "./dash";
+import { AiCommandCentre, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
+import { GlobalRibbon, Ribbon } from "./ribbon";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
@@ -22,7 +25,7 @@ import { DataLibrary, LiveCard, LiveStrip, MarketStatusBadge } from "./datalib";
 import { ChartWindowToggle } from "./charts";
 import { AllCommentary, COMMENTARY_TOPIC, LiveCommentary, SECTION_TOPIC } from "./commentary";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
-import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields, fmtTick, useTickerExtras } from "./context";
+import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, NewsPanel, UsYields } from "./context";
 
 const VERSION = "0.2.0";
 type Ctx = { st: any; focus: string; go: Go };
@@ -37,7 +40,8 @@ const stack = (...xs: React.ReactNode[]) => <div className="stack">{xs.map((x, i
 /** The 15 sections and their sub-items (QEA-UI-001 section 4). Each item renders an existing view or an UNAVAILABLE panel. */
 const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
-    { name: "Executive Overview", view: (c) => <Dashboard {...c} /> },
+    { name: "Executive Overview", view: (c) => <ExecDashboard {...c} /> },
+    { name: "Session Overview (classic)", view: (c) => <Dashboard {...c} /> },
     { name: "Live Commentary (all)", view: (c) => <AllCommentary focus={c.focus} /> },
     { name: "Glossary (codes explained)", view: () => <GlossaryPage /> },
     { name: "Market Snapshot", view: () => <MarketSnapshot /> },
@@ -58,6 +62,7 @@ const NAV: Section[] = [
     { name: "Intermarket Intelligence", view: () => <Intermarket /> },
   ] },
   { id: "ai", n: "03", icon: "🧠", name: "AI Analysis", items: [
+    { name: "AI Command Centre", view: (c) => <AiCommandCentre focus={c.focus} go={c.go} /> },
     { name: "AI Market Brain", view: () => <MarketBrain /> },
     { name: "Regime Engine", view: () => stack(<RegimeWs sub="Regime" />, <RegimeWs sub="Regime history" />, <TransitionMatrix />) },
     { name: "Early Transition Intelligence (advisory)", view: () => <RegimeIntelligence /> },
@@ -68,6 +73,7 @@ const NAV: Section[] = [
     { name: "AI Decision Trace", view: () => <DecisionTrace /> },
   ] },
   { id: "options", n: "04", icon: "⚡", name: "Options Analytics", items: [
+    { name: "Options Workspace", view: (c) => <OptionsWorkspace focus={c.focus} go={c.go} /> },
     { name: "Option Chain Pro", view: () => <MarketWs sub="Option chain" /> },
     { name: "Index Options (monthly)", view: () => <OptionBoard group="index" /> },
     { name: "Stock Options (monthly)", view: () => <OptionBoard group="stock" /> },
@@ -80,11 +86,13 @@ const NAV: Section[] = [
     { name: "Strategy Evaluation", view: () => <StrategyWs sub="Calculation" /> },
     { name: "Strategy Comparison", view: () => stack(<StrategyWs sub="Candidates" />, <StrategyWs sub="Contract selection" />) },
     { name: "Strategy Builder", view: (c) => <StrategyBuilder focus={c.focus} /> },
+    { name: "Backtest Overview", view: (c) => <BacktestWorkspace go={c.go} /> },
     { name: "Backtesting", view: () => <BacktestPage /> },
     { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Strategy Decision", view: () => <StrategyWs sub="Decision log" /> },
   ] },
   { id: "trading", n: "06", icon: "💹", name: "Trading", items: [
+    { name: "Paper Trading Workspace", view: (c) => <PaperTradingWorkspace focus={c.focus} go={c.go} /> },
     { name: "Execution Overview", view: (c) => <ExecutionOverview st={c.st} /> },
     { name: "Order Management", view: (c) => <ExecutionWs sub="Orders" st={c.st} /> },
     { name: "AI Entry", view: (c) => <ExecutionWs sub="Decisions" dtype="ENTRY" st={c.st} /> },
@@ -162,6 +170,7 @@ const NAV: Section[] = [
     { name: "Application Configuration", view: () => <SettingsView /> },
   ] },
   { id: "system", n: "15", icon: "🖥", name: "System Health & Governance", items: [
+    { name: "Data Quality Workspace", view: (c) => <DataQualityWorkspace go={c.go} /> },
     { name: "System Health", view: () => <SystemHealth /> },
     { name: "Data Governance", view: () => <MarketWs sub="Data quality" /> },
     { name: "Operational Logs", view: () => <LogsPage /> },
@@ -190,12 +199,14 @@ export default function App() {
   useEffect(() => { safeSet("qe.theme", theme); document.documentElement.dataset.theme = theme; }, [theme]);
   const { data: st } = usePoll<any>("/api/status", 1500);
   const go: Go = (s, i) => { setSec(s); setItem(i); setOpen((o) => (o.includes(s) ? o : [...o, s])); setMenu(false); };
+  const drill = (d: string) => { const [s, ...rest] = d.split(":"); const i = rest.join(":"); if (NAV.some((x) => x.id === s && x.items.some((y) => y.name === i))) go(s, i); };
   const S = NAV.find((s) => s.id === sec)!;
   const I = S.items.find((i) => i.name === item) ?? S.items[0];
   return (
     <div className={`shell ${copilot ? "with-copilot" : ""}`}>
       <GlobalHeader st={st} focus={focus} setFocus={setFocus} go={go} copilot={copilot} setCopilot={setCopilot} theme={theme} setTheme={setTheme} onMenu={() => setMenu(!menu)} />
       <div className="safety" role="status">PAPER TRADING ONLY <span>|</span> LIVE EXECUTION LOCKED{st?.live_lock && st.live_lock !== "ENGAGED" && <b> · LOCK CHECK FAILED: PLATFORM HALTED</b>}</div>
+      <GlobalRibbon focus={focus} setFocus={setFocus} onDrill={drill} />
       <LiveStrip />
       <div className="body">
         <nav className={`sidebar ${menu ? "open" : ""}`} aria-label="Sections">
@@ -212,8 +223,10 @@ export default function App() {
         </nav>
         <main>
           <div className="crumb"><span className="muted">{S.n} · {S.name} ›</span> <h1>{I.name}</h1></div>
+          <Ribbon key={`t-${S.id}`} level={2} scope={`tab:${S.id}`} title={S.name} focus={focus} onDrill={drill} />
+          <Ribbon key={`s-${I.name}`} level={3} scope={`sub:${I.name}`} title={I.name} focus={focus} onDrill={drill} />
           {(() => { const t = COMMENTARY_TOPIC[I.name] ?? SECTION_TOPIC[S.id]; return t ? <LiveCommentary key={`${t}/${focus}`} topic={t} focus={focus} /> : null; })()}
-          {I.view({ st, focus, go })}
+          <div className="dash-wrap">{I.view({ st, focus, go })}</div>
         </main>
         {copilot && <aside className="copilot" aria-label="QuantumEdge AI™">
           <div className="cp-h"><b>QuantumEdge AI™</b><span className="muted small"> · {focus}</span><span className="spacer" /><button className="ghost sm" onClick={() => setCopilot(false)} aria-label="Close QuantumEdge AI™">✕</button></div>
@@ -260,10 +273,8 @@ function FeedCounter() {
 /* ---------------- global header (QEA-UI-001 6.2) ---------------- */
 function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, setTheme, onMenu }: any) {
   const [open, setOpen] = useState(false);
-  const { data: mk } = usePoll<any>("/api/market", 3000);
   const { data: lg } = usePoll<any>("/api/learning", 8000);
   const { data: rg } = usePoll<any>("/api/regime", 6000);
-  const extras = useTickerExtras();
   const run = st?.run ?? {};
   const health = st?.data_health ?? {};
   const allPass = UNDERLYINGS.every((u) => health[u]?.result === "PASS");
@@ -274,21 +285,6 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
     <header className="top">
       <button className="ghost sm menu-btn" onClick={onMenu} aria-label="Menu">☰</button>
       <div className="brand">QuantumEdge AI™ <span className="ver">v{VERSION} · PAPER · LOCAL</span></div>
-      <div className="ticker" aria-label="Market ticker">
-        {UNDERLYINGS.map((u) => {
-          const q = (mk?.quotes ?? []).find((x: any) => x.instrument_id === `NSE_IDX_${u}`);
-          const c = mk?.features?.[u]?.ctx;
-          const chg = q?.ltp != null && c?.vwap ? q.ltp - c.vwap : null;
-          return (
-            <button key={u} className={`tk ${focus === u ? "on" : ""}`} onClick={() => setFocus(u)} title={`Focus ${u}. Change shown vs VWAP.`}>
-              <span>{u}</span><b>{fmt(q?.ltp, 1)}</b>{chg != null && <i className={chg >= 0 ? "pos" : "neg"}>{chg >= 0 ? "▲" : "▼"}{fmt(Math.abs(chg), 1)} vs VWAP</i>}
-            </button>
-          );
-        })}
-        {Object.entries(extras).map(([u, x]) => x.v == null
-          ? <span key={u} className="tk na" title={`UNAVAILABLE: ${x.title}`}><span>{u}</span><b>N/A</b></span>
-          : <span key={u} className="tk" title={x.title}><span>{u}</span><b>{fmtTick(x.v)}</b>{x.chg != null && <i className={x.chg >= 0 ? "pos" : "neg"}>{x.chg >= 0 ? "▲" : "▼"}{fmt(Math.abs(x.chg), 2)}%</i>}</span>)}
-      </div>
       <span className="spacer" />
       <div className="chips">
         <MarketStatusBadge />

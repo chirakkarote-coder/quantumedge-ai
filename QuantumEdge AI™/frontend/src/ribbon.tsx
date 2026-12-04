@@ -1,0 +1,100 @@
+/* Summary ribbons (Master UI Specification v2.0, sections 2, 3.2, 15).
+   Level 1 global ribbon (pinned), Level 2 tab ribbon, Level 3 subtab ribbon. The KPI values, units,
+   provenance and definitions all come from /api/ribbon; this file only renders them. */
+import { useState } from "react";
+import { istTime, usePoll } from "./api";
+
+export type Kpi = {
+  key: string; label: string; value: string | null; unit?: string; status: string; tone?: string; sub?: string | null;
+  ts_ms?: number | null; spark?: number[] | null; hint?: string; meter?: number | null; stale?: boolean; drill?: string | null;
+};
+
+const NA = new Set(["UNAVAILABLE", "NOT COMPUTED"]);
+const SHOW_STATUS = new Set(["ESTIMATED", "PROXY", "STATIC", "SYNTHETIC", "UNAVAILABLE", "NOT COMPUTED"]);
+
+function safeGet(k: string) { try { return localStorage.getItem(k); } catch { return null; } }
+function safeSet(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
+
+export function Spark({ pts, tone, w = 120, h = 22 }: { pts: number[]; tone?: string; w?: number; h?: number }) {
+  if (!pts || pts.length < 2) return null;
+  const lo = Math.min(...pts), hi = Math.max(...pts), span = hi - lo || 1;
+  const xy = pts.map((v, i) => [(i / (pts.length - 1)) * w, h - 2 - ((v - lo) / span) * (h - 4)]);
+  const d = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
+  const col = tone === "neg" ? "var(--neg)" : tone === "pos" ? "var(--pos)" : "var(--c1)";
+  const id = `sg${Math.round(pts[0] * 1000) % 100000}${pts.length}`;
+  return (
+    <svg className="spark" width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
+      <defs><linearGradient id={id} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={col} stopOpacity=".35" /><stop offset="1" stopColor={col} stopOpacity="0" /></linearGradient></defs>
+      <path d={`${d}L${w},${h}L0,${h}Z`} fill={`url(#${id})`} />
+      <path d={d} fill="none" stroke={col} strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+export function KpiTile({ k, onDrill, compact, active, onClick }: { k: Kpi; onDrill?: (d: string) => void; compact?: boolean; active?: boolean; onClick?: () => void }) {
+  const na = k.status === "UNAVAILABLE" || k.status === "NOT COMPUTED";
+  const tip = [k.label, k.hint, k.ts_ms ? `as of ${istTime(k.ts_ms)} IST` : "", `Source: ${k.status}`, k.stale ? "STALE: older than 15 s" : "",
+    k.drill ? "Click for details" : ""].filter(Boolean).join("\n");
+  const click = onClick ?? (k.drill && onDrill ? () => onDrill(k.drill!) : undefined);
+  return (
+    <button type="button" className={`kpi ${k.tone ?? ""} ${na ? "na" : ""} ${k.stale ? "stale" : ""} ${compact ? "compact" : ""} ${active ? "on" : ""}`}
+      title={tip} onClick={click} disabled={!click}>
+      <span className="kl">{k.label}{k.stale && <i className="st" aria-label="stale">●</i>}</span>
+      <span className="kv">
+        <b className={`${na ? "" : k.tone ?? ""} ${!na && (k.value ?? "").length > 11 && !/^[-+₹\d]/.test(k.value ?? "") ? "txt" : ""}`}>{na ? "N/A" : k.value}</b>{k.unit && !na ? <small> {k.unit}</small> : null}
+      </span>
+      {k.spark && k.spark.length > 1 && !compact ? <Spark pts={k.spark} tone={k.tone} /> : null}
+      {k.meter != null && !na ? <span className="km"><i style={{ width: `${Math.max(0, Math.min(1, k.meter)) * 100}%` }} className={k.tone ?? ""} /></span> : null}
+      <span className="ks">{na ? k.status : k.sub ?? ""}{SHOW_STATUS.has(k.status) && !na ? <em className={`prov ${k.status.replace(" ", "")}`}>{k.status}</em> : null}</span>
+    </button>
+  );
+}
+
+/** Level 2 / Level 3 ribbon at the top of the workspace. */
+export function Ribbon({ scope, title, focus, onDrill, level }: { scope: string; title: string; focus: string; onDrill?: (d: string) => void; level: 2 | 3 }) {
+  const key = `qe.rb.${level}`;
+  const [open, setOpen] = useState(() => safeGet(key) !== "0");
+  const { data, error } = usePoll<any>(`/api/ribbon?scope=${encodeURIComponent(scope)}&underlying=${focus}`, level === 2 ? 4000 : 5000);
+  const items: Kpi[] = data?.items ?? [];
+  if (!items.length && !error) return null;
+  return (
+    <section className={`ribbon lvl${level}`} aria-label={title}>
+      <header>
+        <span className="rt">{level === 2 ? "Tab summary" : "Subtab summary"}</span><b>{title}</b>
+        <span className="muted small"> · {focus === "BANKNIFTY" ? "BANK NIFTY" : focus}</span>
+        <span className="spacer" />
+        <button className="ghost xs" onClick={() => { setOpen(!open); safeSet(key, open ? "0" : "1"); }} aria-expanded={open}>{open ? "Hide" : "Show"}</button>
+      </header>
+      {open && (error ? <p className="small neg">Summary unavailable: {error}</p> :
+        <div className="kpis">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={onDrill} />)}</div>)}
+    </section>
+  );
+}
+
+/** Level 1 global intelligence ribbon: pinned under the header on every page. */
+export function GlobalRibbon({ focus, setFocus, onDrill }: { focus: string; setFocus: (u: string) => void; onDrill?: (d: string) => void }) {
+  const [compact, setCompact] = useState(() => safeGet("qe.rb.1") === "c");
+  const { data, error } = usePoll<any>(`/api/ribbon?scope=global&underlying=${focus}`, 3000);
+  const items: Kpi[] = data?.items ?? [];
+  return (
+    <div className={`gribbon ${compact ? "compact" : ""}`} role="region" aria-label="Global intelligence summary">
+      <div className="kpis">
+        {error && <span className="small neg">Global summary unavailable: {error}</span>}
+        {items.filter((k) => !NA.has(k.status)).map((k) => {
+          const m = k.key.match(/^px:(NIFTY|BANKNIFTY)$/);
+          return <KpiTile key={k.key} k={k} compact={compact} onDrill={onDrill}
+            active={!!m && m[1] === focus} onClick={m ? () => setFocus(m[1]) : undefined} />;
+        })}
+        {(() => {
+          const na = items.filter((k) => NA.has(k.status));
+          if (!na.length) return null;
+          const k: Kpi = { key: "na", label: "Not available", value: String(na.length), status: "DERIVED", tone: "",
+            sub: na.map((x) => x.label).join(" · "), hint: na.map((x) => `${x.label}: ${x.hint}`).join("\n") };
+          return <KpiTile key="na" k={k} compact={compact} />;
+        })()}
+      </div>
+      <button className="ghost xs gtoggle" onClick={() => { setCompact(!compact); safeSet("qe.rb.1", compact ? "e" : "c"); }}
+        title={compact ? "Expand the global ribbon" : "Compact the global ribbon"}>{compact ? "▾" : "▴"}</button>
+    </div>
+  );
+}
