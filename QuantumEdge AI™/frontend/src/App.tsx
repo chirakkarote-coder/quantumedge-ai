@@ -293,7 +293,7 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
       <div className="chips">
         <MarketStatusBadge />
         <ChartWindowToggle />
-        <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? (run.last_available ? "LAST AVAILABLE DAY" : "REPLAY") : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
+        <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? `${run.last_available ? "LAST MARKET DAY" : "REPLAY"}${run.replay_day ? ` ${new Date(`${run.replay_day}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" })}` : ""}` : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
         <Badge kind={allPass ? "ok" : anyH ? "warn" : "muted"} title={UNDERLYINGS.map((u) => `${u} ${health[u]?.result ?? "—"}`).join(", ")}>Data {allPass ? "VALID" : anyH ? "DEGRADED" : "—"}</Badge>
         <FeedCounter />
         <Badge kind={nReg ? "ok" : "muted"} title="Regime classifier and ORACLE (uncalibrated)">AI {nReg ? "ACTIVE" : "WAITING"}</Badge>

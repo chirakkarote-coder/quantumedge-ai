@@ -8,17 +8,27 @@ import { Bars, Columns, LineChart, PayoffChart, timeFmt, timeFmtS } from "./char
 
 export function RunPanel({ onClose }: { onClose: () => void }) {
   const { data } = usePoll<any>("/api/sessions", 10000);
-  const [mode, setMode] = useState("simulate");
+  const { data: rd } = usePoll<any>("/api/replay_days", 30000);
+  const [mode, setMode] = useState("day");
+  const [day, setDay] = useState("");
   const [script, setScript] = useState("staircase");
   const [session, setSession] = useState("");
   const [speed, setSpeed] = useState(120);
   const [err, setErr] = useState<string | null>(null);
   const start = async () => {
-    try { await post("/api/run", { mode, script, session, speed }); onClose(); } catch (e: any) { setErr(String(e.message)); }
+    try {
+      if (mode === "day") {
+        const d = day || rd?.days?.[0]?.day;
+        if (!d) { setErr("No past day available yet."); return; }
+        await post("/api/replay_day", { day: d, speed });
+      } else await post("/api/run", { mode, script, session, speed });
+      onClose();
+    } catch (e: any) { setErr(String(e.message)); }
   };
   return (
     <div className="popover">
       <label>Source <select value={mode} onChange={(e) => setMode(e.target.value)}>
+        <option value="day">A past market day (replay)</option>
         <option value="simulate">Simulated day (synthetic)</option>
         <option value="replay">Recorded DhanHQ session (replay)</option>
         <option value="live">LIVE: follow the DhanHQ recorder (real time)</option>
@@ -27,7 +37,13 @@ export function RunPanel({ onClose }: { onClose: () => void }) {
         <p className="small">{(data?.sessions ?? []).some((s: any) => s.recording)
           ? <>Recording in progress: <b>{(data.sessions.filter((s: any) => s.recording).slice(-1)[0] ?? {}).name}</b>. Start follows it in real time.</>
           : <span className="neg">No recording in progress. Start run.bat option 2 (LIVE) first (DhanHQ credentials go in .env).</span>}</p>
-      ) : mode === "simulate" ? (
+      ) : mode === "day" ? (<>
+        <label>Day <select value={day} onChange={(e) => setDay(e.target.value)}>
+          {(rd?.days ?? []).map((d: any, i: number) => <option key={d.day} value={d.day}>{new Date(`${d.day}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", year: "numeric" })}{i === 0 ? " · last market day" : ""} · {d.recorded ? "recorded (full data)" : "index history only"}</option>)}
+        </select></label>
+        {!(rd?.days ?? []).length && <p className="muted small">No past day yet. History needs the DhanHQ token (Administration › DhanHQ); recordings need a live session.</p>}
+        <p className="muted small">"Recorded" days replay everything the DhanHQ recorder saved (index, options, futures, depth). Other days come from the 1-minute index history (about 2 years): index prices only, so option panels show unavailable and no paper trade is placed.</p>
+      </>) : mode === "simulate" ? (
         <label>Script <select value={script} onChange={(e) => setScript(e.target.value)}>
           {(data?.scripts ?? ["staircase"]).map((s: string) => <option key={s}>{s}</option>)}
         </select></label>

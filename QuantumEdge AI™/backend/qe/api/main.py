@@ -274,34 +274,72 @@ def _autostart_live(wait_s: float = 180.0, step_s: float = 3.0, clock=time.monot
     return False
 
 
-def _last_real_session() -> str | None:
-    """Newest closed, non-simulated recorded session that can be replayed."""
+def _recorded_sessions() -> dict[str, str]:
+    """{trading date: newest closed, non-simulated RECORDED session} (history-built days excluded)."""
     from ..p01_acquisition.live_source import is_recording
     root = DATA_DIR / "sessions"
+    out: dict[str, str] = {}
     if not root.is_dir():
-        return None
-    for d in sorted(root.iterdir(), reverse=True):
-        if d.is_dir() and (d / "universe.json").exists() and not is_recording(d) and not load_manifest(d).get("simulated"):
-            return d.name
-    return None
+        return out
+    for d in sorted(root.iterdir()):
+        if not d.is_dir() or "_HIST_" in d.name or d.name.endswith("_INDEX") or not (d / "universe.json").exists():
+            continue
+        m = load_manifest(d)
+        if m.get("simulated") or is_recording(d):
+            continue
+        out[str(m.get("trading_date") or d.name[:10])] = d.name
+    return out
+
+
+def _last_real_session() -> str | None:
+    """Newest closed, non-simulated recorded session that can be replayed."""
+    rec = _recorded_sessions()
+    return rec[max(rec)] if rec else None
+
+
+def _start_day(day: str, speed: float = 0, auto: bool = False) -> dict:
+    """Replay one past market day: the DhanHQ recording of that day when there is one (index, options,
+    futures, depth), otherwise the day rebuilt from the local 1-minute index history (index only)."""
+    from ..datalib import index_day
+    rec = _recorded_sessions()
+    if day in rec:
+        runner.start(RunRequest(mode="replay", session=rec[day], speed=speed))
+        what = f"DhanHQ recording {rec[day]}"
+        runner.info["day_source"] = "RECORDED"
+    else:
+        try:
+            sdir = index_day.build_index_day(DATA_DIR, day)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        runner.start(RunRequest(mode="replay", session=sdir.name, speed=speed))
+        what = "DhanHQ 1-minute index history (index only: no options, futures or depth that day)"
+        runner.info["day_source"] = "INDEX_HISTORY"
+    shown = date.fromisoformat(day).strftime("%a %d %b %Y")
+    runner.info["label"] = (f"{'Market closed: last market day' if auto else 'Replay of'} {shown} from {what}"
+                            + (", replayed to its end." if not speed else f", at {speed:g}x."))
+    runner.info["replay_day"] = day
+    runner.info["last_available"] = auto
+    runner.info["auto"] = auto
+    return runner.info
 
 
 def _autostart_default() -> None:
-    """Default start: the last recorded DhanHQ day, replayed to its end, so the screens show the
-    last available real data. Only when no day has been recorded yet does it fall back to a
-    simulated (SYNTHETIC, clearly labelled) day."""
-    from ..datalib.market_hours import market_open as _mo
-    name = _last_real_session()
-    if name is None:
-        runner.start(RunRequest())
-        runner.info["auto"] = True
-        return
-    runner.start(RunRequest(mode="replay", session=name, speed=0))
-    why = "Market closed" if not _mo() else "No live recording running"
-    runner.info["label"] = (f"{why}: last available DhanHQ data, recorded session {name} (replayed to its end). "
-                            "Use Session to go live or replay another day.")
-    runner.info["last_available"] = True
+    """Default start: the LAST MARKET DAY with real data, replayed to its end. That is the newest of
+    (a) the last recorded DhanHQ session and (b) the last day in the local 1-minute index history.
+    Only when neither exists does it fall back to a simulated (SYNTHETIC, clearly labelled) day."""
+    from ..datalib import index_day
+    rec = _recorded_sessions()
+    days = [d for d in (max(rec) if rec else None, index_day.last_day(DATA_DIR)) if d]
+    if days:
+        try:
+            _start_day(max(days), 0, auto=True)
+            return
+        except Exception:  # noqa: BLE001 - never leave the app without a session
+            logging.getLogger("qe.api").exception("could not start the last market day")
+    runner.start(RunRequest())
     runner.info["auto"] = True
+    runner.info["label"] = ("Simulated day - SYNTHETIC data: no recorded DhanHQ day and no 1-minute index "
+                            "history in the data folder yet. Add the DhanHQ token so history can be fetched.")
 
 
 @asynccontextmanager
@@ -398,6 +436,32 @@ def run(req: RunRequest) -> dict:
 def stop() -> dict:
     runner.stop()
     return runner.info
+
+
+class ReplayDayIn(BaseModel):
+    day: str
+    speed: float = 0
+
+
+@app.get("/api/replay_days")
+def replay_days() -> dict:
+    """Past market days that can be replayed: recorded DhanHQ sessions and days in the 1-minute index history."""
+    from ..datalib import index_day
+    rec = _recorded_sessions()
+    hist = {d["day"]: d["bars"] for d in index_day.available_days(DATA_DIR)}
+    days = sorted(set(rec) | set(hist), reverse=True)
+    return {"days": [{"day": d, "recorded": rec.get(d), "index_bars": hist.get(d),
+                      "source": "RECORDED" if d in rec else "INDEX_HISTORY"} for d in days],
+            "current": runner.info.get("replay_day")}
+
+
+@app.post("/api/replay_day")
+def replay_day(req: ReplayDayIn) -> dict:
+    try:
+        date.fromisoformat(req.day)
+    except ValueError as e:
+        raise HTTPException(400, "day must be YYYY-MM-DD") from e
+    return _start_day(req.day, max(0.0, req.speed))
 
 
 @app.get("/api/sessions")
@@ -1249,7 +1313,8 @@ def _latest_closed_session() -> str | None:
     root = DATA_DIR / "sessions"
     if not root.is_dir():
         return None
-    done = [d.name for d in root.iterdir() if d.is_dir() and not is_recording(d) and (d / "manifest.json").exists()]
+    done = [d.name for d in root.iterdir() if d.is_dir() and not d.name.endswith("_INDEX") and not is_recording(d)
+            and (d / "manifest.json").exists()]
     return max(done) if done else None
 
 
