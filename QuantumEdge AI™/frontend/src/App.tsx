@@ -214,6 +214,31 @@ export default function App() {
   );
 }
 
+/* Data-rate counter: records reaching the engine per second, and when the last one arrived. */
+function FeedCounter() {
+  const { data: f, error } = usePoll<any>("/api/feed", 2000);
+  if (error) return <Badge kind="bad" title={error}>Feed: app not answering</Badge>;
+  if (!f || !f.state || f.state === "IDLE") return <Badge kind="muted" title="No session running">Feed —</Badge>;
+  const age = f.last_data_age_s;
+  const r = f.dhan_rest ?? {};
+  const tip = [
+    `Records into the engine: ${fmt(f.per_s_10s, 1)}/s (10 s), ${fmt(f.per_s_60s, 1)}/s (60 s), ${fmt(f.records, 0)} in all`,
+    `By kind: ${Object.entries(f.by_kind ?? {}).map(([k, v]) => `${k} ${fmt(v, 0)}`).join(", ") || "none yet"}`,
+    `Last data: ${f.last_data_ms ? istTime(f.last_data_ms) + " IST" : "none yet"}${age != null ? ` (${fmt(age, 0)} s ago)` : ""}`,
+    f.recorder_kb_per_s != null ? `Recorder writing ${fmt(f.recorder_kb_per_s, 1)} KB/s` : "",
+    `App DhanHQ REST calls: ${fmt(r.per_min, 0)}/min${r.errors_per_min ? `, ${r.errors_per_min} errors` : ""}${r.last_endpoint ? `, last ${r.last_endpoint} (${r.last_status})` : ""}`,
+    f.catching_up ? `Catching up after a mid-session start: ${fmt(f.catchup_pct, 0)}% read, ${fmt((f.catchup_behind_s ?? 0) / 60, 0)} min behind. No trades until it is live.` : "",
+  ].filter(Boolean).join("\n");
+  if (f.catching_up)
+    return <Badge kind="warn" title={tip}>Catching up {fmt(f.catchup_pct, 0)}% · {fmt((f.catchup_behind_s ?? 0) / 60, 0)} min behind</Badge>;
+  const stale = f.mode === "live" && (age == null || age > 10);
+  return (
+    <Badge kind={stale ? "warn" : "ok"} title={tip}>
+      Feed {fmt(f.per_s_10s, 0)}/s · last {f.last_data_ms ? istTime(f.last_data_ms) : "—"}{age != null && f.mode === "live" ? ` (${fmt(age, 0)} s)` : ""}
+    </Badge>
+  );
+}
+
 /* ---------------- global header (QEA-UI-001 6.2) ---------------- */
 function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, setTheme, onMenu }: any) {
   const [open, setOpen] = useState(false);
@@ -252,6 +277,7 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
         <ChartWindowToggle />
         <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? (run.last_available ? "LAST AVAILABLE DAY" : "REPLAY") : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
         <Badge kind={allPass ? "ok" : anyH ? "warn" : "muted"} title={UNDERLYINGS.map((u) => `${u} ${health[u]?.result ?? "—"}`).join(", ")}>Data {allPass ? "VALID" : anyH ? "DEGRADED" : "—"}</Badge>
+        <FeedCounter />
         <Badge kind={nReg ? "ok" : "muted"} title="Regime classifier and ORACLE (uncalibrated)">AI {nReg ? "ACTIVE" : "WAITING"}</Badge>
         <Badge kind={st?.platform?.state === "NORMAL" ? "ok" : st?.platform?.state ? "bad" : "muted"}>Risk {st?.platform?.state ?? "—"}</Badge>
         <button className="ghost sm" onClick={() => go("alerts", "Smart Alerts")}>🔔 {nAlerts}</button>

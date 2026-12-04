@@ -118,6 +118,7 @@ class Platform:
         self.engine_status = {e: "ACTIVE" for e in ENGINES}
 
         self.now_ms = 0
+        self.catching_up = False                  # live start mid-session: replaying the morning, no entries
         self.last_lock_check_ms = 0
         self.last_exit_eval_s = 0
         self.last_spot_by_s: dict[str, tuple[int, float]] = {}
@@ -197,7 +198,7 @@ class Platform:
                     self.decision_cycle(inst.underlying)
         elif inst.kind == "FUT":
             self.candles.update(obs.instrument_id, ts, obs.ltp or obs.mid, obs.volume, obs.oi)
-        if self.entry_recheck and ts // RECHECK_MS != self._recheck_slot:
+        if self.entry_recheck and not self.catching_up and ts // RECHECK_MS != self._recheck_slot:
             self._recheck_slot = ts // RECHECK_MS
             for und in self.underlyings:
                 self.entry_recheck_cycle(und)
@@ -280,6 +281,10 @@ class Platform:
             self.publish("forecast", f.to_dict(), "P06", und_id, corr)
 
         self._last_signal[u] = (fs, fcs)
+        if self.catching_up:
+            # Past bars while the app catches up after a mid-session start: regime, features and
+            # forecasts are rebuilt, but no strategy is run, because a trade on an old bar would not be real time.
+            return
         ctx = MarketContext(u, now, regime, fs, fcs, chains, self.cvmd.latest, self.universe, self.session_date,
                             risk_precheck=lambda und: self._precheck(und), engine_status=self.engine_status)
         cands = self.strategy.discover(ctx)

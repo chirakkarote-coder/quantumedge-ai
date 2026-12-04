@@ -20,6 +20,9 @@ UNAVAILABLE_NOTE = ("No segment data in this session. During market hours the ap
                     "itself, which streams the stocks, ETFs, MCX futures and monthly options.")
 
 
+BOARD_TAIL_BYTES = 48 * 1024 * 1024
+
+
 class Board:
     """Reads observations.jsonl incrementally. In a replay it only reads records up to
     the replay clock, so the board shows what was known at that moment."""
@@ -65,6 +68,14 @@ class Board:
         else:
             return
         with fh:
+            if self.offset == 0 and now_ms is None and plain.exists():
+                # Opened mid-session on a large file: the board shows latest quotes only, so start near
+                # the end instead of parsing the whole morning (that made the first page load take minutes).
+                size = plain.stat().st_size
+                if size > BOARD_TAIL_BYTES:
+                    fh.seek(size - BOARD_TAIL_BYTES)
+                    fh.readline()                 # skip to the start of a whole line
+                    self.offset = fh.tell()
             fh.seek(self.offset)
             while True:
                 line = fh.readline()

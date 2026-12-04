@@ -9,6 +9,7 @@ order to a broker, and none can be added without failing the live-lock check.
 from __future__ import annotations
 
 import logging
+from collections import deque
 import os
 import threading
 import time
@@ -73,6 +74,34 @@ class RunRequest(BaseModel):
 chain_history = ChainHistory()
 
 
+class FeedRate:
+    """Counts records the engine has taken in, for the data-rate counter (wall-clock rates)."""
+
+    def __init__(self) -> None:
+        self.total = 0
+        self.by_kind: dict[str, int] = {}
+        self.samples: deque = deque(maxlen=400)       # (wall_s, total) about every 0.5 s
+        self.last_ts: int | None = None
+        self.last_wall: float | None = None
+
+    def add(self, kind: str, ts: int) -> None:
+        self.total += 1
+        self.by_kind[kind] = self.by_kind.get(kind, 0) + 1
+        self.last_ts, now = ts, time.time()
+        self.last_wall = now
+        if not self.samples or now - self.samples[-1][0] >= 0.5:
+            self.samples.append((now, self.total))
+
+    def per_s(self, window_s: float) -> float | None:
+        now = time.time()
+        old = [x for x in self.samples if now - x[0] <= window_s]
+        if not old:
+            return 0.0 if self.samples else None
+        t0, n0 = old[0]
+        span = max(now - t0, 1.0)
+        return round((self.total - n0) / span, 1)
+
+
 class Runner:
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -82,6 +111,8 @@ class Runner:
         self.info: dict[str, Any] = {"state": "IDLE"}
         self.session_dir: Path | None = None     # recorder session behind the run (None when simulated)
         self.board: Board | None = None
+        self.feed: dict[str, Any] = {}           # follow-mode counters (live_source.follow_session fills it)
+        self.rate = FeedRate()
         self.bus = EventBus(env("REDIS_URL"))
         self.store = EventStore(env("DATABASE_URL"))
         if self.store.conn is not None:
@@ -127,7 +158,8 @@ class Runner:
             d = date.today()
             platform = Platform(cfg, load_universe(sdir), d, bus=self.bus, deterministic_seed=None,
                                 allow_synthetic=bool(load_manifest(sdir).get("simulated")))
-            events = follow_session(sdir, stop=self.stop_flag.is_set)
+            self.feed = {}
+            events = follow_session(sdir, stop=self.stop_flag.is_set, stats=self.feed)
             label = f"LIVE: following DhanHQ recording {sdir.name}"
             req.speed = 0
         else:
@@ -139,6 +171,9 @@ class Runner:
         self.session_dir = sdir
         self.board = Board(sdir) if sdir is not None else None
         self.stop_flag.clear()
+        if req.mode != "live":
+            self.feed = {}
+        self.rate = FeedRate()
         self.info = {"state": "RUNNING", "label": label, "mode": req.mode, "speed": req.speed,
                      "started_wall": time.time()}
         self.thread = threading.Thread(target=self._loop, args=(events, req.speed), daemon=True)
@@ -152,6 +187,12 @@ class Runner:
             for ts, kind, item in events:
                 if self.stop_flag.is_set():
                     break
+                if kind == "catchup":           # live mode started mid-session: replaying the morning
+                    with self.lock:
+                        p.catching_up = bool(item)
+                    self.info["catching_up"] = bool(item)
+                    continue
+                self.rate.add(kind, ts)
                 if kind == "universe":          # live mode: recorder re-centred strikes
                     with self.lock:
                         for k, v in item.items():
@@ -277,6 +318,39 @@ def status() -> dict:
         s["run"] = runner.info
         s["daily_pnl"] = round(runner.p().risk.book.realised_today, 2)
         return s
+
+
+_rec_bytes: deque = deque(maxlen=120)
+
+
+@app.get("/api/feed")
+def feed() -> dict:
+    """Data-rate counter: how fast records reach the engine, and when the last one arrived.
+    Read without the engine lock so it answers instantly even while the engine is busy."""
+    r, f = runner.rate, dict(runner.feed)
+    now = time.time()
+    rec = None
+    if f.get("bytes_total"):
+        _rec_bytes.append((now, f["bytes_total"]))
+        old = [x for x in _rec_bytes if now - x[0] <= 60]
+        if len(old) >= 2 and old[-1][0] > old[0][0]:
+            rec = round((old[-1][1] - old[0][1]) / (old[-1][0] - old[0][0]) / 1024, 1)
+    total, done = f.get("bytes_total") or 0, f.get("bytes_read") or 0
+    last_ms = r.last_ts
+    return {
+        "mode": runner.info.get("mode"), "state": runner.info.get("state"),
+        "records": r.total, "by_kind": r.by_kind,
+        "per_s_10s": r.per_s(10), "per_s_60s": r.per_s(60),
+        "last_data_ms": last_ms, "last_data_ist": ist_iso(last_ms) if last_ms else None,
+        "last_data_age_s": round(now - last_ms / 1000, 1) if last_ms and runner.info.get("mode") == "live" else None,
+        "last_received_age_s": round(now - r.last_wall, 1) if r.last_wall else None,
+        "catching_up": bool(runner.info.get("catching_up")),
+        "catchup_behind_s": round(f["behind_ms"] / 1000) if f.get("behind_ms") is not None else None,
+        "catchup_pct": round(100 * done / total, 1) if total else None,
+        "skipped_old": f.get("skipped", 0),
+        "recorder_kb_per_s": rec, "session": f.get("session"),
+        "dhan_rest": dhan_credentials.rest_stats(),
+    }
 
 
 @app.post("/api/run")
@@ -1365,6 +1439,12 @@ def commentary_ep(topic: str, underlying: str = "NIFTY") -> dict:
         return cache[key]
 
     out = lcm.build(topic, u, src)
+    if runner.info.get("catching_up"):
+        f = runner.feed
+        behind = round((f.get("behind_ms") or 0) / 60000)
+        out["lines"].insert(0, lcm.L("Catching up", f"The app started mid-session and is reading this morning's recording "
+                                        f"({behind} min behind real time). Charts and regime fill in as it goes; "
+                                        f"no trades are taken until it is live.", "warn"))
     out["mode"] = runner.info.get("mode")
     out["state"] = runner.info.get("state")
     return out

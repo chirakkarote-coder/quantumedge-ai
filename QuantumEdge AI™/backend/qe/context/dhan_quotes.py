@@ -34,12 +34,32 @@ def _latest_master(data_dir: Path) -> Path | None:
     return files[-1] if files else None
 
 
+_IDS_CACHE: dict[tuple, tuple[dict[str, str], str]] = {}
+
+
 def index_ids(data_dir: Path, app_root: Path) -> tuple[dict[str, str], str]:
-    """{name: security_id} for NIFTY, BANK NIFTY and the extra indices found in the latest master."""
-    ids = {k: v[0] for k, v in BASE.items()}
+    """{name: security_id} for NIFTY, BANK NIFTY and the extra indices found in the latest master.
+    Cached per master file: the master is tens of MB and this is called on every board refresh."""
     m = _latest_master(data_dir)
     if m is None:
-        return ids, "No instrument master on disk yet (run.bat option 5 downloads it), so only NIFTY and BANK NIFTY."
+        return {k: v[0] for k, v in BASE.items()}, \
+            "No instrument master on disk yet (run.bat option 5 downloads it), so only NIFTY and BANK NIFTY."
+    try:
+        key = (str(m), m.stat().st_mtime)
+    except OSError:
+        key = None
+    if key is not None and key in _IDS_CACHE:
+        ids, note = _IDS_CACHE[key]
+        return dict(ids), note
+    ids, note = _index_ids_from(m, app_root)
+    if key is not None:
+        _IDS_CACHE.clear()
+        _IDS_CACHE[key] = (dict(ids), note)
+    return ids, note
+
+
+def _index_ids_from(m: Path, app_root: Path) -> tuple[dict[str, str], str]:
+    ids = {k: v[0] for k, v in BASE.items()}
     tools = str(Path(app_root) / "tools")
     if tools not in sys.path:
         sys.path.insert(0, tools)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections import deque
 import os
 import re
 import tempfile
@@ -156,7 +157,29 @@ _quote_gate = threading.Lock()
 _quote_last = [0.0]
 
 
+REST_CALLS: deque = deque(maxlen=2000)        # (wall_s, endpoint, status) of the app's own DhanHQ REST calls
+
+
+def rest_stats() -> dict[str, Any]:
+    """App-side DhanHQ REST calls (board quotes, history, tests); the recorder's calls are in its own log."""
+    now = time.time()
+    last = REST_CALLS[-1] if REST_CALLS else None
+    return {"per_min": sum(1 for t, _, _ in REST_CALLS if now - t <= 60),
+            "errors_per_min": sum(1 for t, _, c in REST_CALLS if now - t <= 60 and c != 200),
+            "last_wall_s": last[0] if last else None, "last_endpoint": last[1] if last else None,
+            "last_status": last[2] if last else None}
+
+
 def _default_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
+    code = 0
+    try:
+        code, raw = _post(url, body, headers, timeout)
+        return code, raw
+    finally:
+        REST_CALLS.append((time.time(), url.split("/v2/")[-1][:40], code))
+
+
+def _post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
     if "/marketfeed/" in url:                 # DhanHQ: one market-quote request per second, app-wide
         with _quote_gate:
             wait = _quote_last[0] + 1.05 - time.monotonic()
