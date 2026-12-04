@@ -102,6 +102,19 @@ class FeedRate:
         return round((self.total - n0) / span, 1)
 
 
+_OH: dict[str, tuple[float, list]] = {}
+
+
+def oracle_history(u: str) -> list:
+    """Index 1-minute history days for the ORACLE validation model (rolling file, cached by modification time)."""
+    from ..p06_oracle.validation import history_from_csv
+    p = DATA_DIR / "csv" / "history" / "rolling" / f"{u}_1min.csv"
+    mt = p.stat().st_mtime if p.exists() else 0.0
+    if u not in _OH or _OH[u][0] != mt:
+        _OH[u] = (mt, history_from_csv(p))
+    return _OH[u][1]
+
+
 class Runner:
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -171,6 +184,9 @@ class Runner:
             raise HTTPException(400, "mode must be simulate, replay or live")
         v = os.environ.get("QE_ENTRY_RECHECK") or dhan_credentials.read_env(ENV_FILE).get("QE_ENTRY_RECHECK") or "1"
         platform.entry_recheck = v.strip() != "0"           # 10-second entry re-check (QE_ENTRY_RECHECK=0 turns it off)
+        platform.ofv.history = oracle_history
+        if req.mode == "live":
+            platform.ofv.store_root = lambda u, _d=platform.session_date: DATA_DIR / "oracle" / _d.isoformat() / u
         self.platform = platform
         chain_history.reset()
         self.session_dir = sdir
@@ -607,6 +623,19 @@ def glossary_ep() -> dict:
     """Plain-language meaning of every code the app shows (regimes, strategies, scalping setups, terms)."""
     from ..p05_regime.glossary import glossary
     return glossary()
+
+
+@app.get("/api/oracle_validation/{underlying}")
+def oracle_validation_ep(underlying: str, limit: int = 60) -> dict:
+    """ORACLE validation: frozen Market-Open ORACLE, rolling 1M/5M/15M forecasts with actuals, metrics,
+    scenario survival, drift and decay. Display only; nothing here feeds strategies."""
+    u = underlying.upper()
+    with runner.lock:
+        p = runner.p()
+        out = p.ofv.view(u, max(10, min(limit, 400)))
+        out["errors"] = getattr(p, "ofv_errors", [])
+        out["catching_up"] = bool(p.catching_up)
+    return out
 
 
 @app.get("/api/patterns/{underlying}")

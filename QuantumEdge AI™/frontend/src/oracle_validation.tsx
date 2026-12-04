@@ -1,0 +1,179 @@
+/* ORACLE validation: frozen Market-Open ORACLE, rolling 1M/5M/15M forecasts against actuals (display only). */
+import { useState } from "react";
+import { fmt, istTime, usePoll } from "./api";
+import { LineChart } from "./charts";
+import { Badge, Card, Empty, Table } from "./ui";
+
+const DIR: Record<string, string> = { UP: "ok", DOWN: "bad", SIDEWAYS: "muted", BULLISH: "ok", BEARISH: "bad", NEUTRAL: "muted" };
+const ST: Record<string, string> = { VALIDATED: "ok", PENDING: "info", ACTUAL_UNAVAILABLE: "warn", SESSION_ENDED: "muted", FROZEN: "info", UNAVAILABLE: "warn" };
+const pct = (v: any, d = 0) => (v == null ? "—" : `${fmt(v * 100, d)}%`);
+const P = ({ p }: { p: any }) => p ? <span className="small">↑{pct(p.UP)} · ↔{pct(p.SIDEWAYS)} · ↓{pct(p.DOWN)}</span> : <>—</>;
+
+function MetricsTable({ rows }: { rows: { name: string; m: any }[] }) {
+  return <Table dense cols={[
+    { k: "name", label: "Forecast" },
+    { k: "n", label: "Made / checked / pending", num: true, r: (r) => `${r.m.count ?? 0} / ${r.m.validated ?? 0} / ${r.m.pending ?? 0}` },
+    { k: "acc", label: "Direction right", num: true, r: (r) => r.m.validated ? <>{pct(r.m.directional_accuracy)} <span className="muted small">vs {pct(r.m.baseline_accuracy)} base</span></> : "—" },
+    { k: "mae", label: "MAE / RMSE (pts)", num: true, r: (r) => r.m.validated ? `${fmt(r.m.mae, 1)} / ${fmt(r.m.rmse, 1)}` : "—" },
+    { k: "nmae", label: "MAE vs no-change", num: true, r: (r) => r.m.normalised_mae == null ? "—" : fmt(r.m.normalised_mae, 2) },
+    { k: "brier", label: "Brier / log loss", num: true, r: (r) => r.m.validated ? `${fmt(r.m.brier, 3)} / ${fmt(r.m.log_loss, 3)}` : "—" },
+    { k: "ce", label: "Calibration error", num: true, r: (r) => r.m.validated ? fmt(r.m.calibration_error, 3) : "—" },
+    { k: "rc", label: "Range caught", num: true, r: (r) => pct(r.m.range_coverage) },
+    { k: "conf", label: "Avg confidence", num: true, r: (r) => r.m.validated ? fmt(r.m.avg_confidence, 0) : "—" },
+  ]} rows={rows} />;
+}
+
+export function OracleValidation({ focus }: { focus: string }) {
+  const [u, setU] = useState(focus === "BANKNIFTY" ? "BANKNIFTY" : "NIFTY");
+  const [eng, setEng] = useState("5M");
+  const [openH, setOpenH] = useState("5");
+  const { data: v } = usePoll<any>(`/api/oracle_validation/${u}?limit=120`, 5000);
+  const picker = (
+    <div className="seg" role="group" aria-label="Index">{["NIFTY", "BANKNIFTY"].map((x) => <button key={x} className={x === u ? "on" : ""} aria-pressed={x === u} onClick={() => setU(x)}>{x}</button>)}</div>
+  );
+  const tag = <span><Badge kind="info">EMPIRICAL BASELINE (not AI)</Badge> <Badge kind="warn">UNVALIDATED</Badge></span>;
+  if (!v) return <Card title="ORACLE validation" right={tag}><Empty>Loading…</Empty></Card>;
+  const o = v.open;
+  const E = v.engines ?? {};
+  const openRows = v.open_paths?.[openH] ?? [];
+  const engRows = E[eng]?.history ?? [];
+  const surv = v.survival ?? [];
+  const scen = o?.scenarios ?? [];
+  const now = surv.length ? surv[surv.length - 1].probs : null;
+
+  return (
+    <div className="grid two">
+      <Card title={`ORACLE validation · ${u}`} className="span2" right={<span>{picker} {tag}</span>}>
+        <p className="small">Model <b>{v.model_version}</b> built from {v.model}. Every forecast is stored before its outcome is known; the actual is attached only after the target minute closes. Missing actuals stay missing. {v.catching_up && <Badge kind="warn">replaying the morning</Badge>}</p>
+        {!v.model_ok && <p className="small"><Badge kind="warn">UNAVAILABLE</Badge> Not enough 1-minute history yet. The rolling history file in Data Library fills it (30 days by default).</p>}
+        {(v.errors ?? []).length > 0 && <p className="small neg">Errors: {v.errors.join("; ")}</p>}
+      </Card>
+
+      <Card title="Market-Open ORACLE (frozen at 09:15)" className="span2"
+        right={o ? <span><Badge kind={ST[o.status] ?? "muted"}>{o.status}</Badge> {o.origin === "REBUILT" ? <Badge kind="warn">REBUILT AFTER LATE START</Badge> : o.origin === "LIVE" ? <Badge kind="ok">ISSUED LIVE</Badge> : null}</span> : null}>
+        {!o ? <Empty>Waiting for the first index price at or after 09:15.</Empty> : o.status !== "FROZEN" ? <Empty>{o.reason}</Empty> : <>
+          <div className="kv">
+            <div><span>Opening price</span><b>{fmt(o.opening_price, 2)}</b> <span className="muted small">gap {fmt(o.gap_pct, 2)}% ({o.gap_bucket ?? "—"}, {o.bucket_days} similar days)</span></div>
+            <div><span>Direction for the day</span><b><Badge kind={DIR[o.direction]}>{o.direction}</Badge></b> <P p={{ UP: o.p_up, SIDEWAYS: o.p_sideways, DOWN: o.p_down }} /></div>
+            <div><span>Expected close · high · low</span><b>{fmt(o.expected_close, 1)} · {fmt(o.expected_high, 1)} · {fmt(o.expected_low, 1)}</b></div>
+            <div><span>Next 1 · 5 · 15 min</span><b>{fmt(o.oracle_1m_open, 1)} · {fmt(o.oracle_5m_open, 1)} · {fmt(o.oracle_15m_open, 1)}</b></div>
+            <div><span>Confidence (not a probability)</span><b>{o.confidence}</b> <span className="muted small">regime at open {o.regime ? `REG${String(o.regime).padStart(2, "0")}` : "not yet classified"}</span></div>
+          </div>
+          <h4>Most probable paths (scenarios)</h4>
+          <Table dense cols={[
+            { k: "scenario", label: "Scenario", r: (s) => <b>{s.scenario}</b> },
+            { k: "probability", label: "At 09:15 (frozen)", num: true, r: (s) => pct(s.probability) },
+            { k: "now", label: "Now, given the path so far", num: true, r: (s) => now ? pct(now[s.scenario]) : "—" },
+            { k: "t", label: "Expected close", num: true, r: (s) => fmt(s.expected_target_close, 1) },
+            { k: "r", label: "Expected range", num: true, r: (s) => `${fmt(s.expected_range[0], 0)}–${fmt(s.expected_range[1], 0)}` },
+            { k: "trigger", label: "Confirms if", r: (s) => <span className="small">{s.trigger}</span> },
+            { k: "inv", label: "Invalid if", r: (s) => <span className="small">{s.invalidation}</span> },
+            { k: "n", label: "History days like it", num: true, r: (s) => s.history_days },
+          ]} rows={scen} />
+          <p className="small muted">Scenario probabilities at 09:15 never change. "Now" is a separate conditional estimate from the latest 15-minute observation ({surv.length ? `last at ${istTime(surv[surv.length - 1].ms)}, KL from the opening view ${fmt(surv[surv.length - 1].kl_from_open, 2)}` : "none yet"}).</p>
+          <div className="chart-bar">
+            <div className="seg" role="group" aria-label="Opening path">{["1", "5", "15"].map((h) => <button key={h} className={h === openH ? "on" : ""} aria-pressed={h === openH} onClick={() => setOpenH(h)}>{h}m path</button>)}</div>
+          </div>
+          <LineChart height={240} xFmt={(x) => istTime(x)} yFmt={(y) => fmt(y, 0)} aria={`${u} opening forecast path against the actual index`}
+            series={[
+              { name: "Actual", color: "var(--c1)", points: (v.actual_path ?? []).map((p: any) => ({ x: p.t, y: p.c })) },
+              { name: `Opening ${openH}m path`, color: "var(--c4)", dash: true, points: openRows.map((r: any) => ({ x: r.target_ms, y: r.predicted_price })) },
+              { name: "P90", color: "var(--c4)", width: 0.5, bandTo: "P10", points: openRows.map((r: any) => ({ x: r.target_ms, y: r.predicted_high })) },
+              { name: "P10", color: "var(--c4)", width: 0.5, points: openRows.map((r: any) => ({ x: r.target_ms, y: r.predicted_low })) },
+            ]} />
+        </>}
+      </Card>
+
+      <Card title="Rolling ORACLE engines" className="span2">
+        <div className="grid three">
+          {["1M", "5M", "15M"].map((e) => {
+            const L = E[e]?.latest;
+            const m = E[e]?.metrics ?? {};
+            return <div key={e} className={`card-sub ${e === eng ? "sc-picked" : ""}`} onClick={() => setEng(e)} style={{ cursor: "pointer" }}>
+              <h4>ORACLE-{e} <span className="muted small">{E[e]?.status}</span></h4>
+              {!L ? <Empty>No forecast yet.</Empty> : <div className="kv small">
+                <div><span>Made · target</span><b>{istTime(L.created_ms)} → {istTime(L.target_ms)}</b> {L.origin === "REBUILT" && <Badge kind="warn">REBUILT</Badge>}</div>
+                <div><span>Predicted</span><b>{fmt(L.predicted_price, 1)}</b> <Badge kind={DIR[L.predicted_direction]}>{L.predicted_direction}</Badge></div>
+                <div><span>Probabilities</span><b><P p={L.p} /></b></div>
+                <div><span>Range · confidence</span><b>{fmt(L.predicted_low, 0)}–{fmt(L.predicted_high, 0)} · {L.confidence}</b></div>
+                <div><span>Status</span><b><Badge kind={ST[L.status] ?? "muted"}>{L.status}</Badge></b></div>
+                <div><span>Today so far</span><b>{m.validated ? `${pct(m.directional_accuracy)} right (base ${pct(m.baseline_accuracy)}), MAE ${fmt(m.mae, 1)}` : "nothing checked yet"}</b></div>
+              </div>}
+            </div>;
+          })}
+        </div>
+      </Card>
+
+      <Card title="Multi-horizon summary (each horizon scored on its own)" className="span2">
+        <MetricsTable rows={[
+          ...["1M", "5M", "15M"].map((e) => ({ name: `Rolling ${e}`, m: E[e]?.metrics ?? {} })),
+          ...["1", "5", "15"].filter((h) => v.opening_metrics?.[h]).map((h) => ({ name: `Opening ${h}m path`, m: v.opening_metrics[h] })),
+        ]} />
+        <p className="small muted">"Base" = always predicting the direction that was most common in the history. A model only adds something when it beats the base and has a lower Brier score. One day is not evidence: grades stay INSUFFICIENT EVIDENCE until many sessions are scored.</p>
+      </Card>
+
+      <Card title={`Pending forecasts · ${(v.pending ?? []).length}`}>
+        {!(v.pending ?? []).length ? <Empty>None waiting.</Empty> :
+          <Table dense cols={[
+            { k: "engine", label: "Horizon" }, { k: "c", label: "Made", r: (r) => istTime(r.created_ms) },
+            { k: "t", label: "Target", r: (r) => istTime(r.target_ms) },
+            { k: "p", label: "Predicted", num: true, r: (r) => fmt(r.predicted_price, 1) },
+            { k: "d", label: "Direction", r: (r) => <Badge kind={DIR[r.predicted_direction]}>{r.predicted_direction}</Badge> },
+          ]} rows={v.pending} />}
+      </Card>
+
+      <Card title="Forecast decay of the opening view">
+        {!(v.decay?.windows ?? []).length ? <Empty>{v.decay?.note}</Empty> : <>
+          <Table dense cols={[
+            { k: "window", label: "Window" }, { k: "n", label: "Targets", num: true },
+            { k: "a", label: "Direction right", num: true, r: (r) => <>{pct(r.accuracy)} <span className="muted small">base {pct(r.baseline)}</span></> },
+            { k: "mae", label: "MAE (pts)", num: true, r: (r) => fmt(r.mae, 1) },
+          ]} rows={v.decay.windows} />
+          <p className="small">Half-life: {v.decay.half_life ? <b>{istTime(v.decay.half_life.reached_ms)} ({v.decay.half_life.minutes} min after the open)</b> : <span className="muted">{v.decay.note}</span>}</p>
+        </>}
+      </Card>
+
+      <Card title={`ORACLE-${eng} forecast vs actual`} className="span2"
+        right={<div className="seg" role="group" aria-label="Engine">{["1M", "5M", "15M"].map((e) => <button key={e} className={e === eng ? "on" : ""} aria-pressed={e === eng} onClick={() => setEng(e)}>{e}</button>)}</div>}>
+        <LineChart height={220} xFmt={(x) => istTime(x)} yFmt={(y) => fmt(y, 0)} aria={`${u} ORACLE-${eng} predicted against actual`}
+          series={[
+            { name: "Actual", color: "var(--c1)", points: (v.actual_path ?? []).map((p: any) => ({ x: p.t, y: p.c })) },
+            { name: `Predicted ${eng}`, color: "var(--c3)", dash: true, points: [...engRows].reverse().map((r: any) => ({ x: r.target_ms, y: r.predicted_price })) },
+          ]} />
+        <div className="scroll-y" style={{ maxHeight: 360 }}>
+          <Table dense cols={[
+            { k: "c", label: "Made", r: (r) => <>{istTime(r.created_ms)}{r.origin === "REBUILT" && <span className="muted small"> R</span>}</> },
+            { k: "t", label: "Target", r: (r) => istTime(r.target_ms) },
+            { k: "p", label: "Predicted", num: true, r: (r) => fmt(r.predicted_price, 1) },
+            { k: "a", label: "Actual", num: true, r: (r) => r.actual == null ? "—" : fmt(r.actual, 1) },
+            { k: "e", label: "Error", num: true, r: (r) => r.error == null ? "—" : <span className={Math.abs(r.error) < 1e-9 ? "" : r.error > 0 ? "pos" : "neg"}>{fmt(r.error, 1)}</span> },
+            { k: "d", label: "Predicted / actual", r: (r) => <><Badge kind={DIR[r.predicted_direction]}>{r.predicted_direction}</Badge> {r.actual_direction ? <Badge kind={DIR[r.actual_direction]}>{r.actual_direction}</Badge> : null}</> },
+            { k: "pp", label: "Probabilities", r: (r) => <P p={r.p} /> },
+            { k: "rg", label: "Regime", r: (r) => r.regime ? `REG${String(r.regime).padStart(2, "0")}` : "—" },
+            { k: "s", label: "Status", r: (r) => <Badge kind={ST[r.status] ?? "muted"}>{r.status}</Badge> },
+          ]} rows={engRows} />
+        </div>
+        <p className="small muted">R = rebuilt while the app replayed the morning (made from data available at that minute, not issued live).</p>
+      </Card>
+
+      <Card title="Forecast drift: opening view vs rolling 15M" className="span2">
+        {!(v.drift ?? []).length ? <Empty>No 15-minute forecast to compare yet.</Empty> :
+          <Table dense cols={[
+            { k: "t", label: "Target", r: (r) => istTime(r.target_ms) },
+            { k: "o", label: "Opening said", r: (r) => <Badge kind={DIR[r.opening]}>{r.opening}</Badge> },
+            { k: "c", label: "Now says", r: (r) => <Badge kind={DIR[r.current]}>{r.current}</Badge> },
+            { k: "score", label: "Drift 0–100", num: true },
+            { k: "class", label: "Reading" },
+            { k: "g", label: "Price gap (pts)", num: true, r: (r) => fmt(r.price_gap, 1) },
+          ]} rows={[...v.drift].reverse()} />}
+        <p className="small muted">Drift = 100 × (half the change in direction probabilities + half the price gap measured against the opening range, capped). A direction change alone is not called a regime change.</p>
+      </Card>
+
+      {v.scorecard && <Card title="End-of-day ORACLE scorecard" className="span2" right={<Badge kind="warn">{v.scorecard.grade}</Badge>}>
+        <p className="small">{v.scorecard.grade_note}</p>
+        <ul className="small">{(v.scorecard.limitations ?? []).map((l: string, i: number) => <li key={i}>{l}</li>)}</ul>
+        <p className="small">15M direction changes {v.scorecard.direction_changes_15m} · regime changes {v.scorecard.regime_changes} · average drift {fmt(v.scorecard.drift?.avg, 0)}</p>
+      </Card>}
+    </div>
+  );
+}

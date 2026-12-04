@@ -107,6 +107,8 @@ class Platform:
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
         self.oracle = Oracle(self.new_id)
+        from .p06_oracle.validation import OracleValidator
+        self.ofv = OracleValidator(session_date)   # ORACLE validation (display only); history/storage set by the host
         self.strategy = StrategyService(self.cfg, self.new_id)
         self.entry = EntryValidator(self.cfg, self.cvmd, self.new_id)
         self.risk = RiskService(self.cfg, self.new_id)
@@ -196,6 +198,9 @@ class Platform:
         inst = self.universe[obs.instrument_id]
         if inst.kind == "IDX":
             self._track_fast_market(inst.underlying, obs)
+            if inst.underlying in self.underlyings and obs.ltp:
+                self._ofv_call(self.ofv.on_open, inst.underlying, ts, obs.ltp, self._regime_code(inst.underlying),
+                               self.catching_up)
             closed = self.candles.update(obs.instrument_id, ts, obs.ltp)
             self.index_ticks.setdefault(obs.instrument_id, []).append((ts, obs.ltp))
             for c in closed:
@@ -205,6 +210,9 @@ class Platform:
                     # score ORACLE forecasts on every 1-minute close, so 1- and 3-minute horizons are
                     # checked at their own time and not at the next 5-minute bar
                     self.oracle.mark_to_market(inst.underlying, ts, c.close)
+                    if inst.underlying in self.underlyings:
+                        self._ofv_call(self.ofv.on_bar, inst.underlying, c.start_ms + 60_000, c.close, c.high, c.low,
+                                       self._regime_code(inst.underlying), self.catching_up)
                     if inst.underlying in self.underlyings:
                         self._scalp(inst.underlying)
                 if c.timeframe == 5 and inst.underlying in self.underlyings:
@@ -614,7 +622,22 @@ class Platform:
         self.publish("reconciled", t.record, "P10", None, t.record["correlation_id"])
 
     # ---- end of session -----------------------------------------------------------
+    def _ofv_call(self, fn, *a) -> None:
+        """ORACLE validation is display only: an error there is recorded and never stops the feed."""
+        try:
+            fn(*a)
+        except Exception as e:  # noqa: BLE001
+            self.ofv_errors = getattr(self, "ofv_errors", [])[-9:] + [f"{type(e).__name__}: {e}"]
+
+    def _regime_code(self, u: str) -> int | None:
+        return (self.latest_regime.get(u) or {}).get("regime_code")
+
     def end_of_session(self) -> None:
+        for u in self.underlyings:
+            try:
+                self.ofv.finish(u)
+            except Exception:  # noqa: BLE001  validation must never break the session close
+                pass
         for t in self.trades.values():
             if t.status == "OPEN":
                 t.position.exit_label = t.position.exit_label or None

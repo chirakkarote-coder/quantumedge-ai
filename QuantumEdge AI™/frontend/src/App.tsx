@@ -13,6 +13,7 @@ import {
 import { IndicatorStudio } from "./studio";
 import { ScalpingEngine } from "./scalping";
 import { ChartPatterns } from "./patterns";
+import { OracleValidation } from "./oracle_validation";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
@@ -59,6 +60,7 @@ const NAV: Section[] = [
     { name: "AI Market Brain", view: () => <MarketBrain /> },
     { name: "Regime Engine", view: () => stack(<RegimeWs sub="Regime" />, <RegimeWs sub="Regime history" />, <TransitionMatrix />) },
     { name: "Forecast Center", view: () => <RegimeWs sub="ORACLE forecast" /> },
+    { name: "ORACLE Validation (forecast vs actual)", view: (c) => <OracleValidation focus={c.focus} /> },
     { name: "Ensemble Models", view: () => <ModelsView ensemble /> },
     { name: "Explainable AI", view: () => <RegimeWs sub="Evidence & scores" /> },
     { name: "AI Decision Trace", view: () => <DecisionTrace /> },

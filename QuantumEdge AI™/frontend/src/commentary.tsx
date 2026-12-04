@@ -7,7 +7,7 @@ import { Badge, reasonText } from "./ui";
 export const COMMENTARY_TOPIC: Record<string, string> = {
   "Executive Overview": "market", "Market Snapshot": "market", "Indian Markets": "market", "Chart Workspace": "market", "Smart Overlays": "market",
   "Regime Gauge": "regime", "Regime Engine": "regime", "AI Market Brain": "regime", "AI Assistant": "regime",
-  "Forecast Center": "forecast", "Forecast Charts": "forecast", "Ensemble Models": "forecast",
+  "Forecast Center": "forecast", "ORACLE Validation (forecast vs actual)": "forecast", "Forecast Charts": "forecast", "Ensemble Models": "forecast",
   "Explainable AI": "evidence", "Signal Fusion": "evidence", "Indicator Scoring": "evidence", "AI Decision Trace": "evidence",
   "Indicator Explorer": "evidence", "Indicator Studio": "evidence",
   "Option Chain Pro": "options", "Index Options (monthly)": "options", "OI Analytics": "options", "Volume Analytics": "options",
