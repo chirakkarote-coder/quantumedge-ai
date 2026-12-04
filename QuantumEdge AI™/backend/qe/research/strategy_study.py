@@ -34,7 +34,30 @@ from typing import Any
 
 from ..common.enums import Regime
 from ..p07_strategy.catalogue import CATALOGUE, StrategyDef
+from dataclasses import replace as _dc_replace
 from ..p07_strategy.costs import order_cost
+
+# Research variants (Manoj, 4 Dec 2026: focus on S01, rework the 30-minute spreads). Study-only rows: they never
+# change the catalogue or the engine, and stay UNVALIDATED. Width = strikes between the long and short leg.
+def _var(base: str, suffix: str, name: str, hold: int | None = None) -> StrategyDef:
+    b = CATALOGUE[base]
+    return _dc_replace(b, sid=f"{base}-{suffix}", name=f"{b.name} · {name}", hold_min=hold or b.hold_min,
+                       status="RESEARCH VARIANT")
+
+
+VARIANTS: dict[str, StrategyDef] = {v.sid: v for v in [
+    _var("S01", "H5", "5-min hold", 5), _var("S01", "H10", "10-min hold", 10), _var("S01", "H30", "30-min hold", 30),
+    _var("S05", "H15", "15-min hold", 15), _var("S05", "W1", "1-strike width"), _var("S05", "W1H15", "1-strike, 15-min", 15),
+    _var("S10", "H15", "15-min hold", 15), _var("S10", "W1", "1-strike width"), _var("S10", "W1H15", "1-strike, 15-min", 15),
+    _var("S14", "H15", "15-min hold", 15), _var("S14", "W1H15", "1-strike, 15-min", 15),
+    _var("S15", "H15", "15-min hold", 15), _var("S15", "W1H15", "1-strike, 15-min", 15),
+]}
+ALL_DEFS: dict[str, StrategyDef] = {**CATALOGUE, **VARIANTS}
+
+
+def _width(sid: str) -> int | None:
+    return 1 if "-W1" in sid else None
+
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ENTRY_FROM, ENTRY_TO, FORCE_EXIT = 9 * 60 + 20, 14 * 60 + 30, 15 * 60 + 20
@@ -96,7 +119,7 @@ class StrategyStudy:
         for key, pos in list(self.open.items()):
             if pos.u != u:
                 continue
-            hold = CATALOGUE[pos.sid].hold_min
+            hold = ALL_DEFS[pos.sid].hold_min
             if m >= FORCE_EXIT or now - pos.t0 >= hold * 60_000:
                 self._close(key, ctx, "SQUARE_OFF_1520" if m >= FORCE_EXIT and now - pos.t0 < hold * 60_000 else "HOLD_TIME")
         if not (ENTRY_FROM <= m <= ENTRY_TO):
@@ -108,7 +131,7 @@ class StrategyStudy:
         st = ctx.features.ctx.get("structure")
         pull = st is not None and getattr(st, "state", None) == "pullback"
         code = ctx.regime.regime_code if ctx.regime else None
-        for s in CATALOGUE.values():
+        for s in ALL_DEFS.values():
             if s.structure not in PRICED or (s.underlyings and u not in s.underlyings):
                 continue
             if (s.sid, u) in self.open:
@@ -141,7 +164,7 @@ class StrategyStudy:
         legs = [(ql.instrument_id, "BUY", ql.ask, ql.lot_size)]
         strikes, debit, prov = [atm], ql.ask, {ql.provenance}
         if s.structure in SPREADS:
-            nw = int((self.cfg.strategy.get("spread_width_strikes") or {}).get(ctx.underlying, 2))
+            nw = _width(s.sid) or int((self.cfg.strategy.get("spread_width_strikes") or {}).get(ctx.underlying, 2))
             k2 = atm + (nw * step if kind == "CE" else -nw * step)
             qs = self.strategy.quote(ctx, exp, k2, kind)
             if qs is None or not qs.bid or not qs.ask:
@@ -243,8 +266,9 @@ def aggregate(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
             skipped[k] += v
 
     strategies = []
-    for s in CATALOGUE.values():
+    for s in ALL_DEFS.values():
         row: dict[str, Any] = {"sid": s.sid, "name": s.name, "structure": s.structure, "status": s.status,
+                               "focus": s.sid.split("-")[0] == "S01", "variant": s.sid in VARIANTS,
                                "hold_min": s.hold_min, "eligible_regimes": list(s.eligible_regimes),
                                "underlyings": list(s.underlyings) if s.underlyings else None}
         if s.sid == "S00":
@@ -256,8 +280,9 @@ def aggregate(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
                                            "so there are no rules to back-test.")
             strategies.append(row)
             continue
-        twins = [o.sid for o in CATALOGUE.values() if o.sid != s.sid and o.structure == s.structure
-                 and o.hold_min == s.hold_min and o.needs_pullback == s.needs_pullback]
+        twins = [o.sid for o in ALL_DEFS.values() if o.sid != s.sid and o.structure == s.structure
+                 and o.hold_min == s.hold_min and o.needs_pullback == s.needs_pullback and _width(o.sid) == _width(s.sid)
+                 and (o.underlyings or ()) == (s.underlyings or ())]
         if twins:
             row["same_trade_as"] = twins   # same contract and hold: only the eligible-regime split differs
         xs = [t for t in trades if t["sid"] == s.sid]
@@ -290,7 +315,12 @@ def aggregate(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
         by_reg = defaultdict(list)
         for x in xs:
             by_reg[x["regime"]].append(x)
-        scalp_rows.append({"sid": sid, "name": name, "all": _stats([x["r"] for x in xs], {x["day"] for x in xs}),
+        by_u = defaultdict(list)
+        for x in xs:
+            by_u[x["u"]].append(x)
+        scalp_rows.append({"sid": sid, "name": name, "focus": sid == "SC03",
+                           "by_underlying": {u: _stats([x["r"] for x in v], {x["day"] for x in v}) for u, v in sorted(by_u.items())},
+                           "all": _stats([x["r"] for x in xs], {x["day"] for x in xs}),
                            "by_regime": [{"regime": r, "name": regime_name(r),
                                           **_stats([x["r"] for x in v], {x["day"] for x in v})}
                                          for r, v in sorted(by_reg.items(), key=lambda kv: kv[0] or 0)]})

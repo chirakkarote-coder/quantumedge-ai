@@ -91,7 +91,7 @@ export function StrategyStudyView({ st }: { st: any }) {
   const lab = st.label === "SYNTHETIC" ? "synthetic" : st.label === "ESTIMATED" ? "warn" : "info";
   const rows = (st.strategies ?? []).flatMap((s: any) => s.testable === false
     ? [{ key: s.sid, sid: s.sid, name: s.name, u: "—", why: s.why, n: null }]
-    : (s.units ?? []).map((u: any) => ({ key: `${s.sid}/${u.underlying}`, sid: s.sid, name: s.name, u: u.underlying, twins: s.same_trade_as,
+    : (s.units ?? []).map((u: any) => ({ key: `${s.sid}/${u.underlying}`, sid: s.sid, name: s.name, u: u.underlying, twins: s.same_trade_as, focus: s.focus, variant: s.variant,
         e_n: u.eligible.n, e_mean: u.eligible.mean, e_win: u.eligible.win_pct, e_v: u.eligible.verdict,
         o_n: u.other.n, o_mean: u.other.mean, a_mean: u.all.mean, n: u.all.n, unit: u })));
   const cur = rows.find((r: any) => r.key === open);
@@ -99,7 +99,7 @@ export function StrategyStudyView({ st }: { st: any }) {
     <>
       <p className="small"><Badge kind={lab}>{st.label}</Badge> {st.days?.length ?? 0} day(s). {studyComment(st)}</p>
       <SortTable rows={rows} cols={[
-        { k: "sid", label: "Strategy", r: (r: any) => <button className="link" onClick={() => setOpen(r.key === open ? null : r.key)} title="Show by regime">{r.sid} {r.name}</button> },
+        { k: "sid", label: "Strategy", r: (r: any) => <><button className="link" onClick={() => setOpen(r.key === open ? null : r.key)} title="Show by regime">{r.sid} {r.name}</button>{r.focus ? <> <Badge kind="info">FOCUS</Badge></> : null}{r.variant ? <> <Badge kind="warn" title="Study-only variant; the engine and catalogue are unchanged">RESEARCH VARIANT</Badge></> : null}</> },
         { k: "u", label: "Index" },
         { k: "e_n", label: "Trades*", num: true },
         { k: "e_mean", label: "Avg ₹/lot*", num: true, r: (r: any) => r.why ? <span className="small muted" title={r.why}>{r.sid === "S00" ? "baseline (₹0)" : "not testable"}</span> : inr(r.e_mean) },
@@ -117,8 +117,9 @@ export function StrategyStudyView({ st }: { st: any }) {
       <p className="small muted">{(st.strategies ?? []).filter((s: any) => s.testable === false && s.sid !== "S00").map((s: any) => s.sid).join(", ")} are PHASE2 structures with no engine rules yet, so they cannot be back-tested. S00 (no trade) is the ₹0 baseline every row is compared with.</p>
       <p className="small muted">{st.method} {st.verdict_rule}{st.skipped && Object.keys(st.skipped).length ? ` Skipped entries: ${Object.entries(st.skipped).map(([k, v]) => `${k} ${v}`).join(", ")}.` : ""}</p>
       <h4>Scalping setups SC01–SC10 by regime</h4>
-      <SortTable rows={(st.scalping ?? []).map((x: any) => ({ key: x.sid, label: `${x.sid} ${x.name}`, ...x.all, by: x.by_regime }))}
-        cols={[{ k: "label", label: "Setup" }, ...statCols("R"),
+      <SortTable rows={(st.scalping ?? []).map((x: any) => ({ key: x.sid, label: `${x.sid} ${x.name}`, ...x.all, by: x.by_regime, focus: x.focus, byU: x.by_underlying }))}
+        cols={[{ k: "label", label: "Setup", r: (r: any) => <>{r.label}{r.focus ? <> <Badge kind="info">FOCUS</Badge></> : null}</> }, ...statCols("R"),
+          { k: "byU", label: "By index", r: (r: any) => Object.entries(r.byU ?? {}).map(([u, v]: any) => `${u} ${fmt(v.mean, 2)}R (${v.n})`).join(" · ") || "—" },
           { k: "by", label: "Best regime (n ≥ 5)", r: (r: any) => { const b = (r.by ?? []).filter((x: any) => x.n >= 5).sort((a: any, c: any) => c.mean - a.mean)[0]; return b ? `${b.regime} ${b.name}: ${fmt(b.mean, 2)}R (${b.n})` : "—"; } }]} />
       <p className="small muted">{st.scalping_method}</p>
     </>
