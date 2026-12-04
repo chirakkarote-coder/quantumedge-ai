@@ -540,6 +540,16 @@ def regime() -> dict:
                 "forecast_accuracy": p.oracle.tracker.summary()}
 
 
+@app.get("/api/regime_intelligence")
+def regime_intelligence() -> dict:
+    """Regime spec v1.0 advisory engine: layer/level scores, transition stage, hysteresis state. decision_use False."""
+    with runner.lock:
+        p = runner.p()
+        v = p.intel.view()
+        v["errors"] = getattr(p, "intel_errors", 0)
+        return v
+
+
 @app.get("/api/strategy")
 def strategy() -> dict:
     """Workspace 3: strategy intelligence."""

@@ -34,6 +34,7 @@ from .p03_cvmd.service import CVMD
 from .p04_features.candles import CandleBook
 from .p04_features.features import FeatureEngine
 from .p05_regime.classifier import RegimeClassifier
+from .p05_regime.intelligence import RegimeIntelligence
 from .p06_oracle.oracle import Oracle
 from .p07_strategy.engine import ENGINES, MarketContext, StrategyService
 from .p07_strategy.costs import round_trip
@@ -106,6 +107,7 @@ class Platform:
         self.recheck_stats = {"checks": 0, "selected": 0, "entered": 0}   # display only: any-interval chart bars
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
+        self.intel = RegimeIntelligence()          # Regime spec v1.0: advisory only, never gates a trade
         self.oracle = Oracle(self.new_id)
         from .p06_oracle.validation import OracleValidator
         self.ofv = OracleValidator(session_date)   # ORACLE validation (display only); history/storage set by the host
@@ -293,6 +295,13 @@ class Platform:
         rd = regime.to_dict()
         self.latest_regime[u] = rd
         self.publish("regime", rd, "P05", und_id, corr)
+        try:
+            fid = self.fut_ids.get(u)
+            self.intel.update(u, now, fs.ctx, self.cvmd.latest.get(fid) if fid else None, chain,
+                              days_to_expiry=days, existing_code=regime.regime_code,
+                              session=str(self.session_date))
+        except Exception:  # noqa: BLE001 - advisory engine must never stop the pipeline
+            self.intel_errors = getattr(self, "intel_errors", 0) + 1
 
         spot = fs.ctx.get("close")
         self.oracle.mark_to_market(u, now, spot or 0)

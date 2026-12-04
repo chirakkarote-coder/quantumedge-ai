@@ -14,6 +14,7 @@ import { IndicatorStudio } from "./studio";
 import { ScalpingEngine } from "./scalping";
 import { ChartPatterns } from "./patterns";
 import { OracleValidation } from "./oracle_validation";
+import { RegimeIntelligence } from "./regime_intel";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
@@ -59,6 +60,7 @@ const NAV: Section[] = [
   { id: "ai", n: "03", icon: "🧠", name: "AI Analysis", items: [
     { name: "AI Market Brain", view: () => <MarketBrain /> },
     { name: "Regime Engine", view: () => stack(<RegimeWs sub="Regime" />, <RegimeWs sub="Regime history" />, <TransitionMatrix />) },
+    { name: "Early Transition Intelligence (advisory)", view: () => <RegimeIntelligence /> },
     { name: "Forecast Center", view: () => <RegimeWs sub="ORACLE forecast" /> },
     { name: "ORACLE Validation (forecast vs actual)", view: (c) => <OracleValidation focus={c.focus} /> },
     { name: "Ensemble Models", view: () => <ModelsView ensemble /> },
@@ -343,6 +345,7 @@ const CHART_CATEGORIES: GalleryCategory<Ctx>[] = [
     { name: "Regime history", open: ["ai", "Regime Engine"], render: () => <RegimeWs sub="Regime history" />, charts: [ch("Regime score history", "Line", ENG)] },
     { name: "Evidence by family", open: ["ai", "Regime Engine"], render: () => <RegimeWs sub="Evidence & scores" />, charts: [ch("Family evidence (trend, momentum, participation, volatility, options)", "Bars", ENG)] },
     { name: "Transition matrix", open: ["ai", "Regime Engine"], render: () => <TransitionMatrix />, charts: [ch("Regime transition matrix", "Heat table", ENG)] },
+    { name: "Early transition intelligence", open: ["ai", "Early Transition Intelligence (advisory)"], render: () => <RegimeIntelligence />, charts: [ch("Evidence by component (advisory)", "Bars", ENG)] },
   ] },
   { group: "AI & forecast", cat: "ORACLE forecast", note: "Random-walk baseline, UNCALIBRATED: never a gate input.", views: [
     { name: "ORACLE forecast bands", open: ["charts", "Forecast Charts"], render: () => <RegimeWs sub="ORACLE forecast" />, charts: [ch("ORACLE P10/P50/P90 fan by horizon", "Line", ENG)] },
