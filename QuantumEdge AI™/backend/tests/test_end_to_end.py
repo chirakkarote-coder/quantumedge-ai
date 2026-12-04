@@ -37,8 +37,11 @@ def test_full_lifecycle_runs_and_reconciles(staircase):
             # Synthetic data can never become verified learning (scenario I).
             assert t.record["learning"]["eligible"] is False
             kinds = [s["stage"] for s in p.journal.lifecycle(t.record["correlation_id"])]
-            for stage in ("feature", "regime", "forecast", "candidate", "selection", "decision",
-                          "authorisation", "order", "fill", "position", "exit", "reconciled"):
+            # A scalping-trigger trade starts from the 1-minute setup; it references the 5-minute regime and
+            # forecasts by id (selection.regime_ts / forecast_ids) instead of re-publishing them.
+            pre = () if t.record.get("entry_trigger") == "SCALP_TRIGGER" else ("feature", "regime", "forecast")
+            for stage in pre + ("candidate", "selection", "decision",
+                                "authorisation", "order", "fill", "position", "exit", "reconciled"):
                 assert stage in kinds, stage
 
 

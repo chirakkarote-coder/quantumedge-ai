@@ -104,6 +104,9 @@ class Platform:
         self.entry_recheck = os.environ.get("QE_ENTRY_RECHECK", "1").strip() != "0"
         self._last_signal: dict[str, tuple] = {}
         self._recheck_slot = 0
+        # Manoj 2026-12-04: scalping setups may place PAPER trades, labelled UNVALIDATED (QE_SCALP_PAPER=0 turns it off)
+        self.scalp_paper = os.environ.get("QE_SCALP_PAPER", "1").strip() != "0"
+        self.scalp_log: list[dict] = []
         self.recheck_stats = {"checks": 0, "selected": 0, "entered": 0}   # display only: any-interval chart bars
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
@@ -124,7 +127,7 @@ class Platform:
         self.now_ms = 0
         self.catching_up = False                  # live start mid-session: replaying the morning, no entries
         from .p07_strategy.scalping import ScalpingEngine
-        self.scalping = ScalpingEngine()          # identification only (never orders); Manoj's scalping spec
+        self.scalping = ScalpingEngine()          # identification; triggers become UNVALIDATED paper trades via _scalp_trade
         self.study = None                         # research runs only: per-strategy, per-regime study (no orders)
         self.last_lock_check_ms = 0
         self.last_exit_eval_s = 0
@@ -446,9 +449,115 @@ class Platform:
                     if e["kind"] in ("TRIGGERED", "INVALIDATED"):
                         self.alert(e["severity"], f"SCALP_{e['kind']}",
                                    {"underlying": u, "sid": e["sid"], "message": e["message"], "decision_use": False})
+                if self.scalp_paper:
+                    for e in out.get("new_events") or []:
+                        if e["kind"] != "TRIGGERED":
+                            continue
+                        setup = next((x for x in out.get("setups") or [] if x.get("sid") == e["sid"]), None)
+                        if setup:
+                            self._scalp_trade(u, setup)
         except Exception:  # noqa: BLE001  identification must never stop the engine
             import logging
             logging.getLogger("qe.scalping").exception("scalping identification failed for %s", u)
+
+    def _scalp_trade(self, u: str, s: dict) -> None:
+        """Turn a triggered scalping setup into a PAPER trade: one lot-sized long ATM CE (bullish) or PE (bearish)
+        on the first tradeable expiry, exited at the setup's stop on the index (1-minute close), the option
+        target, 15 minutes, or square-off. The usual risk limits, contract filters and live lock all apply;
+        the engine's 1.5 reward-to-risk gate does not (scalps only need a positive net reward after costs).
+        Every trade is labelled UNVALIDATED until the scalping setups pass walk-forward validation."""
+        now = self.now_ms
+        rec = {"ts_ms": now, "underlying": u, "sid": s.get("sid"), "name": s.get("name"), "direction": s.get("direction"),
+               "entry_ref": s.get("entry"), "stop_ref": s.get("stop"), "outcome": "NOT_ENTERED", "reasons": []}
+        self.scalp_log = (self.scalp_log + [rec])[-100:]
+        why = rec["reasons"]
+        d = int(s.get("direction") or 0)
+        if s.get("permission") != "ELIGIBLE FOR VALIDATION":
+            why.append(f"SCALP_PERMISSION_{str(s.get('permission')).replace(' ', '_')}")
+        if not d or not s.get("entry") or not s.get("stop"):
+            why.append("SCALP_NO_LEVELS")
+        if not self.lock.engaged:
+            why.append("SUP_LIVE_LOCK_NOT_ENGAGED")
+        if self.engine_status.get("SCALPING", "ACTIVE") != "ACTIVE":
+            why.append("SUP_ENGINE_SCALPING_PAUSED")
+        m = minutes_since_open(now)
+        if m is None or not (5 <= m <= 345):
+            why.append("SCALP_OUTSIDE_09:20-15:00")
+        if any(t.candidate.underlying == u and t.status in ("ORDERED", "OPEN", "EXITING") for t in self.trades.values()):
+            why.append("SUP_POSITION_OPEN_ON_UNDERLYING")
+        ok, w = self.state.new_entries_allowed(u)
+        if not ok:
+            why.append(w)
+        regime = self.regime.current.get(u)
+        last = self._last_signal.get(u)
+        if regime is None or last is None:
+            why.append("SCALP_NO_REGIME_YET")
+        if why:
+            return
+        und = self.cvmd.latest.get(f"NSE_IDX_{u}")
+        spot = und.ltp if und and und.ltp else s["entry"]
+        fs = copy.copy(last[0])
+        fs.ctx = {**last[0].ctx, "close": spot}
+        expiries = self.strategy.tradeable_expiries(self._ctx_stub(u))
+        chains = {e: self.cvmd.chains[(u, e)] for e in expiries if (u, e) in self.cvmd.chains}
+        ctx = MarketContext(u, now, regime, fs, last[1], chains, self.cvmd.latest, self.universe, self.session_date,
+                            risk_precheck=lambda x: self._precheck(x), engine_status=self.engine_status)
+        if not expiries:
+            why.append("CON_NO_EXPIRY")
+            return
+        exp = expiries[0]
+        step = self.strategy._strike_step(ctx, exp)
+        kind = "CE" if d > 0 else "PE"
+        q = self.strategy.quote(ctx, exp, round(spot / step) * step, kind)
+        if q is None:
+            why.append("CON_NO_QUOTE")
+            return
+        self.strategy._fill_greeks(q, ctx)
+        expiry_day = exp == self.session_date.isoformat()
+        act = self.strategy._activity_pct(chains.get(exp), q.strike, kind, spot, step)
+        bad = self.strategy._filters(q, 1, act, expiry_day, True, ctx)
+        if bad:
+            why.extend(bad)
+            return
+        risk_pts = abs(s["entry"] - s["stop"])
+        tgts = [t for t in (s.get("targets") or []) if (t - s["entry"]) * d > 0]
+        reward_pts = abs(tgts[0] - s["entry"]) if tgts else 2 * risk_pts
+        eco = self.strategy._economics_long(q, 1, reward_pts, risk_pts, 15.0)
+        rec.update(option=f"{u} {exp} {q.strike:g} {kind}", net_rr=eco.get("net_rr"))
+        if (eco.get("expected_net_reward") or 0) <= 0:
+            why.append("ECO_SCALP_NO_NET_REWARD")
+            return
+        from .p07_strategy.engine import Candidate, Leg
+        c = Candidate(self.new_id(now), "SCALPING", s["sid"], s.get("name") or s["sid"], "LONG_" + kind, u, d,
+                      regime.as_of_ms, regime.regime_code, [f.forecast_id for f in last[1]],
+                      legs=[Leg(q.instrument_id, "BUY", kind, q.strike, exp, q.lot_size, q.bid, q.ask, q.delta, q.iv)],
+                      score=s.get("score"))
+        c.economics = {**eco, "invalidation_level": s["stop"]}
+        c.design = {"entry_price_limit": eco["entry_ref"], "time_stop_min": 15, "scalp_setup": {
+            k: s.get(k) for k in ("sid", "name", "entry", "stop", "targets", "trigger", "invalidation", "score")}}
+        c.state = "ENTRY_VALID"
+        rsk = self.risk.approve(c, regime, now)
+        if rsk["outcome"] not in ("APPROVED", "REDUCED"):
+            why.extend(rsk["reason_codes"])
+            return
+        corr = self.new_id(now)
+        self.publish("candidate", c.to_dict(), "P07", f"NSE_IDX_{u}", corr)
+        sel = {"decision": "SELECTED", "candidate_id": c.candidate_id, "strategy_id": c.strategy_id,
+               "underlying": u, "direction": d, "ts_ms": now, "correlation_id": corr, "trigger": "SCALP_TRIGGER",
+               "regime_ts": regime.as_of_ms, "forecast_ids": c.forecast_ids, "validation": "UNVALIDATED"}
+        self.publish("selection", sel, "P07", f"NSE_IDX_{u}", corr)
+        self._decision(rsk, corr)
+        auth = self.supervisor.authorise(c, rsk, now)
+        self._decision(auth, corr)
+        self.publish("authorisation", auth, "P08", f"NSE_IDX_{u}", corr)
+        c.state = "AUTHORISED_FOR_PAPER"
+        n0 = len(self.trades)
+        self._place_entry(c, rsk, auth, corr)
+        if len(self.trades) > n0:
+            t = list(self.trades.values())[-1]
+            t.record.update(entry_trigger="SCALP_TRIGGER", scalp_setup=c.design["scalp_setup"],
+                            validation="UNVALIDATED (scalping setup, not yet walk-forward validated)")
+            rec.update(outcome="ORDERED", trade_id=t.trade_id, lots=rsk.get("lots"))
 
     def _ctx_stub(self, u: str) -> MarketContext:
         return MarketContext(u, self.now_ms, None, None, [], {}, {}, self.universe, self.session_date)  # type: ignore[arg-type]

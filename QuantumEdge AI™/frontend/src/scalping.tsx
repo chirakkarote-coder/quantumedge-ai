@@ -184,6 +184,23 @@ export function ScalpingEngine({ focus }: { focus: string }) {
           { k: "Futures OI change (15 bars)", v: L.oi_chg_15_pct != null ? `${fmt(L.oi_chg_15_pct, 2)}%` : "—" },
         ]} />
       </Card>
+      <Card title="Paper trades from setups" className="span2" right={<Badge kind={v.paper?.enabled ? "warn" : "muted"}>{v.paper?.enabled ? "ON · UNVALIDATED" : "OFF"}</Badge>}>
+        <p className="small">A new trigger rated ELIGIBLE FOR VALIDATION places a <b>paper</b> trade: one long ATM {focus === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY"} option (CE if bullish, PE if bearish), sized and checked by the normal risk limits and contract filters. It exits at the setup's stop on the index, the option target, after 15 minutes, or at square-off. These trades are UNVALIDATED until the setups pass walk-forward testing. Live trading stays locked.</p>
+        {!(v.paper?.attempts ?? []).length ? <Empty>No trigger has been considered for a paper trade yet today.</Empty> :
+          <Table dense cols={[
+            { k: "ts_ms", label: "Time", r: (r) => istTime(r.ts_ms) }, { k: "sid", label: "ID" },
+            { k: "d", label: "Dir", r: (r) => dir(r.direction) }, { k: "option", label: "Option", r: (r) => r.option ?? "—" },
+            { k: "net_rr", label: "Net R:R", num: true, r: (r) => fmt(r.net_rr, 2) },
+            { k: "outcome", label: "Outcome", r: (r) => <Badge kind={r.outcome === "ORDERED" ? "ok" : "muted"}>{r.outcome === "ORDERED" ? "PAPER ORDER" : "NOT ENTERED"}</Badge> },
+            { k: "reasons", label: "Why not", r: (r) => (r.reasons ?? []).join(", ") || "—" },
+          ]} rows={v.paper.attempts} />}
+        {(v.paper?.trades ?? []).length > 0 && <Table dense cols={[
+          { k: "trade_id", label: "Trade" }, { k: "strategy_id", label: "ID" }, { k: "status", label: "Status" },
+          { k: "entry_value", label: "Entry", num: true, r: (r) => fmt(r.entry_value, 2) },
+          { k: "exit_reason", label: "Exit", r: (r) => r.exit_reason ?? "—" },
+          { k: "net_pnl", label: "Net P&L (₹)", num: true, r: (r) => r.net_pnl == null ? "—" : <span className={r.net_pnl >= 0 ? "pos" : "neg"}>{fmt(r.net_pnl, 0)}</span> },
+        ]} rows={v.paper.trades} />}
+      </Card>
       <Card title="Shadow outcomes (no orders placed)" className="span2">
         {!(v.shadow?.by_strategy ?? []).length ? <Empty>No eligible setup has finished yet.</Empty> :
           <Table dense cols={[

@@ -106,7 +106,7 @@ def test_entry_recheck_can_be_turned_off(monkeypatch):
         p.step(ts, k, it)
     assert p.recheck_stats["checks"] > 1000
     for t in p.trade_records():
-        assert t["entry_trigger"] in ("5M_SIGNAL", "10S_RECHECK")
+        assert t["entry_trigger"] in ("5M_SIGNAL", "10S_RECHECK", "SCALP_TRIGGER")
         if t["entry_trigger"] == "10S_RECHECK":
             assert t["validation"].startswith("UNVALIDATED")
 

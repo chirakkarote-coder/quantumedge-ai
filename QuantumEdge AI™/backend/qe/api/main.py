@@ -629,7 +629,14 @@ def options_ep(underlying: str) -> dict:
 def scalping_ep(underlying: str) -> dict:
     """Scalping identification (Manoj's top-10 spec): setups, score, permission, shadow outcomes. Display only."""
     with runner.lock:
-        return {**runner.p().scalping.view(underlying.upper()), "decision_use": False}
+        p = runner.p()
+        u = underlying.upper()
+        trades = [t.record for t in p.trades.values()
+                  if t.record.get("entry_trigger") == "SCALP_TRIGGER" and t.record.get("underlying") == u]
+        return {**p.scalping.view(u), "decision_use": False,
+                "paper": {"enabled": p.scalp_paper, "validation": "UNVALIDATED",
+                          "attempts": [r for r in p.scalp_log if r["underlying"] == u][::-1][:30],
+                          "trades": trades[::-1][:30]}}
 
 
 @app.get("/api/glossary")

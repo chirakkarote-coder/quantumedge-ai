@@ -3,10 +3,12 @@ Strategies" specification, 4 Dec 2026). RESEARCH AND IDENTIFICATION ONLY.
 
 On every closed 1-minute index bar this module identifies, scores and explains the ten
 scalping setups for NIFTY and BANK NIFTY, and tracks what each eligible setup would
-have done afterwards ("shadow outcomes" in R, with MAE and MFE). It never places,
-sizes or authorises a paper order and never changes a risk setting: the spec says
-strategy identification must not independently authorise execution. Every setup is
-UNVALIDATED until it passes the spec's walk-forward validation.
+have done afterwards ("shadow outcomes" in R, with MAE and MFE). This module itself never
+places, sizes or authorises an order and never changes a risk setting. Since 4 Dec 2026
+(Manoj's decision) the pipeline turns a new trigger into a PAPER trade through the normal
+risk, contract and authorisation gates (pipeline._scalp_trade, QE_SCALP_PAPER=0 turns it
+off); those trades are labelled UNVALIDATED. Every setup is UNVALIDATED until it passes
+the spec's walk-forward validation.
 
 Data honesty (spec section 10):
   * Price: DhanHQ index ticks built into 1-minute bars.
