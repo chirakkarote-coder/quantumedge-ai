@@ -401,16 +401,30 @@ def _newest_day() -> str | None:
 def _lastday_watch(stop: threading.Event) -> None:
     """While the app shows an automatic (not user-chosen) view and is not live, move it to the newest
     market day as soon as one arrives (e.g. after the 15:45 history fetch, or the first token save)."""
-    while not stop.wait(60):
+    while not stop.wait(20):
+        _maybe_lastday()
+
+
+_switch_lock = threading.Lock()
+
+
+def _maybe_lastday() -> bool:
+    """Move an automatic (not user-chosen), not-live view to the newest real market day if there is a newer one.
+    A simulated automatic view is always replaced as soon as any real DhanHQ day is on disk."""
+    with _switch_lock:
         try:
             info = runner.info
-            if not info.get("auto") or info.get("mode") == "live" or info.get("state") == "RUNNING":
-                continue
+            if not info.get("auto") or info.get("mode") == "live":
+                return False
+            if info.get("state") == "RUNNING" and info.get("mode") != "simulate":
+                return False
             new = _newest_day()
             if new and (info.get("mode") == "simulate" or (info.get("replay_day") or "") < new):
                 _start_day(new, 0, auto=True)
+                return True
         except Exception:  # noqa: BLE001
-            logging.getLogger("qe.api").exception("last-day watch")
+            logging.getLogger("qe.api").exception("last-day switch")
+        return False
 
 
 @asynccontextmanager
@@ -1098,6 +1112,9 @@ def dhan_credentials_save(body: CredentialsIn) -> dict:
     log.info("DhanHQ credentials updated in the local .env (values not logged)")
     if _backfill_missing():
         threading.Thread(target=_rebuild_live, args=("token saved",), daemon=True).start()
+    elif runner.info.get("mode") != "live":
+        # Fetch the missing DhanHQ history now; the app then moves from a simulated day to the last real one.
+        threading.Thread(target=history_keeper.run_once, daemon=True, name="history-on-token").start()
     return dhan_credentials.status(ENV_FILE)
 
 
@@ -1686,7 +1703,8 @@ def datalib_history_days_list() -> dict:
 
 from ..datalib.keeper import HistoryKeeper  # noqa: E402
 
-history_keeper = HistoryKeeper(DATA_DIR, ENV_FILE, lambda us, f, t: history_days.start(us, f, t))
+history_keeper = HistoryKeeper(DATA_DIR, ENV_FILE, lambda us, f, t: history_days.start(us, f, t),
+                               on_update=lambda: _maybe_lastday())
 
 
 class OracleWFIn(BaseModel):

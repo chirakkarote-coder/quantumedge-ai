@@ -17,7 +17,7 @@ import { OracleValidation } from "./oracle_validation";
 import { RegimeIntelligence } from "./regime_intel";
 import { ExecDashboard } from "./dash";
 import { AiCommandCentre, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
-import { GlobalRibbon, Ribbon } from "./ribbon";
+import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
@@ -206,6 +206,7 @@ export default function App() {
     <div className={`shell ${copilot ? "with-copilot" : ""}`}>
       <GlobalHeader st={st} focus={focus} setFocus={setFocus} go={go} copilot={copilot} setCopilot={setCopilot} theme={theme} setTheme={setTheme} onMenu={() => setMenu(!menu)} />
       <div className="safety" role="status">PAPER TRADING ONLY <span>|</span> LIVE EXECUTION LOCKED{st?.live_lock && st.live_lock !== "ENGAGED" && <b> · LOCK CHECK FAILED: PLATFORM HALTED</b>}</div>
+      {st?.run?.mode === "simulate" && <SimNotice />}
       <GlobalRibbon focus={focus} setFocus={setFocus} onDrill={drill} />
       <LiveStrip />
       <div className="body">

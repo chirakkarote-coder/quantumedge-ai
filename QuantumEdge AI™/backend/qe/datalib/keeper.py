@@ -33,8 +33,10 @@ CHECK_S = 600
 class HistoryKeeper:
     def __init__(self, data_dir: Path, env_path: Path, start_days: Callable[[list[str], str, str], Any],
                  post: Callable[..., tuple[int, bytes]] = dc._default_post, sleep: Callable[[float], None] = time.sleep,
-                 now: Callable[[], datetime] = lambda: datetime.now(IST)) -> None:
+                 now: Callable[[], datetime] = lambda: datetime.now(IST),
+                 on_update: Callable[[], Any] | None = None) -> None:
         self.data_dir, self.env_path, self.start_days = Path(data_dir), Path(env_path), start_days
+        self.on_update = on_update          # called after each run that reached DhanHQ (the app moves to the new day)
         self.post, self.sleep, self.now = post, sleep, now
         self.state: dict[str, Any] = {"last_run": None, "last_result": None, "running": False, "notes": []}
         self._stop = threading.Event()
@@ -97,14 +99,15 @@ class HistoryKeeper:
         self._stop.set()
 
     def _loop(self) -> None:
-        self._stop.wait(20)                         # let the app finish starting
+        self._stop.wait(5)                          # let the app finish starting
         while not self._stop.is_set():
             try:
                 if self.due():
                     self.run_once()
             except Exception as e:  # noqa: BLE001  the keeper must never stop the app
                 self.state["last_result"] = f"failed: {type(e).__name__}: {e}"
-            self._stop.wait(CHECK_S)
+            # Without a token, look again every 30 s so a token saved in the app is used at once.
+            self._stop.wait(30 if self.state.get("last_result", "") and "waiting for the DhanHQ token" in self.state["last_result"] else CHECK_S)
 
     def target_day(self) -> date:
         """The newest day whose session is complete."""
@@ -154,10 +157,18 @@ class HistoryKeeper:
                     notes.append(f"backtest days: {todo} to build, {j.get('skipped_existing', 0)} already built")
                 except ValueError as e:
                     notes.append(f"backtest days: {e}")
-            self.state.update(last_run=self.now().isoformat(timespec="seconds"), last_result="ok", notes=notes)
-            if not deferred:
+            bad = [n for n in notes if "DhanHQ HTTP" in n or "could not reach" in n]
+            self.state.update(last_run=self.now().isoformat(timespec="seconds"),
+                              last_result=("DhanHQ refused or could not be reached: " + " | ".join(bad)) if bad else "ok",
+                              notes=notes)
+            if not deferred and not bad:
                 self.state["done_through"] = end.isoformat()
-            return {"ok": True, "notes": notes}
+            if self.on_update:
+                try:
+                    self.on_update()
+                except Exception:  # noqa: BLE001
+                    pass
+            return {"ok": not bad, "notes": notes}
         finally:
             self.state["running"] = False
             self._lock.release()

@@ -2,7 +2,7 @@
    Level 1 global ribbon (pinned), Level 2 tab ribbon, Level 3 subtab ribbon. The KPI values, units,
    provenance and definitions all come from /api/ribbon; this file only renders them. */
 import { useState } from "react";
-import { istTime, usePoll } from "./api";
+import { istTime, post, usePoll } from "./api";
 
 export type Kpi = {
   key: string; label: string; value: string | null; unit?: string; status: string; tone?: string; sub?: string | null;
@@ -42,6 +42,8 @@ export function KpiTile({ k, onDrill, compact, active, onClick }: { k: Kpi; onDr
       <span className="kl">{k.label}{k.stale && <i className="st" aria-label="stale">●</i>}</span>
       <span className="kv">
         <b className={`${na ? "" : k.tone ?? ""} ${!na && (k.value ?? "").length > 11 && !/^[-+₹\d]/.test(k.value ?? "") ? "txt" : ""}`}>{na ? "N/A" : k.value}</b>{k.unit && !na ? <small> {k.unit}</small> : null}
+        {compact && k.key.startsWith("px:") && k.sub ? <small className={k.tone ?? ""}>{k.sub.replace(/^[-+\d,.]+ \(/, "(")}</small> : null}
+        {compact && k.status === "SYNTHETIC" ? <em className="prov SYNTHETIC" title="Simulated data">S</em> : null}
       </span>
       {k.spark && k.spark.length > 1 && !compact ? <Spark pts={k.spark} tone={k.tone} /> : null}
       {k.meter != null && !na ? <span className="km"><i style={{ width: `${Math.max(0, Math.min(1, k.meter)) * 100}%` }} className={k.tone ?? ""} /></span> : null}
@@ -58,27 +60,26 @@ export function Ribbon({ scope, title, focus, onDrill, level }: { scope: string;
   const items: Kpi[] = data?.items ?? [];
   if (!items.length && !error) return null;
   return (
-    <section className={`ribbon lvl${level}`} aria-label={title}>
+    <section className={`ribbon lvl${level} ${open ? "" : "closed"}`} aria-label={title}>
       <header>
-        <span className="rt">{level === 2 ? "Tab summary" : "Subtab summary"}</span><b>{title}</b>
-        <span className="muted small"> · {focus === "BANKNIFTY" ? "BANK NIFTY" : focus}</span>
-        <span className="spacer" />
-        <button className="ghost xs" onClick={() => { setOpen(!open); safeSet(key, open ? "0" : "1"); }} aria-expanded={open}>{open ? "Hide" : "Show"}</button>
+        <span className="rt">{level === 2 ? "Tab" : "Subtab"}</span><b title={`${title} · ${focus}`}>{title}</b>
+        <button className="ghost xs" onClick={() => { setOpen(!open); safeSet(key, open ? "0" : "1"); }} aria-expanded={open}
+          title={open ? "Hide this summary" : "Show this summary"}>{open ? "Hide" : "Show"}</button>
       </header>
       {open && (error ? <p className="small neg">Summary unavailable: {error}</p> :
-        <div className="kpis">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={onDrill} />)}</div>)}
+        <div className="kpis row">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={onDrill} compact />)}</div>)}
     </section>
   );
 }
 
 /** Level 1 global intelligence ribbon: pinned under the header on every page. */
 export function GlobalRibbon({ focus, setFocus, onDrill }: { focus: string; setFocus: (u: string) => void; onDrill?: (d: string) => void }) {
-  const [compact, setCompact] = useState(() => safeGet("qe.rb.1") === "c");
+  const [compact, setCompact] = useState(() => safeGet("qe.rb.1b") !== "e");     // compact by default (4 Dec)
   const { data, error } = usePoll<any>(`/api/ribbon?scope=global&underlying=${focus}`, 3000);
   const items: Kpi[] = data?.items ?? [];
   return (
     <div className={`gribbon ${compact ? "compact" : ""}`} role="region" aria-label="Global intelligence summary">
-      <div className="kpis">
+      <div className={`kpis ${compact ? "row" : ""}`}>
         {error && <span className="small neg">Global summary unavailable: {error}</span>}
         {items.filter((k) => !NA.has(k.status)).map((k) => {
           const m = k.key.match(/^px:(NIFTY|BANKNIFTY)$/);
@@ -93,8 +94,32 @@ export function GlobalRibbon({ focus, setFocus, onDrill }: { focus: string; setF
           return <KpiTile key="na" k={k} compact={compact} />;
         })()}
       </div>
-      <button className="ghost xs gtoggle" onClick={() => { setCompact(!compact); safeSet("qe.rb.1", compact ? "e" : "c"); }}
-        title={compact ? "Expand the global ribbon" : "Compact the global ribbon"}>{compact ? "▾" : "▴"}</button>
+      <button className="ghost xs gtoggle" onClick={() => { setCompact(!compact); safeSet("qe.rb.1b", compact ? "e" : "c"); }}
+        title={compact ? "Show larger tiles with trends" : "Back to one compact row"}>{compact ? "▾" : "▴"}</button>
+    </div>
+  );
+}
+
+/** Shown while the app is on a simulated day: says why, and fetches the DhanHQ history on request. */
+export function SimNotice() {
+  const { data: h, reload } = usePoll<any>("/api/datalib/history_auto", 5000);
+  const { data: c } = usePoll<any>("/api/dhan/credentials", 15000);
+  const [busy, setBusy] = useState(false);
+  const has = !!(c?.token_set && c?.client_id_set);
+  const expired = !!c?.token_expiry?.expired;
+  const files = (h?.files ?? []).filter((f: any) => f.rows > 0);
+  const why = !c ? "Checking the DhanHQ settings…"
+    : !has ? "No DhanHQ client ID or token yet. Save them in Administration › DhanHQ Administration; the app then fetches the last market days by itself."
+    : expired ? "The saved DhanHQ access token has expired (they last 24 hours). Generate a new one on web.dhan.co and save it in Administration › DhanHQ Administration."
+    : c.token_matches_client_id === false ? "The saved token belongs to a different DhanHQ client ID. Check both in Administration › DhanHQ Administration."
+    : h?.running ? "Fetching the DhanHQ 1-minute history now. The app switches to the last market day as soon as it arrives."
+    : h?.last_result && h.last_result !== "ok" ? `DhanHQ history: ${h.last_result}`
+    : files.length ? "DhanHQ history is on disk; switching to the last market day…"
+    : "Token found. DhanHQ history has not been fetched yet.";
+  return (
+    <div className="simnote" role="status">
+      <b>Showing a SIMULATED day.</b> <span>{why}</span>
+      {has && !expired && !h?.running && <button className="xs" disabled={busy} onClick={async () => { setBusy(true); try { await post("/api/datalib/history_auto/run", {}); } finally { setBusy(false); reload(); } }}>Fetch DhanHQ history now</button>}
     </div>
   );
 }

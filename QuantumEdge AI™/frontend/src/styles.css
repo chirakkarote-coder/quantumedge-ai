@@ -511,3 +511,29 @@ table.chaingrid td.itm { background: color-mix(in srgb, var(--warn) 8%, transpar
 ul.comps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
 ul.comps li { display: grid; grid-template-columns: 10px 130px 1fr; gap: 8px; align-items: baseline; }
 ul.comps b { font-weight: 600; }
+
+/* ---------- Compact ribbons (4 Dec: smaller tiles, one row, more room to scroll) ---------- */
+.kpis.row { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; padding-bottom: 2px; }
+.kpi.compact { flex: none; min-width: 92px; max-width: 200px; padding: 4px 9px 5px 10px; gap: 0; border-radius: 7px; }
+.kpi.compact::before { width: 2px; }
+.kpi.compact .kl { font-size: 9.5px; letter-spacing: .4px; }
+.kpi.compact .kv { min-height: 0; gap: 4px; align-items: baseline; }
+.kpi.compact .kv b { font-size: 14px; } .kpi.compact .kv b.txt { font-size: 12.5px; white-space: nowrap; }
+.kpi.compact .kv small { font-size: 10.5px; } .kpi.compact .kv small.pos { color: var(--pos); } .kpi.compact .kv small.neg { color: var(--neg); }
+.kpi.compact .kv .prov { font-size: 8.5px; padding: 0 3px; }
+.kpi.compact .ks, .kpi.compact .km, .kpi.compact .spark { display: none; }
+.kpi.compact.na .kv b { font-size: 13px; }
+.gribbon { padding: 5px 36px 5px 16px; max-height: none; overflow: visible; }
+.gribbon.compact .kpi { flex-direction: column; align-items: stretch; padding: 4px 9px 5px 10px; gap: 0; }
+.gtoggle { top: 7px; }
+.ribbon { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; padding: 5px 8px; border-radius: 9px; }
+.ribbon.lvl2, .ribbon.lvl3 { border-top-width: 1px; border-left: 3px solid var(--accent); }
+.ribbon.lvl3 { border-left-color: var(--c2); padding-top: 5px; }
+.ribbon > header { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin: 0; width: 108px; font-size: 12px; }
+.ribbon > header b { max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ribbon > header .rt { font-size: 9px; }
+.ribbon > .kpis.row { flex: 1; min-width: 0; }
+.ribbon.closed { padding: 3px 8px; } .ribbon.closed > header { flex-direction: row; align-items: center; gap: 8px; width: auto; }
+.simnote { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 16px; font-size: 13px; background: var(--syn-bg); color: var(--ink); border-bottom: 1px solid var(--line); }
+.simnote b { color: var(--syn); }
+@media (max-width: 640px) { .ribbon { flex-direction: column; align-items: stretch; } .ribbon > header { flex-direction: row; width: auto; gap: 8px; align-items: center; } }

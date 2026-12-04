@@ -75,3 +75,16 @@ def test_backtest_days_wait_for_the_close_in_market_hours(tmp_path):
     k.state.pop("done_through", None)
     k.run_once()
     assert started and not k.due()
+
+
+def test_keeper_reports_dhan_errors_and_retries(tmp_path):
+    from datetime import datetime
+    from qe.datalib.market_hours import IST
+    (tmp_path / ".env").write_text("DHAN_CLIENT_ID=1100000001\nDHAN_ACCESS_TOKEN=abc\n", encoding="utf-8")
+    called = []
+    k = HistoryKeeper(tmp_path, tmp_path / ".env", lambda *a: {"total": 0}, post=lambda *a: (401, b'{"errorMessage":"Invalid token"}'),
+                      sleep=lambda s: None, now=lambda: datetime(2026, 12, 4, 19, 0, tzinfo=IST), on_update=lambda: called.append(1))
+    r = k.run_once()
+    assert r["ok"] is False and "DhanHQ HTTP 401" in k.state["last_result"]
+    assert k.due() is True              # not marked done: the next check tries again
+    assert called == [1]                # the app is told, so it can switch as soon as data exists
