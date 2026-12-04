@@ -135,15 +135,23 @@ class HistoryKeeper:
             notes = []
             for u in s["underlyings"]:
                 notes.append(self._update_csv(u, start, end, headers))
-            if s["backtest_days"]:
+            n = self.now()
+            deferred = (s["backtest_days"] and not force and is_trading_day(n.date())
+                        and (9, 0) <= (n.hour, n.minute) < AFTER_CLOSE)
+            if deferred:
+                # Building replay days takes ~45 DhanHQ requests per day and index; during market hours that
+                # traffic would compete with live data, so it waits for the close (Update now still forces it).
+                notes.append("backtest days: waiting for the market close at 15:45 IST (Update now starts them at once)")
+            elif s["backtest_days"]:
                 try:
                     j = self.start_days(s["underlyings"], start.isoformat(), end.isoformat())
                     todo = j.get("total", 0)
                     notes.append(f"backtest days: {todo} to build, {j.get('skipped_existing', 0)} already built")
                 except ValueError as e:
                     notes.append(f"backtest days: {e}")
-            self.state.update(last_run=self.now().isoformat(timespec="seconds"), done_through=end.isoformat(),
-                              last_result="ok", notes=notes)
+            self.state.update(last_run=self.now().isoformat(timespec="seconds"), last_result="ok", notes=notes)
+            if not deferred:
+                self.state["done_through"] = end.isoformat()
             return {"ok": True, "notes": notes}
         finally:
             self.state["running"] = False

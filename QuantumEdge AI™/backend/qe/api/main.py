@@ -188,8 +188,14 @@ class Runner:
     def _loop(self, events, speed: float) -> None:
         p = self.platform
         first_ts = wall0 = None
+        n = 0
         try:
             for ts, kind, item in events:
+                n += 1
+                if p.catching_up and n % 400 == 0:
+                    # Catch-up replays hundreds of thousands of morning records as fast as it can. Pause briefly
+                    # so page requests waiting for the lock get a turn; otherwise the UI sits on "Loading".
+                    time.sleep(0.002)
                 if self.stop_flag.is_set():
                     break
                 if kind == "catchup":           # live mode started mid-session: replaying the morning
@@ -1489,7 +1495,7 @@ def history_auto_save(body: HistoryAutoIn) -> dict:
 @app.post("/api/datalib/history_auto/run", dependencies=[Depends(_local_only)])
 def history_auto_run() -> dict:
     """Update now (fetches only what is missing)."""
-    threading.Thread(target=history_keeper.run_once, daemon=True, name="history-keeper-now").start()
+    threading.Thread(target=lambda: history_keeper.run_once(force=True), daemon=True, name="history-keeper-now").start()
     return history_keeper.status()
 
 

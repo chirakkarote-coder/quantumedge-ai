@@ -53,3 +53,25 @@ def test_keeper_waits_for_token_and_can_be_switched_off(tmp_path):
     assert not k.run_once()["ok"]
     k.save(enabled=False, days=100)
     assert not k.due() and k.settings()["days"] == 100
+
+
+def test_backtest_days_wait_for_the_close_in_market_hours(tmp_path):
+    (tmp_path / ".env").write_text("DHAN_CLIENT_ID=1\nDHAN_ACCESS_TOKEN=tok\n")
+    started = []
+
+    def post(url, body, headers, timeout):
+        b = json.loads(body)
+        return 200, json.dumps(_candles(date.fromisoformat(b["fromDate"]), date.fromisoformat(b["toDate"]))).encode()
+    now = [datetime(2026, 12, 4, 11, 0, tzinfo=IST)]          # Friday, market open
+    k = HistoryKeeper(tmp_path, tmp_path / ".env", lambda us, f, t: started.append((us, f, t)) or {"total": 1},
+                      post=post, sleep=lambda s: None, now=lambda: now[0])
+    k.run_once()
+    assert not started and k.due()                               # rolling file updated, replay days deferred
+    assert any("waiting for the market close" in n for n in k.state["notes"])
+    k.run_once(force=True)                                       # Update now
+    assert started
+    started.clear()
+    now[0] = datetime(2026, 12, 4, 15, 50, tzinfo=IST)
+    k.state.pop("done_through", None)
+    k.run_once()
+    assert started and not k.due()
