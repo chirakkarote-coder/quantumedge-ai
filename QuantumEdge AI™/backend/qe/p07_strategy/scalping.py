@@ -720,6 +720,8 @@ class ScalpingEngine:
         if st.bars:
             out["series"] = self._series(st.bars)
             out["commentary"] = commentary(out)
+            out["setup_commentary"] = {x["sid"]: setup_lines(x, out) for x in out.get("setups") or []}
+            out["summary"] = summary_lines(out)
         return out
 
 
@@ -775,4 +777,97 @@ def commentary(v: dict[str, Any]) -> list[dict[str, Any]]:
                  + (f". Against it: {'; '.join(s.get('contra') or [])}" if s.get("contra") else "") + ".", "warn", s["sid"])
     if not any(s["state"] in ("TRIGGERED", "DEVELOPING") for s in v.get("setups") or []):
         line("Setups", "None of the ten setups is developing or triggered on the last closed bar.", "neutral")
+    return out
+
+
+
+WHAT = {
+    "SC01": "Looks for a quick sweep beyond the previous 15-minute high or low that closes back inside on a volume spike, then trades the reversal.",
+    "SC02": "Looks for price leaving a low-volume node (LVN) with expanding range and volume, expecting a fast move to the next high-volume node.",
+    "SC03": "In a trend (9 EMA > 20 EMA > VWAP, or the reverse), waits for a pullback to VWAP or the 20 EMA and a rejection candle to rejoin the trend.",
+    "SC04": "Trades a close beyond the 5- or 15-minute opening range with volume, in the direction of the break.",
+    "SC05": "Fades a test of the point of control (POC) that is rejected, back toward the value-area edge.",
+    "SC06": "Fades a stretch to VWAP ±2 standard deviations once momentum stalls, targeting a return toward VWAP.",
+    "SC07": "Needs cumulative delta (buy vs sell aggression), which the DhanHQ feed does not provide.",
+    "SC08": "Waits for a tight, low-volume squeeze and trades the first expansion bar out of it.",
+    "SC09": "Marks the zone a strong displacement candle started from (order block) and trades the first retest of it.",
+    "SC10": "Looks for a new 15-bar high or low together with a futures OI build-up (long or short build-up).",
+}
+
+
+def setup_lines(s: dict[str, Any], v: dict[str, Any]) -> list[dict[str, Any]]:
+    """Real-time reading of one setup: what it looks for, where it stands, what would change it."""
+    L = v.get("levels") or {}
+    px = ((v.get("series") or {}).get("c") or [None])[-1]
+    tone = {"TRIGGERED": "pos", "DEVELOPING": "warn"}.get(s["state"], "neutral")
+    d = "bullish" if s.get("direction", 0) > 0 else "bearish" if s.get("direction", 0) < 0 else ""
+    out = [{"label": "Looks for", "text": WHAT.get(s["sid"], s["name"]), "tone": "neutral"}]
+    if s["state"] == "UNAVAILABLE":
+        out.append({"label": "Status", "text": f"Unavailable: {s.get('note') or 'data missing'}", "tone": "warn"})
+        return out
+    st = {"TRIGGERED": f"TRIGGERED {d}", "DEVELOPING": f"developing {d}".strip(), "NOT PRESENT": "not present on the last bar"}[s["state"]]
+    out.append({"label": "Status", "text": f"{st}; strategy score {_f(s.get('strategy_score'), 0)} with {s.get('strategy_coverage', 0)}% of its "
+                                           f"evidence available → {s.get('permission')}.", "tone": tone})
+    if s.get("evidence"):
+        out.append({"label": "For", "text": "; ".join(s["evidence"]) + ".", "tone": "pos" if s["state"] != "NOT PRESENT" else "neutral"})
+    if s.get("contra"):
+        out.append({"label": "Against", "text": "; ".join(s["contra"]) + ".", "tone": "warn"})
+    if s["state"] == "TRIGGERED" and s.get("entry"):
+        out.append({"label": "Plan", "text": f"Entry {_f(s['entry'])}, stop {_f(s.get('stop'))}, targets "
+                                             f"{', '.join(_f(t) for t in s.get('targets') or []) or '—'}, R:R {_f(s.get('rr'), 2)}"
+                                             + (f"; {'; '.join(s.get('permission_notes') or [])}" if s.get("permission_notes") else "") + ".",
+                    "tone": "pos"})
+    # what to watch, per setup
+    w = None
+    if px is not None:
+        if s["sid"] == "SC01" and L.get("prev15"):
+            w = f"previous 15-min high {_f(L['prev15']['high'])} ({_f(L['prev15']['high'] - px)} pts away) and low {_f(L['prev15']['low'])} ({_f(px - L['prev15']['low'])} pts away)"
+        elif s["sid"] == "SC04":
+            o = L.get("or15") or L.get("or5")
+            if o:
+                w = f"opening range {_f(o['low'], 0)}–{_f(o['high'], 0)}; price {_f(px)} is " + ("above" if px > o["high"] else "below" if px < o["low"] else "inside")
+        elif s["sid"] in ("SC03", "SC06", "SC08") and L.get("vwap"):
+            sd = L.get("vwap_sd") or 0
+            w = f"VWAP {_f(L['vwap'])} (±2 SD {_f(L['vwap'] - 2 * sd)}–{_f(L['vwap'] + 2 * sd)}); price is {_f(px - L['vwap'])} pts from VWAP"
+        elif s["sid"] in ("SC02", "SC05") and L.get("profile"):
+            pr = L["profile"]
+            w = f"POC {_f(pr['poc'], 0)}, value area {_f(pr['val'], 0)}–{_f(pr['vah'], 0)} (approx.)"
+        elif s["sid"] == "SC10" and L.get("oi_chg_15_pct") is not None:
+            w = f"futures OI {_f(L['oi_chg_15_pct'], 2)}% over 15 bars (the spec wants a 10% build-up)"
+    if s.get("invalidation"):
+        out.append({"label": "Invalid if", "text": s["invalidation"], "tone": "neutral"})
+    if w:
+        out.append({"label": "Watch", "text": w + ".", "tone": "neutral"})
+    ev = next((e for e in v.get("events") or [] if e["sid"] == s["sid"] and e["kind"] in ("TRIGGERED", "INVALIDATED")), None)
+    if ev:
+        out.append({"label": "Last alert", "text": f"{_ist(ev['t']).strftime('%H:%M')} {ev['message']}", "tone": "pos" if ev["kind"] == "TRIGGERED" else "warn"})
+    return out
+
+
+def summary_lines(v: dict[str, Any]) -> list[dict[str, Any]]:
+    """One consolidated reading of all ten setups."""
+    ss = v.get("setups") or []
+    trig = [s for s in ss if s["state"] == "TRIGGERED"]
+    dev = [s for s in ss if s["state"] == "DEVELOPING"]
+    na = [s for s in ss if s["state"] == "UNAVAILABLE"]
+    bull = sum(1 for s in trig + dev if s.get("direction", 0) > 0)
+    bear = sum(1 for s in trig + dev if s.get("direction", 0) < 0)
+    lean = "bullish" if bull > bear else "bearish" if bear > bull else "balanced"
+    elig = [s for s in trig if s.get("permission") == "ELIGIBLE FOR VALIDATION"]
+    out = [{"label": "Summary", "tone": "pos" if lean == "bullish" and (trig or dev) else "neg" if lean == "bearish" and (trig or dev) else "neutral",
+            "text": f"{len(trig)} triggered, {len(dev)} developing, {len(ss) - len(trig) - len(dev) - len(na)} not present and {len(na)} unavailable. "
+                    f"Active setups lean {lean} ({bull} bullish, {bear} bearish). "
+                    + (f"Eligible for validation now: {', '.join(s['sid'] for s in elig)}." if elig else "Nothing is eligible for validation right now.")}]
+    for s in trig:
+        out.append({"label": s["sid"], "tone": "pos" if s.get("permission") == "ELIGIBLE FOR VALIDATION" else "warn",
+                    "text": f"{s['name']}: triggered {'bullish' if s['direction'] > 0 else 'bearish'} at {_f(s.get('entry'))}, stop {_f(s.get('stop'))} → {s['permission']}."})
+    for s in dev:
+        out.append({"label": s["sid"], "tone": "warn", "text": f"{s['name']}: developing; " + ("; ".join(s.get("evidence") or []) or "conditions forming") + "."})
+    if na:
+        out.append({"label": "Unavailable", "tone": "warn",
+                    "text": "; ".join(f"{s['sid']} ({s.get('note') or 'data missing'})" for s in na)})
+    sess = v.get("session")
+    out.append({"label": "Session", "tone": "neutral",
+                "text": f"{sess}. Regime engine: {(v.get('market_regime') or {}).get('engine') or '—'}; scalping structure "
+                        f"{((v.get('market_regime') or {}).get('structure') or '—').lower()}. Identification only, no orders."})
     return out

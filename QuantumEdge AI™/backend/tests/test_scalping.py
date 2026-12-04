@@ -105,3 +105,5 @@ def test_trigger_then_invalidation_raise_events_and_view_has_chart_and_commentar
     assert len(v["series"]["t"]) == len(idx) and v["series"]["vwap"][-1] is not None
     assert v["commentary"] and any(e["kind"] == "INVALIDATED" for e in v["events"])
     assert "new_events" not in v
+    assert len(v["setup_commentary"]) == 10 and v["summary"][0]["label"] == "Summary"
+    assert any(l["label"] == "Looks for" for l in v["setup_commentary"]["SC07"])

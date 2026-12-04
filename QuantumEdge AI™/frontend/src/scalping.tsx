@@ -104,35 +104,24 @@ export function ScalpingEngine({ focus }: { focus: string }) {
   if (v.status !== "OK") return <Card title={`Scalping engine · ${focus}`}><Empty>{v.note ?? v.detail ?? "Waiting for 1-minute bars."}</Empty></Card>;
   const L = v.levels ?? {};
   const prim = (v.setups ?? []).find((s: any) => s.sid === v.primary);
-  const sid = pick ?? v.primary ?? "SC03";
-  const sel = (v.setups ?? []).find((s: any) => s.sid === sid);
+  const jump = (sid?: string) => { if (!sid) return; setPick(sid); document.getElementById(`sc-${sid}`)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
   const evs = (v.events ?? []).filter((e: any) => e.kind !== "DEVELOPING" || !e.catch_up);
   return (
     <div className="grid two">
-      <Card title={`Chart · ${sid} ${sel?.name ?? ""}`} className="span2" right={<span>
-        <select value={sid} onChange={(e) => setPick(e.target.value)} aria-label="Setup to chart">
-          {(v.setups ?? []).map((s: any) => <option key={s.sid} value={s.sid}>{s.sid} {s.name} · {s.state}</option>)}
-        </select>{" "}{sel && <Badge kind={STATE_KIND[sel.state] ?? "muted"}>{sel.state}</Badge>}</span>}>
-        {v.series ? <SetupChart v={v} sid={sid} /> : <Empty>Waiting for 1-minute bars.</Empty>}
-        {sel && sel.state !== "UNAVAILABLE" && <p className="small">
-          <b>Now:</b> {sel.state === "TRIGGERED" ? <>triggered {dir(sel.direction)} · entry {fmt(sel.entry, 1)} · stop {fmt(sel.stop, 1)} · R:R {fmt(sel.rr, 2)} · {sel.permission}</> : sel.state === "DEVELOPING" ? "developing" : "not present"}
-          {(sel.evidence ?? []).length ? <> · evidence: {sel.evidence.join("; ")}</> : null}
-          {(sel.contra ?? []).length ? <> · against: {sel.contra.join("; ")}</> : null}
-          {sel.trigger ? <> · trigger: {sel.trigger}</> : null}{sel.invalidation ? <> · invalidation: {sel.invalidation}</> : null}
-        </p>}
-      </Card>
-      <Card title={`Live commentary · scalping · ${focus}`} className="span2" right={<span className="muted small">bar to {istTime(v.as_of_ms)} IST · click a setup line to chart it</span>}>
-        <CommentaryLines lines={v.commentary ?? []} onPick={(l) => setPick(l.sid)} />
-        <p className="small muted">Interpretation of the current numbers on the last closed 1-minute bar. Not a signal or an instruction.</p>
+      <Card title={`All ten engines · summary · ${focus}`} className="span2" right={<span className="muted small">bar to {istTime(v.as_of_ms)} IST · <Badge kind="warn">UNVALIDATED</Badge></span>}>
+        <CommentaryLines lines={v.summary ?? []} onPick={(l) => jump(l.sid)} />
+        <h4 className="cm-u" style={{ marginTop: 10 }}>Market read for scalping</h4>
+        <CommentaryLines lines={v.commentary ?? []} onPick={(l) => jump(l.sid)} />
+        <p className="small muted">Consolidated reading of every engine on the last closed 1-minute bar, refreshed every 4 seconds. Click a setup line to jump to its chart. Not a signal or an instruction.</p>
       </Card>
       <Card title="Scalping alerts" className="span2" right={<button className={sound ? "sm" : "ghost sm"} onClick={toggleSound} aria-pressed={sound}>{sound ? "🔔 Sound and pop-up on" : "🔕 Sound and pop-up off"}</button>}>
         {!evs.length ? <Empty>No trigger, invalidation or developing setup yet today.</Empty> :
           <Table dense cols={[
             { k: "t", label: "Time", r: (e) => istTime(e.t) },
             { k: "kind", label: "Alert", r: (e) => <Badge kind={EV_KIND[e.kind] ?? "muted"}>{e.kind}</Badge> },
-            { k: "sid", label: "Setup", r: (e) => <button className="link" onClick={() => setPick(e.sid)}>{e.sid}</button> },
+            { k: "sid", label: "Setup", r: (e) => <button className="link" onClick={() => jump(e.sid)}>{e.sid}</button> },
             { k: "message", label: "What happened", r: (e) => <span className="small">{e.message}{e.catch_up ? <span className="muted"> (rebuilt from the morning, no alert raised)</span> : null}</span> },
-          ]} rows={evs.slice(0, 40)} />}
+          ]} rows={evs.slice(0, 12)} />}
         <p className="small muted">Triggers and invalidations on live bars are also raised in Smart Alerts (codes SCALP_TRIGGERED, SCALP_INVALIDATED). An invalidation means a bar crossed the stop level of a trigger from the last 30 minutes. Sound and pop-ups work while this page is open.</p>
       </Card>
       <Card title={`Current read · ${focus}`} className="span2" right={<span><Badge kind={PERM_KIND[v.permission] ?? "muted"}>{v.permission}</Badge> <Badge kind="warn">UNVALIDATED</Badge></span>}>
@@ -156,7 +145,7 @@ export function ScalpingEngine({ focus }: { focus: string }) {
       </Card>
       <Card title="Ten setups now" className="span2">
         <Table dense cols={[
-          { k: "sid", label: "ID", r: (s) => <button className="link" onClick={() => setPick(s.sid)} title="Chart this setup">{s.sid}</button> }, { k: "name", label: "Strategy" }, { k: "priority", label: "Priority" },
+          { k: "sid", label: "ID", r: (s) => <button className="link" onClick={() => jump(s.sid)} title="Go to this setup's chart">{s.sid}</button> }, { k: "name", label: "Strategy" }, { k: "priority", label: "Priority" },
           { k: "state", label: "State", r: (s) => <Badge kind={STATE_KIND[s.state] ?? "muted"}>{s.state}</Badge> },
           { k: "direction", label: "Direction", r: (s) => s.direction ? dir(s.direction) : "—" },
           { k: "strategy_score", label: "Strategy score", r: (s) => s.state === "UNAVAILABLE" ? "—" : <ScoreBar v={s.strategy_score} /> },
@@ -167,6 +156,17 @@ export function ScalpingEngine({ focus }: { focus: string }) {
         ]} rows={v.setups ?? []} />
         <p className="small muted">Strategy score uses only the components each strategy relies on, so a VWAP pullback is not marked down for having no liquidity sweep. Missing data is left out and the score is rescaled; coverage shows how much of the weight had data. Below 70% coverage a setup can be "Developing" at most. ELIGIBLE needs a trigger, a strategy score of 75 or more, R:R of at least 1.5 and a research session window (09:20–11:00, 11:15–13:15, 13:45–15:00).</p>
       </Card>
+      {(v.setups ?? []).map((x: any) => (
+        <section key={x.sid} id={`sc-${x.sid}`} className={`card span2 ${pick === x.sid ? "sc-picked" : ""}`}>
+          <header><h3>{x.sid} · {x.name} <span className="muted small">{x.category} · priority {x.priority}</span></h3>
+            <span><Badge kind={STATE_KIND[x.state] ?? "muted"}>{x.state}</Badge>{x.direction ? <> {dir(x.direction)}</> : null}{" "}
+              {x.state !== "UNAVAILABLE" && <><ScoreBar v={x.strategy_score} /> <Badge kind={PERM_KIND[x.permission] ?? "muted"}>{x.permission}</Badge></>}</span></header>
+          <div className="card-body sc-setup">
+            <div>{v.series ? <SetupChart v={v} sid={x.sid} /> : <Empty>Waiting for 1-minute bars.</Empty>}</div>
+            <div><h4 className="cm-u">Live commentary · {x.sid}</h4><CommentaryLines lines={v.setup_commentary?.[x.sid] ?? []} /></div>
+          </div>
+        </section>
+      ))}
       <Card title="Score components (universal 100-point model)">
         <Table dense cols={[{ k: "n", label: "Component" }, { k: "w", label: "Weight", num: true }, { k: "v", label: "Primary setup", num: true }]}
           rows={Object.entries(v.weights ?? {}).map(([k, w]) => ({ n: v.component_names?.[k] ?? k, w, v: prim ? (prim.component_values?.[k] == null ? <span className="muted small">unavailable</span> : fmt(prim.component_values[k], 2)) : "—" }))} />

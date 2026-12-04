@@ -186,6 +186,12 @@ class Platform:
         obs: Observation = self.cvmd.ingest(item)
         self.provenance_seen.add(obs.provenance.value)
         if obs.quality not in (Quality.VALID, Quality.DEGRADED):
+            # A futures print with a last price but no bid/ask (DhanHQ 1-minute candles replayed for the
+            # morning) is unusable for fills but still a real trade price, volume and OI: keep it for bars.
+            fi = self.universe.get(obs.instrument_id)
+            if (fi is not None and fi.kind == "FUT" and obs.ltp and obs.quality == Quality.INCOMPLETE
+                    and set(obs.quality_reasons or []) <= {"DQ_MISSING_BID_ASK"}):
+                self.candles.update(obs.instrument_id, ts, obs.ltp, obs.volume, obs.oi)
             return
         inst = self.universe[obs.instrument_id]
         if inst.kind == "IDX":

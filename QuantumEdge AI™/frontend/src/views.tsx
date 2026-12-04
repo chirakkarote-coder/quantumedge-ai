@@ -419,6 +419,7 @@ export function StrategyWs({ sub }: { sub: string }) {
                 <div className="small muted">{s.n_candidates} candidates · {s.n_passing} passed every gate</div>
               </div>
             )}
+            <WhyNoTrade u={u} s={s} cands={cands} onDetail={showDetail} />
             <Featured cands={cands} onDetail={showDetail} />
             </>}
             {sub === "Candidates" && <Table dense cols={[
@@ -443,6 +444,32 @@ export function StrategyWs({ sub }: { sub: string }) {
           { k: "why", label: "NO TRADE reasons", r: (s) => <Codes codes={s.no_trade_reasons} /> },
         ]} rows={data.selections} />
       </Card>}
+    </div>
+  );
+}
+
+/** Every candidate for this index with the gates that stopped it, in plain words, and what would let a trade through. */
+function WhyNoTrade({ u, s, cands, onDetail }: { u: string; s: any; cands: any[]; onDetail: (c: any) => void }) {
+  const { data: g } = usePoll<any>("/api/glossary", 600000);
+  const { data: rg } = usePoll<any>("/api/regime", 10000);
+  const r = rg?.regime?.[u];
+  const reg = g?.regimes?.find((x: any) => x.code === r?.regime_code);
+  const fits = (g?.strategies ?? []).filter((x: any) => x.sid !== "S00" && ["ENABLED", "CONFIRMATION"].includes(x.status) && (x.underlyings.includes("all") || x.underlyings.includes(u)));
+  const bullRegs = (g?.regimes ?? []).filter((x: any) => fits.some((f: any) => f.regimes.includes(x.ref)));
+  return (
+    <div className="small" style={{ margin: "8px 0" }}>
+      {reg && <p><b>Regime now:</b> <Reg r={r} plain /> {reg.paper_strategies.length
+        ? <>Strategies allowed here: {reg.paper_strategies.join(", ")}.</>
+        : <><b>No paper strategy is allowed in this regime</b>, so the selector stops before pricing any contract.</>}</p>}
+      {cands.length > 0 ? <Table dense cols={[
+        { k: "s", label: "Candidate", r: (c) => <button className="link" onClick={() => onDetail(c)} title={String(c.engine_id ?? "").replace(/_/g, " ").toLowerCase()}>{c.strategy_id} {c.strategy_name}</button> },
+        { k: "st", label: "State", r: (c) => <Badge kind={c.state === "SELECTED" ? "ok" : c.state === "REJECTED" ? "bad" : "info"}>{c.state}</Badge> },
+        { k: "sc", label: "Score", num: true, r: (c) => fmt(c.score, 1) },
+        { k: "why", label: "Stopped by", r: (c) => <Codes codes={c.reasons} /> },
+      ]} rows={cands} /> : <p className="muted">No candidate this cycle: no strategy in the catalogue fits {u}'s current regime.</p>}
+      {reg && !reg.paper_strategies.length && bullRegs.length > 0 && <p className="muted">
+        A {u} trade becomes possible when the regime moves to one of: {bullRegs.map((x: any) => x.ref).join(", ")} (and confidence ≥ 0.65, R:R ≥ 1.5, inside 09:20–15:00).
+        {u === "BANKNIFTY" ? " BANK NIFTY trades its monthly expiry; a single monthly option costs more than the 2% premium-at-risk cap, so its usable strategies are the debit spreads S05/S10/S14/S15." : ""}</p>}
     </div>
   );
 }

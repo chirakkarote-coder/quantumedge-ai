@@ -11,7 +11,7 @@ export const COMMENTARY_TOPIC: Record<string, string> = {
   "Explainable AI": "evidence", "Signal Fusion": "evidence", "Indicator Scoring": "evidence", "AI Decision Trace": "evidence",
   "Indicator Explorer": "evidence", "Indicator Studio": "evidence",
   "Option Chain Pro": "options", "Index Options (monthly)": "options", "OI Analytics": "options", "Volume Analytics": "options",
-  "Greeks Dashboard": "options", "PCR Analytics": "options", "Max Pain": "options", "IV Analytics": "options", "Liquidity Analytics": "options",
+  "Greeks Dashboard": "options", "PCR Analytics": "pcr", "Max Pain": "options", "IV Analytics": "options", "Liquidity Analytics": "options",
   "Best Opportunities": "strategy", "AI Strategy Selector": "strategy", "Strategy Evaluation": "strategy", "Strategy Comparison": "strategy",
   "Strategy Decision": "strategy", "Strategy Marketplace": "strategy",
   "Execution Overview": "execution", "Order Management": "execution", "AI Entry": "execution", "AI Exit": "execution",
@@ -33,14 +33,14 @@ export const SECTION_TOPIC: Record<string, string> = {
   risk: "risk", signals: "evidence", charts: "market", events: "context", alerts: "system", learning: "learning",
   research: "learning", admin: "system", system: "system",
 };
-export const ALL_TOPICS = ["market", "regime", "evidence", "forecast", "scalping", "patterns", "options", "strategy", "execution",
+export const ALL_TOPICS = ["market", "regime", "evidence", "forecast", "scalping", "patterns", "options", "pcr", "strategy", "execution",
   "risk", "breadth", "intermarket", "context", "performance", "learning", "system"];
 
 const TONE: Record<string, [string, string]> = { pos: ["ok", "▲"], neg: ["bad", "▼"], warn: ["warn", "!"], neutral: ["muted", "•"] };
 const TITLE: Record<string, string> = {
   market: "Market", regime: "Regime", forecast: "Forecast", evidence: "Evidence", strategy: "Strategy", options: "Options",
   execution: "Paper trading", risk: "Risk", performance: "Performance", breadth: "Breadth", intermarket: "Intermarket", learning: "Learning",
-  scalping: "Scalping", patterns: "Chart patterns", context: "News & events", system: "System & data", summary: "Summary of all areas",
+  scalping: "Scalping", patterns: "Chart patterns", context: "News & events", system: "System & data", pcr: "PCR", summary: "Summary of all areas",
 };
 
 /** Which index the commentary cards show: the focus index, NIFTY, BANK NIFTY, or both side by side. */

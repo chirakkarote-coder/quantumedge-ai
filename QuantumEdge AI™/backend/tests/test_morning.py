@@ -76,3 +76,30 @@ def test_ist_skew_in_trade_time_is_undone():
     assert abs(o.exchange_ms - r) < 5_000
     o2 = observation_from_record({"instrument_id": "X", "receive_ms": r, "exchange_ms": r - 900})
     assert o2.exchange_ms == r - 900
+
+
+def test_morning_futures_minutes_reach_the_candle_book():
+    """DhanHQ futures candles carry no bid/ask; their price, volume and OI must still build bars."""
+    from datetime import date
+
+    from qe.common.enums import Provenance
+    from qe.common.models import Observation
+    from qe.config import get_config
+    from qe.pipeline import Platform
+    from qe.sim.synthetic import SimSession
+    sim = SimSession(date(2026, 12, 3), seed=1, script="trend_up")
+    p = Platform(get_config(), sim.universe, date(2026, 12, 3), deterministic_seed="t", allow_synthetic=True)
+    fid = p.fut_ids["NIFTY"]
+    t0 = p_t = None
+    from qe.datalib.market_hours import IST
+    from datetime import datetime
+    t0 = int(datetime(2026, 12, 3, 9, 15, tzinfo=IST).timestamp() * 1000)
+    cum = 0
+    for k in range(5):
+        cum += 1000
+        p_t = t0 + k * 60_000 + 59_000
+        o = Observation(instrument_id=fid, exchange_ms=p_t, receive_ms=p_t, process_ms=p_t, provenance=Provenance.REAL,
+                        ltp=25000.0 + k, volume=cum, oi=100000)
+        p.step(p_t, "obs", o)
+    s = p.candles.get(fid, 1)
+    assert s is not None and len(s.closed) == 4 and all(c.volume == 1000 for c in s.closed[1:])

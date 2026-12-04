@@ -73,6 +73,21 @@ class Board:
                 # the end instead of parsing the whole morning (that made the first page load take minutes).
                 size = plain.stat().st_size
                 if size > BOARD_TAIL_BYTES:
+                    # Previous close / previous OI arrive once per instrument when the recorder subscribes,
+                    # so they sit in the skipped part: pick just those lines up first (a substring check).
+                    stop = size - BOARD_TAIL_BYTES
+                    for line in fh:
+                        if fh.tell() > stop:
+                            break
+                        if b'"prev_close"' in line or b'"prev_oi"' in line:
+                            try:
+                                rec = json.loads(line)
+                            except ValueError:
+                                continue
+                            cur = self.latest.setdefault(f"{rec.get('segment')}:{rec.get('security_id')}", {})
+                            for f in ("prev_close", "prev_oi"):
+                                if rec.get(f) is not None:
+                                    cur[f] = rec[f]
                     fh.seek(size - BOARD_TAIL_BYTES)
                     fh.readline()                 # skip to the start of a whole line
                     self.offset = fh.tell()

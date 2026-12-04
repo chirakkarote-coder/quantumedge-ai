@@ -12,11 +12,11 @@ from typing import Any, Callable
 
 IST = timezone(timedelta(hours=5, minutes=30))
 TOPICS = ("market", "regime", "forecast", "evidence", "strategy", "options", "execution", "risk", "performance",
-          "breadth", "intermarket", "learning", "scalping", "patterns", "context", "system", "summary")
+          "breadth", "intermarket", "learning", "scalping", "patterns", "context", "system", "pcr", "summary")
 TITLES = {"market": "Market", "regime": "Regime", "forecast": "Forecast", "evidence": "Evidence", "strategy": "Strategy",
           "options": "Options", "execution": "Paper trading", "risk": "Risk", "performance": "Performance",
           "breadth": "Breadth", "intermarket": "Intermarket", "learning": "Learning", "scalping": "Scalping",
-          "patterns": "Chart patterns", "context": "News & events", "system": "System & data", "summary": "Summary"}
+          "patterns": "Chart patterns", "context": "News & events", "system": "System & data", "pcr": "PCR", "summary": "Summary"}
 
 
 def _t(ms: Any) -> str:
@@ -419,7 +419,51 @@ def _system(src: Src, u: str) -> tuple[list[dict], Any]:
     return out, ts
 
 
-ORDER = ("market", "regime", "evidence", "forecast", "scalping", "patterns", "options", "strategy", "execution", "risk",
+def _pcr(src: Src, u: str) -> tuple[list[dict], Any]:
+    v = src(f"pcr:{u}") or {}
+    pts = [p for p in v.get("points") or [] if p.get("pcr_oi") is not None]
+    if not pts:
+        return [L("PCR", v.get("note") or "No option-chain snapshots yet.", "neutral")], None
+    last = pts[-1]
+    ts = last["t"]
+    oi, vol = last["pcr_oi"], last.get("pcr_vol")
+
+    def ago(mins: int) -> dict | None:
+        old = [p for p in pts if p["t"] <= ts - mins * 60_000]
+        return old[-1] if old else None
+    hi, lo = max(pts, key=lambda p: p["pcr_oi"]), min(pts, key=lambda p: p["pcr_oi"])
+    out = [L("Now", f"{u} {v.get('expiry')}: PCR (OI) {oi:.3f}, PCR (volume) {_f(vol, 3)}. "
+                    + ("More put OI than call OI: writers lean to supporting the market." if oi > 1.05 else
+                       "More call OI than put OI: writers lean to capping the market." if oi < 0.95 else
+                       "Close to 1: puts and calls about balanced, no clear lean from option writers."),
+             "pos" if oi > 1.05 else "neg" if oi < 0.95 else "neutral", ts)]
+    for mins in (30, 60):
+        a = ago(mins)
+        if a:
+            d = oi - a["pcr_oi"]
+            spot_d = (last.get("spot") or 0) - (a.get("spot") or 0) if last.get("spot") and a.get("spot") else None
+            read = ("rising: more put writing (support building)" if d > 0.02 else
+                    "falling: more call writing or put unwinding (resistance building)" if d < -0.02 else "flat")
+            out.append(L(f"Last {mins} min", f"PCR (OI) {a['pcr_oi']:.3f} → {oi:.3f} ({d:+.3f}), {read}"
+                         + (f"; spot {spot_d:+.0f} points" if spot_d is not None else "") + ".",
+                         "pos" if d > 0.02 else "neg" if d < -0.02 else "neutral", ts))
+    out.append(L("Today's range", f"PCR (OI) ranged {lo['pcr_oi']:.3f} ({_t(lo['t'])}) to {hi['pcr_oi']:.3f} ({_t(hi['t'])}); "
+                                 f"now {'unchanged all day' if hi['pcr_oi'] - lo['pcr_oi'] < 1e-6 else 'near the low' if oi - lo['pcr_oi'] < 0.25 * (hi['pcr_oi'] - lo['pcr_oi'] + 1e-9) else 'near the high' if hi['pcr_oi'] - oi < 0.25 * (hi['pcr_oi'] - lo['pcr_oi'] + 1e-9) else 'mid-range'}.", "neutral", ts))
+    if vol is not None:
+        out.append(L("Volume vs OI", f"PCR (volume) {vol:.3f} vs PCR (OI) {oi:.3f}: "
+                     + ("today's trading is more put-heavy than the open positions." if vol > oi + 0.03 else
+                        "today's trading is more call-heavy than the open positions." if vol < oi - 0.03 else "today's flow matches the positions."),
+                     "neutral", ts))
+    rl, _ = _regime(src, u)
+    if rl:
+        out.append(L("Regime", rl[0]["text"], rl[0]["tone"], rl[0].get("ts_ms")))
+    out.append(L("How to read", "PCR is context, not a signal: a rising PCR with a rising index usually means puts are written under the "
+                                "market (support); a falling PCR with a falling index means calls are written above (resistance). "
+                                "Extreme readings can also mean crowded positioning.", "neutral", ts))
+    return out, ts
+
+
+ORDER = ("market", "regime", "evidence", "forecast", "scalping", "patterns", "options", "pcr", "strategy", "execution", "risk",
          "breadth", "intermarket", "context", "performance", "learning", "system")
 
 
@@ -453,7 +497,7 @@ def _summary(src: Src, u: str) -> tuple[list[dict], Any]:
 BUILDERS = {"market": _market, "regime": _regime, "forecast": _forecast, "evidence": _evidence, "strategy": _strategy,
             "options": _options, "execution": _execution, "risk": _risk, "performance": _performance, "breadth": _breadth,
             "intermarket": _intermarket, "learning": _learning, "scalping": _scalping, "patterns": _patterns,
-            "context": _context, "system": _system, "summary": _summary}
+            "context": _context, "system": _system, "pcr": _pcr, "summary": _summary}
 
 
 def build(topic: str, u: str, src: Src) -> dict[str, Any]:

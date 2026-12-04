@@ -232,3 +232,19 @@ def test_scan_master_detailed_format_uses_ticker():
     cat = X.scan_master(hdr + "\n".join(rows) + "\n", TODAY)
     assert cat.eq["RELIANCE"]["sid"] == "2885" and cat.eq["NIFTYBEES"]["group"] == "ETF"
     assert "RELIANCE" not in cat.missing.get("NIFTY 50 stocks", [])
+
+
+def test_tail_start_still_finds_previous_close(tmp_path, monkeypatch):
+    import json as _j
+
+    from qe.board import board as bm
+    monkeypatch.setattr(bm, "BOARD_TAIL_BYTES", 2000)
+    d = tmp_path / "s"
+    d.mkdir()
+    lines = [{"segment": "NSE_EQ", "security_id": "2885", "packet": "prev_close", "prev_close": 1500.0, "receive_ms": 1}]
+    lines += [{"segment": "NSE_EQ", "security_id": "2885", "packet": "ticker", "ltp": 1510.0 + i, "receive_ms": 2 + i} for i in range(200)]
+    (d / "observations.jsonl").write_text("".join(_j.dumps(x) + "\n" for x in lines))
+    b = bm.Board(d)
+    b.advance()
+    q = b._quote("NSE_EQ:2885")
+    assert q["prev_close"] == 1500.0 and q["ltp"] == 1709.0

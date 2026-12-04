@@ -958,11 +958,48 @@ def board_markets() -> dict:
         return {"stocks": [], "etfs": [], "mcx": [], "available": False, "decision_use": False,
                 "breadth": board_mod.breadth([]), "missing": {}, "limits": {},
                 "note": _no_board(st, runner.board is None), "rest": st}
+    if st is None:
+        _fill_prev_close(b)
     with b.lock:
         v = board_mod.markets_view(b)
     if st:
         v.update(available=True, note=None, rest=st)
+    elif not v["stocks"] or not v["etfs"]:
+        # The recording in progress has no stock/ETF subscriptions (for example a recorder started by an
+        # older version that could not read the detailed instrument master). Fill from the DhanHQ quote snapshot.
+        rb, st2 = rest_board.get()
+        if rb is not None:
+            with rb.lock:
+                r = board_mod.markets_view(rb)
+            filled = [k for k in ("stocks", "etfs") if not v[k] and r[k]]
+            for k in filled:
+                v[k] = r[k]
+            if "stocks" in filled:
+                v["breadth"] = r["breadth"]
+            if filled:
+                v["rest"] = st2
+                v["note"] = (f"{' and '.join(filled).capitalize()} come from the DhanHQ quote snapshot (every 10 s): the recording "
+                             "in progress has no subscriptions for them. Restart the recorder (run.bat option 2, or stop it in "
+                             "Administration › Data Library) to stream them live.")
     return v
+
+
+def _fill_prev_close(b: Board) -> None:
+    """The live feed sends each stock's previous close once, when the recorder subscribes. If the board
+    never saw it (late start, restart), take it from the DhanHQ quote snapshot (net change → previous close)."""
+    with b.lock:
+        keys = [k for k, c in b._contracts(lambda c: c.get("group") == "STOCK")
+                if b._quote(k).get("prev_close") is None]
+    if not keys:
+        return
+    rb, st = rest_board.get()
+    if rb is None:
+        return
+    with b.lock:
+        for k in keys:
+            pc = (rb.latest.get(k) or {}).get("prev_close")
+            if pc is not None:
+                b.latest.setdefault(k, {})["prev_close"] = pc
 
 
 class OptionStocksIn(BaseModel):
@@ -1532,7 +1569,7 @@ def commentary_ep(topic: str, underlying: str = "NIFTY") -> dict:
                "intermarket": intermarket_ep, "portfolio": portfolio_ep,
                f"options:{u}": lambda: options_ep(u), f"options_history:{u}": lambda: options_history_ep(u),
                f"scalping:{u}": lambda: scalping_ep(u), f"patterns:{u}": lambda: patterns_ep(u, 1),
-               "calendar": context_calendar, "news": lambda: context_news(None, None, 60), "feed": feed}
+               f"pcr:{u}": lambda: pcr_ep(u), "calendar": context_calendar, "news": lambda: context_news(None, None, 60), "feed": feed}
     cache: dict[str, Any] = {}
 
     def src(key: str) -> Any:
