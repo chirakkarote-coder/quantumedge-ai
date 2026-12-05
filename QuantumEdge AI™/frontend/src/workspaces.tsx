@@ -6,6 +6,8 @@ import { fmt, inr, istTime, usePoll } from "./api";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { Badge, Card, Codes, Empty, Table } from "./ui";
 import { Go } from "./pages";
+import { ChainStamp, NoChain } from "./dash";
+import { MarketWs } from "./views";
 
 const NAME: Record<string, string> = { NIFTY: "NIFTY 50", BANKNIFTY: "BANK NIFTY" };
 const nm = (u: string) => NAME[u] ?? u;
@@ -23,13 +25,20 @@ function NA({ children, status = "UNAVAILABLE" }: { children: React.ReactNode; s
    07 Options Intelligence: chain grid, OI wall, gamma concentration, liquidity, PCR history,
    IV skew, premium flow, strike distribution.
    ===================================================================================== */
+/** Option Chain Pro: this session's chains; when there are none, the last available chain (stamped). */
+export function ChainPro({ focus, go }: { focus: string; go: Go }) {
+  const { data: mk } = usePoll<any>("/api/market", 4000);
+  if (mk?.chains?.length) return <MarketWs sub="Option chain" />;
+  return <OptionsWorkspace focus={focus} go={go} />;
+}
+
 export function OptionsWorkspace({ focus, go }: { focus: string; go: Go }) {
   const { data: op } = usePoll<any>(`/api/options/${focus}`, 5000);
   const { data: oh } = usePoll<any>(`/api/options_history/${focus}`, 15000);
   const { data: pc } = usePoll<any>(`/api/pcr/${focus}`, 15000);
   const ch = op?.chains?.[0];
   if (!op) return <Empty>Loading…</Empty>;
-  if (!ch) return <div className="grid two"><NA>No option chain in this session for {nm(focus)}. Replay a recorded or option-history day, or go live.</NA></div>;
+  if (!ch) return <div className="grid two"><NoChain op={op} /></div>;
   const step = ch.strike_step ?? 50;
   const near = ch.rows.filter((x: any) => Math.abs(x.strike - ch.atm) <= 10 * step);
   const dOi: Record<number, any> = Object.fromEntries((oh?.oi_change ?? []).map((r: any) => [r.strike, r]));
@@ -52,6 +61,7 @@ export function OptionsWorkspace({ focus, go }: { focus: string; go: Go }) {
 
   return (
     <div className="g12 ws">
+      <div className="c12"><ChainStamp ch={ch} /></div>
       <Card title={`Option chain · ${nm(focus)} · ${ch.expiry}`} className="c12"
         right={<span className="row"><Badge kind="muted">{ch.provenance}</Badge><span className="small muted">spot {fmt(ch.spot, 2)} · ATM {fmt(ch.atm, 0)}</span>
           <button className="link" onClick={() => go("options", "Option Chain Pro")}>Classic chain</button></span>}>

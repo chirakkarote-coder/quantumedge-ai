@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Reg } from "./glossary";
 import { fmt, get, inr, istTime, post, usePoll } from "./api";
-import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavailable } from "./ui";
+import { Badge, Card, Codes, DataState, Empty, Meter, Prov, Table, Tile, Unavailable, reasonText } from "./ui";
 import { fcQ } from "./band";
 import PriceChart from "./PriceChart";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
@@ -227,18 +227,23 @@ export function PortfolioSummary() {
   );
 }
 
-export function DailyActivity() {
-  const { data: a } = usePoll<any>("/api/activity", 4000);
+export function DailyActivity({ focus }: { focus?: string }) {
+  const { data: a } = usePoll<any>(`/api/activity${focus ? `?underlying=${focus}` : ""}`, 4000);
   if (!a) return <Empty>Loading…</Empty>;
+  const nm = focus ? (focus === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY 50") : "both indices";
   const items = [["Signals generated (5-minute evaluations)", a.signals_generated], ["Strategies evaluated", a.strategies_evaluated], ["Opportunities selected", a.opportunities_selected],
     ["Trades entered", a.trades_entered], ["Trades exited", a.trades_exited], ["Trades rejected (supervisor, entry or risk)", a.trades_rejected], ["NO TRADE decisions", a.no_trade_decisions]] as [string, number][];
+  const reasons = Object.entries(a.no_trade_reasons ?? {}) as [string, number][];
   return (
     <div className="grid two">
-      <Card title="Daily activity" className="span2">
+      <Card title={`Daily activity · ${nm}`} className="span2">
         <div className="tiles seven">{items.map(([l, v]) => <Tile key={l} label={l} value={fmt(v, 0)} />)}</div>
       </Card>
       <Card title="Decision funnel"><Bars valueFmt={(v) => fmt(v, 0)} items={items.map(([label, value]) => ({ label, value }))} /></Card>
       <Card title="Authorisation decisions by type"><Bars valueFmt={(v) => fmt(v, 0)} items={Object.entries(a.by_type).map(([label, value]) => ({ label, value: value as number }))} /></Card>
+      <Card title="Why NO TRADE (most frequent reasons)" className="span2">
+        {!reasons.length ? <Empty>No NO TRADE decisions yet.</Empty> : <Bars valueFmt={(v) => fmt(v, 0)} items={reasons.map(([c, v]) => ({ label: `${reasonText(c)} (${c})`, value: v }))} />}
+      </Card>
     </div>
   );
 }
@@ -383,10 +388,11 @@ export function OptionsPage({ sub, focus }: { sub: string; focus: string }) {
     <div className="row picker">
       {UNDERLYINGS.map((x) => <button key={x} className={u === x ? "" : "ghost"} onClick={() => { setU(x); setEi(0); }}>{x}</button>)}
       {(data?.chains ?? []).length > 1 && <select value={ei} onChange={(e) => setEi(Number(e.target.value))} aria-label="Expiry">{data.chains.map((c: any, i: number) => <option key={c.expiry} value={i}>{c.expiry}</option>)}</select>}
-      {ch && <><span className="muted small">expiry {ch.expiry} · spot {fmt(ch.spot, 1)} · ATM {ch.atm}</span> <DataState ageMs={ch.age_ms} prov={ch.provenance} /></>}
+      {ch && <><span className="muted small">expiry {ch.expiry} · spot {fmt(ch.spot, 1)} · ATM {ch.atm}</span> {ch.last_available
+        ? <span className="stamp"><Badge kind="warn">LAST AVAILABLE</Badge> {ch.as_of} · {ch.source}</span> : <DataState ageMs={ch.age_ms} prov={ch.provenance} />}</>}
     </div>
   );
-  if (!ch) return <>{picker}<Empty>{error ?? "No option chain yet."}</Empty></>;
+  if (!ch) return <>{picker}<Empty>{error ?? `No option chain in this session and none saved earlier${data?.last_status?.error ? ` (DhanHQ: ${data.last_status.error})` : data?.last_status?.fetching ? "; fetching from DhanHQ now" : ""}.`}</Empty></>;
   const R = ch.rows as any[];
   const k = (x: any) => x.strike;
   const spotRef = ch.spot ? [{ x: ch.spot, label: "spot", color: "var(--ink)", dash: false }] : [];

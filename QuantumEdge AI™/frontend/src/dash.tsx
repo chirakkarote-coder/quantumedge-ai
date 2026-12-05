@@ -4,16 +4,56 @@
    source is missing the panel says so (no fabricated numbers). */
 import { fmt, inr, istTime, usePoll } from "./api";
 import { Columns } from "./charts";
-import { Badge, Card, Codes, Empty, Table } from "./ui";
+import { Badge, Card, Codes, Empty, Table, reasonText } from "./ui";
+import { KpiTile, Kpi } from "./ribbon";
 import PriceChart from "./PriceChart";
 import { Go } from "./pages";
-import { IndexHeatmap } from "./heatmap";
+import { IndexHeatmap, cellStyle } from "./heatmap";
 
 const NAME: Record<string, string> = { NIFTY: "NIFTY 50", BANKNIFTY: "BANK NIFTY" };
 const pctText = (v: any, d = 2) => (v == null ? "—" : `${v >= 0 ? "+" : ""}${fmt(v, d)}%`);
 
 function NA({ children }: { children: React.ReactNode }) {
   return <div className="na-box"><Badge kind="muted">UNAVAILABLE</Badge> <span className="small muted">{children}</span></div>;
+}
+
+/** Time stamp and source for option data; "last available" when the session itself has no chain. */
+export function ChainStamp({ ch }: { ch: any }) {
+  if (!ch) return null;
+  return ch.last_available
+    ? <p className="stamp"><Badge kind="warn">LAST AVAILABLE</Badge> {ch.as_of} · {ch.source} · expiry {ch.expiry}</p>
+    : <p className="stamp"><Badge kind={ch.provenance === "REAL" ? "ok" : "synthetic"}>{ch.provenance}</Badge> as of {istTime(ch.captured_ms)} IST · DhanHQ option chain · expiry {ch.expiry}</p>;
+}
+export function NoChain({ op }: { op: any }) {
+  const st = op?.last_status;
+  return <NA>No option chain in this session and none saved from earlier sessions{st?.fetching ? "; fetching the latest chain from DhanHQ now…" : st?.error ? `; DhanHQ fetch: ${st.error}` : "."}</NA>;
+}
+
+/* ---------- KPI panel: tiles from the backend KPI contract (same definitions as the ribbons) ---------- */
+export function KpiPanel({ scope, focus, title, className, go, extra }: { scope: string; focus: string; title: string; className?: string; go?: Go; extra?: React.ReactNode }) {
+  const { data, error } = usePoll<any>(`/api/ribbon?scope=${encodeURIComponent(scope)}&underlying=${focus}`, 4000);
+  const items: Kpi[] = data?.items ?? [];
+  const drill = (d: string) => { const [a, ...b] = d.split(":"); go?.(a, b.join(":")); };
+  return (
+    <Card title={title} className={`${className ?? "c12"} kpanel`}>
+      {error ? <Empty>{error}</Empty> : !items.length ? <Empty>Loading…</Empty> :
+        <div className="kpanel-grid">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={drill} />)}{extra}</div>}
+    </Card>
+  );
+}
+
+/* ---------- AI Market Command Center: the first thing seen ---------- */
+function CommandCenter({ focus, go }: { focus: string; go: Go }) {
+  const { data: sg } = usePoll<any>("/api/strategy", 4000);
+  const sel = (sg?.selections ?? []).find((s: any) => s.underlying === focus);
+  const cands: any[] = sg?.candidates?.[focus] ?? [];
+  const best = cands.find((c) => c.candidate_id === sel?.best) ?? [...cands].filter((c) => c.score != null).sort((a, b) => b.score - a.score)[0];
+  const extra = <>
+    <div className="kpi info-tile"><span className="kl">Suggested strategy</span><span className="kv"><b className="txt">{sel?.decision === "SELECTED" && best ? best.strategy_name : best ? `${best.strategy_name} (not selected)` : "None yet"}</b></span>
+      <span className="ks">{sel?.decision === "SELECTED" ? "selected · paper only" : sel?.no_trade_reasons?.length ? reasonText(sel.no_trade_reasons[0]) : "waiting for the 5-minute decision"}</span></div>
+    <div className="kpi na info-tile"><span className="kl">Probability of success</span><span className="kv"><b>N/A</b></span><span className="ks">NOT COMPUTED · no calibrated win-probability model yet</span></div>
+  </>;
+  return <KpiPanel scope="panel:command" focus={focus} title={`AI Market Command Center · ${NAME[focus] ?? focus}`} className="c12 command" go={go} extra={extra} />;
 }
 
 /* ---------- AI trade signal (from the last strategy decision; paper only) ---------- */
@@ -118,13 +158,14 @@ function Sectors({ go }: { go: Go }) {
 }
 
 /* ---------- compact option chain with OI heat ---------- */
-function ChainMini({ focus, go, ch }: { focus: string; go: Go; ch: any }) {
+function ChainMini({ focus, go, ch, op }: { focus: string; go: Go; ch: any; op?: any }) {
   const rows = ch ? ch.rows.filter((x: any) => Math.abs(x.strike - ch.atm) <= 4 * (ch.strike_step ?? 50)) : [];
   const mx = Math.max(1, ...rows.flatMap((x: any) => [x.ce_oi ?? 0, x.pe_oi ?? 0]));
   const heat = (v: any, side: string) => ({ background: v ? `linear-gradient(to ${side === "ce" ? "left" : "right"}, var(--${side === "ce" ? "pos" : "neg"}-heat) ${v / mx * 100}%, transparent 0)` : undefined });
   return (
     <Card title={`Option chain · ${NAME[focus] ?? focus}`} className="c4" right={<>{ch && <Badge kind="muted">{ch.expiry}</Badge>} <button className="link" onClick={() => go("options", "Option Chain Pro")}>Full chain</button></>}>
-      {!ch ? <NA>No option chain in this session.</NA> : (
+      <ChainStamp ch={ch} />
+      {!ch ? <NoChain op={op} /> : (
         <table className="chainmini">
           <thead><tr><th>Call OI</th><th>Call LTP</th><th>Strike</th><th>Put LTP</th><th>Put OI</th></tr></thead>
           <tbody>{rows.map((x: any) => (
@@ -140,11 +181,12 @@ function ChainMini({ focus, go, ch }: { focus: string; go: Go; ch: any }) {
   );
 }
 
-function OiCard({ focus, ch }: { focus: string; ch: any }) {
+function OiCard({ focus, ch, op }: { focus: string; ch: any; op?: any }) {
   const rows = ch ? ch.rows.filter((x: any) => Math.abs(x.strike - ch.atm) <= 8 * (ch.strike_step ?? 50)) : [];
   return (
     <Card title="Call vs put open interest" className="c4">
-      {!ch ? <NA>No option chain in this session.</NA> : <>
+      <ChainStamp ch={ch} />
+      {!ch ? <NoChain op={op} /> : <>
         <Columns height={190} pair={["Call OI", "Put OI"]} valueFmt={(v) => fmt(v / 1e5, 1) + "L"}
           items={rows.map((x: any) => ({ label: String(x.strike), a: x.ce_oi ?? 0, b: x.pe_oi ?? 0 }))} />
         <p className="small muted">{NAME[focus] ?? focus} {ch.expiry}, ATM {ch.atm}. OI in lakh contracts.</p>
@@ -153,11 +195,12 @@ function OiCard({ focus, ch }: { focus: string; ch: any }) {
   );
 }
 
-function GreeksCard({ ch }: { ch: any }) {
+function GreeksCard({ ch, op }: { ch: any; op?: any }) {
   const a = ch ? ch.rows.find((x: any) => x.strike === ch.atm) ?? {} : {};
   return (
     <Card title="Greeks & IV (ATM)" className="c4">
-      {!ch ? <NA>No option chain.</NA> : <div className="kv small">
+      <ChainStamp ch={ch} />
+      {!ch ? <NoChain op={op} /> : <div className="kv small">
         <div><span>Delta CE / PE</span><b>{fmt(a.ce_delta, 2)} / {fmt(a.pe_delta, 2)}</b></div>
         <div><span>Gamma</span><b>{fmt(a.ce_gamma, 4)}</b></div>
         <div><span>Theta CE / PE</span><b>{fmt(a.ce_theta, 1)} / {fmt(a.pe_theta, 1)}</b></div>
@@ -172,27 +215,10 @@ function GreeksCard({ ch }: { ch: any }) {
   );
 }
 
-function NewsCard({ go }: { go: Go }) {
-  const { data } = usePoll<any>("/api/context/news", 30000);
-  const items = (data?.items ?? []).slice(0, 7);
-  const tk = (t: string) => (/bull/i.test(t) ? "ok" : /bear/i.test(t) ? "bad" : "muted");
-  return (
-    <Card title="News & sentiment" className="c3" right={<button className="link" onClick={() => go("market", "News Intelligence")}>All</button>}>
-      {!items.length ? <NA>No headlines fetched yet (RSS feeds, context only).</NA> : (
-        <ul className="news">{items.map((h: any, i: number) => (
-          <li key={i}><span className="small muted">{h.published_ms ? istTime(h.published_ms).slice(0, 5) : ""}</span>
-            <a href={h.link} target="_blank" rel="noreferrer">{h.title}</a>
-            <Badge kind={tk(h.tone ?? "")}>{(h.tone ?? "").replace(/_/g, " ").toLowerCase() || "neutral"}</Badge></li>))}</ul>
-      )}
-      <p className="small muted">Tone is a fixed keyword list, not a model. Context only.</p>
-    </Card>
-  );
-}
-
 function PortfolioCard({ go }: { go: Go }) {
   const { data: p } = usePoll<any>("/api/portfolio", 5000);
   return (
-    <Card title="Portfolio snapshot · paper" className="c3" right={<button className="link" onClick={() => go("risk", "Portfolio Dashboard")}>Detail</button>}>
+    <Card title="Portfolio snapshot · paper" right={<button className="link" onClick={() => go("risk", "Portfolio Dashboard")}>Detail</button>}>
       {!p ? <Empty>Loading…</Empty> : <>
         <div className="tiles">
           <div><span>Paper capital</span><b>{inr(p.capital)}</b></div>
@@ -209,38 +235,61 @@ function PortfolioCard({ go }: { go: Go }) {
   );
 }
 
-function RiskCard({ go }: { go: Go }) {
-  const { data: p } = usePoll<any>("/api/portfolio", 5000);
-  const bar = (v: any) => <div className="km"><i className={v > 0.8 ? "neg" : v > 0.5 ? "warn" : "pos"} style={{ width: `${Math.min(1, v ?? 0) * 100}%` }} /></div>;
+/** Colour band of a 0–100 strategy score: green > 80, blue 70–80, yellow 50–70, red < 50. */
+export const rankCls = (v: number | null | undefined) => v == null ? "" : v > 80 ? "rank-g" : v >= 70 ? "rank-b" : v >= 50 ? "rank-y" : "rank-r";
+
+/** Why a candidate was not taken: its failed gates in plain words (codes stay visible for audit). */
+export function whyNot(c: any): string[] {
+  const codes = [...new Set<string>([...(c.reasons ?? []), ...Object.values(c.gates ?? {}).filter((g: any) => !g.pass && g.code).map((g: any) => g.code),
+    ...Object.values(c.gates ?? {}).flatMap((g: any) => (!g.pass && Array.isArray(g.failed)) ? g.failed : [])])];
+  return codes;
+}
+
+function Candidates({ go, focus }: { go: Go; focus: string }) {
+  const { data: sg } = usePoll<any>("/api/strategy", 5000);
+  const sel = (sg?.selections ?? []).find((s: any) => s.underlying === focus);
+  const all = [...(sg?.candidates?.[focus] ?? [])].sort((a: any, b: any) => (b.score ?? -1) - (a.score ?? -1)).slice(0, 8);
   return (
-    <Card title="Risk metrics" className="c3" right={<button className="link" onClick={() => go("risk", "Risk Limits")}>Limits</button>}>
-      {!p ? <Empty>Loading…</Empty> : <div className="kv small">
-        <div><span>Daily loss limit used</span><b>{p.daily_loss_used == null ? "—" : `${fmt(p.daily_loss_used * 100, 0)}%`}</b></div>{bar(p.daily_loss_used)}
-        <div><span>Premium-at-risk cap used</span><b>{p.premium_at_risk_used == null ? "—" : `${fmt(p.premium_at_risk_used * 100, 0)}%`}</b></div>{bar(p.premium_at_risk_used)}
-        <div><span>Open risk</span><b>{inr(p.open_risk)}</b></div>
-        <div><span>Daily / per-trade limit</span><b>{inr(p.limits?.daily)} / {inr(p.limits?.R_trade)}</b></div>
-        <div><span>VaR / CVaR</span><b className="muted">Not computed</b></div>
-      </div>}
+    <Card title={`Strategy ranking · ${NAME[focus] ?? focus}`} className="c4" right={<button className="link" onClick={() => go("strategy", "Strategy Comparison")}>View all</button>}>
+      {sel && <p className="stamp">Decision at {istTime(sel.ts_ms)} IST · {String(sel.decision).replace(/_/g, " ")}</p>}
+      {!all.length ? <Empty>No candidates at the last decision{sel?.no_trade_reasons?.length ? `: ${sel.no_trade_reasons.map(reasonText).join("; ")}` : "."}</Empty> : (
+        <ul className="cands">{all.map((c: any) => {
+          const why = whyNot(c);
+          return (
+            <li key={c.candidate_id}>
+              <span className={`dot ${c.direction > 0 ? "pos" : "neg"}`} />
+              <span className="nm">{c.strategy_id} {c.strategy_name}</span>
+              <b className={`rank ${rankCls(c.score)}`} title="Strategy score 0–100: green above 80, blue 70–80, yellow 50–70, red below 50">{c.score == null ? "—" : fmt(c.score, 0)}</b>
+              <Badge kind={c.state === "SELECTED" ? "ok" : /REJECTED/.test(c.state) ? "bad" : "info"}>{c.state.replace(/_/g, " ")}</Badge>
+              {(/REJECTED/.test(c.state) || (c.state !== "SELECTED" && why.length)) ? <span className="why" title={why.map((x) => `${reasonText(x)} (${x})`).join("\n")}>Why: {why.length ? why.slice(0, 3).map((x) => `${reasonText(x)} (${x})`).join("; ") + (why.length > 3 ? `; +${why.length - 3} more (hover)` : "") : c.state === "RISK_REJECTED" ? "Risk check refused the trade" : "No failed gate recorded"}</span> : null}
+            </li>);
+        })}</ul>
+      )}
+      <p className="small muted">Score 0–100 from the strategy engine (not a probability). Rejected candidates show the gate that stopped them.</p>
     </Card>
   );
 }
 
-function Candidates({ go }: { go: Go }) {
-  const { data: sg } = usePoll<any>("/api/strategy", 5000);
-  const all = ["NIFTY", "BANKNIFTY"].flatMap((u) => (sg?.candidates?.[u] ?? []).map((c: any) => ({ ...c, u })))
-    .sort((a: any, b: any) => (b.score ?? -1) - (a.score ?? -1)).slice(0, 6);
+/* ---------- AI news summary (keyword tone, not a model) ---------- */
+function NewsSummary({ go }: { go: Go }) {
+  const { data } = usePoll<any>("/api/context/news", 30000);
+  const items: any[] = data?.items ?? [];
+  const recent = items.slice(0, 40);
+  const bull = recent.filter((h) => (h.tone_score ?? 0) > 0), bear = recent.filter((h) => (h.tone_score ?? 0) < 0);
+  const net = recent.length ? (bull.length - bear.length) / recent.length : null;
+  const word = net == null ? "no headlines" : net > 0.15 ? "leaning bullish" : net < -0.15 ? "leaning bearish" : "mixed / neutral";
   return (
-    <Card title="AI strategy candidates" className="c3" right={<button className="link" onClick={() => go("strategy", "Strategy Comparison")}>View all</button>}>
-      {!all.length ? <Empty>No candidates at the last decision.</Empty> : (
-        <ul className="cands">{all.map((c: any) => (
-          <li key={c.candidate_id}>
-            <span className={`dot ${c.direction > 0 ? "pos" : "neg"}`} />
-            <span className="nm">{c.strategy_id} {c.strategy_name} <span className="muted small">({c.u === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY"})</span></span>
-            <b>{c.score == null ? "—" : fmt(c.score, 0)}</b>
-            <Badge kind={c.state === "SELECTED" ? "ok" : c.state === "REJECTED" ? "bad" : "info"}>{c.state.replace(/_/g, " ")}</Badge>
-          </li>))}</ul>
-      )}
-      <p className="small muted">Score 0–100 from the strategy engine; rejected candidates list their failed gates in Strategy Center.</p>
+    <Card title="News summary" className="c4" right={<button className="link" onClick={() => go("market", "News Intelligence")}>All news</button>}>
+      {!recent.length ? <NA>No headlines fetched yet (RSS feeds, context only).</NA> : <>
+        <p className="heat-sum" style={cellStyle(net == null ? null : Math.max(-1, Math.min(1, net * 2)), "dir")}>
+          Headlines are {word}: {bull.length} with bullish words, {bear.length} bearish, {recent.length - bull.length - bear.length} neutral of the latest {recent.length}.</p>
+        <p className="stamp">Latest {items[0]?.published_ms ? `${istTime(items[0].published_ms)} IST` : ""} · source: RSS feeds (links only)</p>
+        <ul className="news">{[...bull.slice(0, 2), ...bear.slice(0, 2)].map((h: any, i: number) => (
+          <li key={i}><span className="small muted">{h.published_ms ? istTime(h.published_ms).slice(0, 5) : ""}</span>
+            <a href={h.link} target="_blank" rel="noreferrer">{h.title}</a>
+            <Badge kind={(h.tone_score ?? 0) > 0 ? "ok" : "bad"}>{(h.tone ?? "").toLowerCase()}</Badge></li>))}</ul>
+      </>}
+      <p className="small muted">A keyword summary (fixed word list), not an AI model. Context only, never a decision input.</p>
     </Card>
   );
 }
@@ -262,28 +311,45 @@ function Watchlist() {
   );
 }
 
-export function ExecDashboard({ st, focus, go }: { st: any; focus: string; go: Go }) {
-  const { data: rg } = usePoll<any>("/api/regime", 4000);
+function OptionRow({ focus, go }: { focus: string; go: Go }) {
   const { data: op } = usePoll<any>(`/api/options/${focus}`, 5000);
-  if (!st?.platform) return <Empty>Waiting for a session. Use “Session” in the header to replay a past day or go live.</Empty>;
   const ch = op?.chains?.[0];
-  return (
-    <div className="g12 dash">
-      <Card title={`${NAME[focus] ?? focus} · price, indicators and ORACLE`} className="c6 anchor" right={<button className="link" onClick={() => go("charts", "Chart Workspace")}>Chart workspace</button>}>
-        <PriceChart underlying={focus} forecasts={rg?.forecasts?.[focus]} />
-      </Card>
-      <SignalCard focus={focus} go={go} />
-      <div className="c3 stack"><BreadthGauge go={go} /><Sectors go={go} /><Watchlist /></div>
+  return <div className="g12 dash v2">
+    <KpiPanel scope="panel:options" focus={focus} title={`Options intelligence center · ${NAME[focus] ?? focus}`} go={go} />
+    <ChainMini focus={focus} go={go} ch={ch} op={op} />
+    <OiCard focus={focus} ch={ch} op={op} />
+    <GreeksCard ch={ch} op={op} />
+  </div>;
+}
 
-      <IndexHeatmap focus={focus} n={12} />
-      <ChainMini focus={focus} go={go} ch={ch} />
-      <OiCard focus={focus} ch={ch} />
-      <GreeksCard ch={ch} />
+function ChartRow({ focus, go }: { focus: string; go: Go }) {
+  const { data: rg } = usePoll<any>("/api/regime", 4000);
+  return <div className="g12 dash v2">
+    <Card title={`${NAME[focus] ?? focus} · price, indicators and ORACLE`} className="c6 anchor" right={<button className="link" onClick={() => go("charts", "Chart Workspace")}>Chart workspace</button>}>
+      <PriceChart underlying={focus} forecasts={rg?.forecasts?.[focus]} />
+    </Card>
+    <SignalCard focus={focus} go={go} />
+    <div className="c3 stack"><BreadthGauge go={go} /><Sectors go={go} /></div>
+  </div>;
+}
 
-      <NewsCard go={go} />
-      <PortfolioCard go={go} />
-      <RiskCard go={go} />
-      <Candidates go={go} />
-    </div>
-  );
+/** The Executive Overview as rows (V2 layers). In the NIFTY | BANK NIFTY layout each row is placed in the same grid
+ *  row on both sides, so the two columns stay aligned block by block. */
+export function execRows({ st, focus, go }: { st: any; focus: string; go: Go }): React.ReactNode[] {
+  if (!st?.platform) return [<Empty key="w">Waiting for a session. Use “Session” in the header to replay a past day or go live.</Empty>];
+  const g = (k: string, ...xs: React.ReactNode[]) => <div key={k} className="g12 dash v2">{xs}</div>;
+  return [
+    g("cmd", <CommandCenter key="c" focus={focus} go={go} />),                                   // executive layer
+    <ChartRow key="chart" focus={focus} go={go} />,                                               // decision layer
+    g("intel", <KpiPanel key="k" scope="panel:intel" focus={focus} title="Market intelligence" go={go} />),
+    g("heat", <IndexHeatmap key="h" focus={focus} n={12} />),                                     // analytics layer
+    <OptionRow key="opt" focus={focus} go={go} />,
+    g("risk", <KpiPanel key="r" scope="panel:risk" focus={focus} title="Risk center (paper)" go={go} className="c12 riskc" />),
+    g("exec", <Candidates key="c" go={go} focus={focus} />, <NewsSummary key="n" go={go} />,      // execution layer
+      <div key="p" className="c4 stack"><PortfolioCard go={go} /><Watchlist /></div>),
+  ];
+}
+
+export function ExecDashboard(c: { st: any; focus: string; go: Go }) {
+  return <div className="stack">{execRows(c)}</div>;
 }

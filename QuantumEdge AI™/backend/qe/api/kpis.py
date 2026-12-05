@@ -36,6 +36,16 @@ def _f(x: Any, nd: int = 1) -> str:
     return f"{x:,.{nd}f}"
 
 
+def _big(x: float | None) -> str:
+    if x is None:
+        return "—"
+    a = abs(x)
+    for d, sfx in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if a >= d:
+            return f"{x / d:+.1f}{sfx}"
+    return f"{x:+.1f}" if a < 100 else f"{x:+.0f}"
+
+
 def _tone(x: float | None, eps: float = 0.0) -> str:
     if x is None:
         return "muted"
@@ -46,8 +56,11 @@ class KpiContext:
     """Lazily computes the KPIs a ribbon asks for, from one platform snapshot."""
 
     def __init__(self, p: Any, info: dict, u: str, breadth: Callable[[], dict] | None = None,
-                 backtest: Callable[[], dict | None] | None = None, context: Callable[[], dict] | None = None) -> None:
+                 backtest: Callable[[], dict | None] | None = None, context: Callable[[], dict] | None = None,
+                 last_chain: Callable[[str], dict | None] | None = None,
+                 news: Callable[[], dict] | None = None) -> None:
         self.p, self.info, self.u = p, info or {}, u
+        self._last_chain, self._news = last_chain, news
         self.now = getattr(p, "now_ms", 0) or 0
         self._breadth, self._backtest, self._context = breadth, backtest, context
         self.live = self.info.get("mode") == "live"
@@ -215,7 +228,13 @@ class KpiContext:
         c = self.feat()
         s = c.get("liquidity_state")
         if not s or str(s).upper() in ("UNKNOWN", "UNAVAILABLE"):
-            return _na("liquidity", "Liquidity", "No option chain in this session")
+            ch = self.chain()
+            m = (ch or {}).get("median_spread_pct")
+            if m is None:
+                return self._no_chain("liquidity", "Liquidity")
+            return self._ck("liquidity", "Liquidity", f"{m:.2f}", unit="% spread", status="DERIVED",
+                            tone="pos" if m < 1 else "warn" if m < 3 else "neg", sub="median bid–ask spread",
+                            hint="Median bid–ask spread of the chain's contracts.")
         return _k("liquidity", "Liquidity", str(s).title(), status="DERIVED",
                   tone="pos" if s in ("GOOD", "NORMAL") else "warn", hint="Bid–ask spread and depth of tradeable contracts.")
 
@@ -240,64 +259,107 @@ class KpiContext:
                   tone="pos" if 0.75 <= h["coverage_80"] <= 0.85 else "warn",
                   hint="Mean absolute error of the P50 against what happened, today's forecasts.")
 
+    # ---- options: this session's chain, else the last real chain found (stamped), never a made-up one ----
+    def chain(self) -> dict | None:
+        if "_chain" not in self.__dict__:
+            v = None
+            exps = sorted(e for (uu, e) in self.p.cvmd.chains if uu == self.u)
+            if exps:
+                from . import views
+                v = views.options_analytics(self.p.cvmd.chains[(self.u, exps[0])], self.now)
+            elif self._last_chain:
+                try:
+                    v = self._last_chain(self.u)
+                except Exception:  # noqa: BLE001
+                    v = None
+            self._chain = v
+        return self._chain
+
+    def _ck(self, key: str, label: str, value: Any, **kw: Any) -> dict[str, Any]:
+        v = self.chain() or {}
+        if v.get("last_available"):
+            kw["sub"] = (kw.get("sub") + " · " if kw.get("sub") else "") + f"last available {v.get('as_of', '')}"
+            kw["hint"] = (kw.get("hint", "") + f" Source: {v.get('source')}.").strip()
+            kw.setdefault("ts", v.get("as_of_ms"))
+        else:
+            kw.setdefault("ts", v.get("captured_ms"))
+        k = _k(key, label, value, **kw)
+        k["as_of_ms"] = v.get("as_of_ms") or v.get("captured_ms")
+        k["last_available"] = bool(v.get("last_available"))
+        return k
+
+    def _no_chain(self, key: str, label: str, drill: str | None = None) -> dict[str, Any]:
+        return _na(key, label, "No option chain in this session, none saved from earlier sessions, and no DhanHQ "
+                   "token to fetch one", drill=drill)
+
     def k_pcr(self) -> dict[str, Any]:
-        c = self.feat()
-        if c.get("pcr") is None:
-            return _na("pcr", "PCR (OI)", "No option chain in this session", drill="options:PCR Analytics")
-        v = c["pcr"]
-        return _k("pcr", "PCR (OI)", f"{v:.2f}", status="REAL", tone="pos" if v > 1.1 else "neg" if v < 0.8 else "",
-                  sub="put OI ÷ call OI", hint="Put/call open-interest ratio of the nearest tradeable expiry.",
-                  drill="options:PCR Analytics")
+        c = self.chain()
+        if not c or c.get("pcr_oi") is None:
+            return self._no_chain("pcr", "PCR (OI)", "options:PCR Analytics")
+        v = c["pcr_oi"]
+        return self._ck("pcr", "PCR (OI)", f"{v:.2f}", status="REAL", tone="pos" if v > 1.1 else "neg" if v < 0.8 else "",
+                        sub="put OI ÷ call OI", hint="Put/call open-interest ratio of the nearest expiry.",
+                        drill="options:PCR Analytics")
 
     def k_max_pain(self) -> dict[str, Any]:
-        c = self.feat()
-        if c.get("max_pain") is None:
-            return _na("max_pain", "Max pain", "No option chain in this session", drill="options:Max Pain")
-        d = (c.get("close") or 0) - c["max_pain"] if c.get("close") else None
-        return _k("max_pain", "Max pain", _f(c["max_pain"], 0), status="DERIVED",
-                  sub=(f"spot {d:+,.0f} pts away" if d is not None else None), drill="options:Max Pain",
-                  hint="Strike where option writers' total payout at expiry is lowest (from chain OI).")
+        c = self.chain()
+        if not c or c.get("max_pain") is None:
+            return self._no_chain("max_pain", "Max pain", "options:Max Pain")
+        d = (c.get("spot") or 0) - c["max_pain"] if c.get("spot") else None
+        return self._ck("max_pain", "Max pain", _f(c["max_pain"], 0), status="DERIVED",
+                        sub=(f"spot {d:+,.0f} pts away" if d is not None else None), drill="options:Max Pain",
+                        hint="Strike where option writers' total payout at expiry is lowest (from chain OI).")
 
     def k_atm_iv(self) -> dict[str, Any]:
-        c = self.feat()
-        if c.get("atm_iv") is None:
-            return _na("atm_iv", "ATM IV", "No option IV in this session", drill="options:IV Analytics")
-        return _k("atm_iv", "ATM IV", f"{c['atm_iv']:.1f}", unit="%", status="REAL", sub=f"strike {_f(c.get('atm_strike'), 0)}",
-                  hint="Average of ATM call and put implied volatility.", drill="options:IV Analytics")
+        c = self.chain()
+        if not c or c.get("atm_iv") is None:
+            return self._no_chain("atm_iv", "ATM IV", "options:IV Analytics")
+        return self._ck("atm_iv", "ATM IV", f"{c['atm_iv']:.1f}", unit="%", status="REAL", sub=f"strike {_f(c.get('atm'), 0)}",
+                        hint="Average of ATM call and put implied volatility.", drill="options:IV Analytics")
 
     def k_expected_move(self) -> dict[str, Any]:
-        c = self.feat()
-        s = c.get("straddle")
+        c = self.chain()
+        s = (c or {}).get("atm_straddle")
         if s is None:
-            return _na("expected_move", "Expected move", "Needs ATM call and put bid/ask")
-        pct = s / c["close"] * 100 if c.get("close") else None
-        return _k("expected_move", "Expected move", f"±{_f(s, 0)}", unit="pts", status="DERIVED",
-                  sub=(f"±{pct:.2f}% to expiry" if pct else None),
-                  hint="ATM straddle mid: the market-implied move to expiry (rough, not a probability band).")
+            return self._no_chain("expected_move", "Expected move")
+        pct = s / c["spot"] * 100 if c.get("spot") else None
+        return self._ck("expected_move", "Expected move", f"±{_f(s, 0)}", unit="pts", status="DERIVED",
+                        sub=(f"±{pct:.2f}% to expiry" if pct else None),
+                        hint="ATM straddle: the market-implied move to expiry (rough, not a probability band).")
 
     def k_iv_rank(self) -> dict[str, Any]:
         return _na("iv_rank", "IV rank", "Needs a year of daily ATM IV; DhanHQ history gives IV per day only from "
                    "option-history days built so far", "NOT COMPUTED", drill="options:IV Analytics")
 
+    def _expo(self, key: str, label: str, unit_hint: str) -> dict[str, Any]:
+        c = self.chain()
+        e = ((c or {}).get("exposures") or {}).get(key)
+        if not e:
+            return _na(key, label, "Needs a chain with Greeks and open interest", drill="options:Greeks Dashboard")
+        n = e["net"]
+        return self._ck(key, label, _big(n), status="ESTIMATED", tone=_tone(n),
+                        sub=f"call {_big(e['call'])} · put {_big(e['put'])}", raw=n, drill="options:Greeks Dashboard",
+                        hint=f"{unit_hint} {c['exposures'].get('note', '')}")
+
     def k_gex(self) -> dict[str, Any]:
-        return _na("gex", "Gamma exposure", "Not shown: dealer positioning is unknown, so a GEX sign would be an "
-                   "assumption (spec 3.1 note)", "NOT COMPUTED")
+        return self._expo("gex", "GEX", "Gamma x OI x spot² x 1%: delta-notional change for a 1% move.")
+
+    def k_dex(self) -> dict[str, Any]:
+        return self._expo("dex", "DEX", "Delta x OI x spot: delta notional of open interest.")
+
+    def k_vex(self) -> dict[str, Any]:
+        return self._expo("vex", "VEX", "Vega x OI: premium change for one IV point.")
 
     def k_oi_conc(self) -> dict[str, Any]:
-        u = self.u
-        exps = [e for (uu, e) in self.p.cvmd.chains if uu == u]
-        if not exps:
-            return _na("oi_conc", "OI concentration", "No option chain in this session", drill="options:OI Analytics")
-        ch = self.p.cvmd.chains[(u, sorted(exps)[0])]
-        rows = [r for r in ch.rows if r.oi]
-        tot = sum(r.oi for r in rows)
-        if not tot:
-            return _na("oi_conc", "OI concentration", "Chain has no OI")
-        ce = max((r for r in rows if r.kind == "CE"), key=lambda r: r.oi, default=None)
-        pe = max((r for r in rows if r.kind == "PE"), key=lambda r: r.oi, default=None)
-        return _k("oi_conc", "OI walls", f"{_f(pe.strike if pe else None, 0)} / {_f(ce.strike if ce else None, 0)}",
-                  status="REAL", sub="max put OI / max call OI", ts=ch.captured_ms, drill="options:OI Analytics",
-                  hint="Strikes with the largest put and call open interest (support / resistance zones).")
+        c = self.chain()
+        rows = [r for r in (c or {}).get("rows", []) if r.get("ce_oi") or r.get("pe_oi")]
+        if not rows:
+            return self._no_chain("oi_conc", "OI walls", "options:OI Analytics")
+        ce = max(rows, key=lambda r: r.get("ce_oi") or 0)
+        pe = max(rows, key=lambda r: r.get("pe_oi") or 0)
+        return self._ck("oi_conc", "OI walls", f"{_f(pe['strike'], 0)} / {_f(ce['strike'], 0)}", status="REAL",
+                        sub="max put OI / max call OI", drill="options:OI Analytics",
+                        hint="Strikes with the largest put and call open interest (support / resistance zones).")
 
     def k_breadth(self) -> dict[str, Any]:
         b = (self._breadth() if self._breadth else {}) or {}
@@ -421,6 +483,29 @@ class KpiContext:
                   tone="pos" if rt["ok"] else "warn", sub=f"median · max {f['max_quote_age_ms'] / 1000:.1f} s · n {f['n']}",
                   hint="Age of the quote each paper fill used: evidence fills are real-time.", drill="trading:Execution Analytics")
 
+    def k_margin(self) -> dict[str, Any]:
+        b = self.p.risk.book
+        prem = sum(o.premium_at_risk for o in b.open.values())
+        cap = b.capital if hasattr(b, "capital") else self._book().get("capital")
+        u = prem / cap if cap else None
+        return _k("margin", "Capital used", f"{u:.0%}" if u is not None else "—", status="DERIVED", meter=u,
+                  tone="pos" if (u or 0) < 0.3 else "warn" if (u or 0) < 0.6 else "neg",
+                  sub=f"₹{prem:,.0f} premium (paper)", drill="risk:Portfolio Dashboard",
+                  hint="Paper trades buy options only, so there is no exchange margin: this is premium paid on open "
+                       "positions as a share of paper capital.")
+
+    def k_sentiment(self) -> dict[str, Any]:
+        items = ((self._news() if self._news else {}) or {}).get("items") or []
+        sc = [i.get("tone_score") or 0 for i in items[:40]]
+        if not sc:
+            return _na("sentiment", "News tone", "No headlines fetched yet (RSS, context only)", drill="market:News Intelligence")
+        bull, bear = sum(1 for x in sc if x > 0), sum(1 for x in sc if x < 0)
+        net = (bull - bear) / len(sc)
+        word = "Bullish" if net > 0.15 else "Bearish" if net < -0.15 else "Neutral"
+        return _k("sentiment", "News tone", word, status="DERIVED", tone=_tone(net, 0.15), meter=(net + 1) / 2,
+                  sub=f"{bull} up · {bear} down of {len(sc)}", drill="market:News Intelligence",
+                  hint="Keyword tone of the latest headlines (fixed word list, not a model). Context only.")
+
     def k_capital(self) -> dict[str, Any]:
         b = self._book()
         return _k("capital", "Paper capital", f"₹{b['capital']:,.0f}", status="STATIC", hint="Configured paper capital.")
@@ -521,14 +606,14 @@ def _extra(p: Any) -> list[dict]:
 
 
 # ---------------------------------------------------------------------- ribbons
-GLOBAL = ["px:NIFTY", "px:BANKNIFTY", "px:FINNIFTY", "px:MIDCPNIFTY", "vix", "regime", "regime_score", "transition",
-          "oracle", "confidence", "pcr", "breadth", "risk", "paper_pnl", "open_pos", "data", "system"]
+GLOBAL = ["px:NIFTY", "px:BANKNIFTY", "px:FINNIFTY", "px:MIDCPNIFTY", "vix", "pcr", "max_pain", "gex", "dex", "vex",
+          "regime_score", "risk", "paper_pnl", "margin", "sentiment", "regime", "confidence", "breadth", "data", "system"]
 
 TAB = {
     "dashboard": ["trend", "breadth", "vol_state", "liquidity", "regime", "transition", "oracle", "confidence", "risk", "paper_pnl"],
     "market": ["trend", "vwap", "breadth", "vix", "liquidity", "global", "regime", "vol_state"],
     "ai": ["confidence", "oracle", "regime", "transition", "regime_score", "eligibility", "risk", "forecast_error", "coverage"],
-    "options": ["pcr", "max_pain", "atm_iv", "iv_rank", "expected_move", "oi_conc", "gex", "liquidity"],
+    "options": ["pcr", "max_pain", "atm_iv", "iv_rank", "expected_move", "oi_conc", "gex", "dex", "vex", "liquidity"],
     "strategy": ["eligibility", "regime", "confidence", "risk", "trades", "win_rate", "expectancy", "pf"],
     "trading": ["paper_pnl", "open_pos", "exposure", "risk_util", "eligibility", "win_rate", "exec_quality", "risk"],
     "risk": ["capital", "paper_pnl", "risk_util", "exposure", "open_pos", "drawdown", "risk", "system"],
@@ -566,9 +651,20 @@ SUB: list[tuple[str, list[str]]] = [
 ]
 
 
+# Dashboard panels (Executive Overview, V2 layout): the same KPI definitions, grouped per panel.
+PANEL = {
+    "command": ["regime_score", "regime", "confidence", "eligibility", "oracle", "risk"],
+    "intel": ["trend", "breadth", "sentiment", "liquidity", "vol_state", "vix", "global", "transition"],
+    "options": ["pcr", "max_pain", "atm_iv", "expected_move", "oi_conc", "gex", "dex", "vex", "iv_rank", "liquidity"],
+    "risk": ["risk", "risk_util", "exposure", "margin", "paper_pnl", "open_pos", "capital", "data"],
+}
+
+
 def ribbon_keys(scope: str, u: str) -> list[str]:
     if scope == "global":
         keys = GLOBAL
+    elif scope.startswith("panel:"):
+        keys = PANEL.get(scope[6:], [])
     elif scope.startswith("tab:"):
         keys = TAB.get(scope[4:], [])
     elif scope.startswith("sub:"):

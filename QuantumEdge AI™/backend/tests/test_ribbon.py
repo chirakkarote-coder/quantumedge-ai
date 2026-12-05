@@ -54,3 +54,26 @@ def test_stale_flag_only_in_live_mode(plat):
     assert live.stale(plat.now_ms - K.STALE_MS - 1) is True
     assert live.stale(plat.now_ms) is False
     assert K.KpiContext(plat, {"mode": "replay"}, "NIFTY").stale(1) is False
+
+
+def test_dashboard_panels_and_new_kpis(plat):
+    for name in K.PANEL:
+        r = K.ribbon(plat, {"mode": "simulate"}, f"panel:{name}", "BANKNIFTY")
+        assert r["items"] and all(it["status"] in STATUSES for it in r["items"])
+    by = {i["key"]: i for i in K.ribbon(plat, {"mode": "simulate"}, "panel:options", "NIFTY")["items"]}
+    assert by["gex"]["status"] in ("ESTIMATED", "UNAVAILABLE")          # never shown as REAL: dealer side is assumed
+    assert by["iv_rank"]["status"] == "NOT COMPUTED"
+    ctx = K.KpiContext(plat, {}, "NIFTY", news=lambda: {"items": [{"tone_score": 1}, {"tone_score": -1}, {"tone_score": 2}]})
+    assert ctx.get("sentiment")["value"] == "Bullish" and ctx.get("margin")["status"] == "DERIVED"
+
+
+def test_last_available_chain_is_used_and_stamped(plat):
+    class P:                       # a platform view with no option chain in the session
+        def __getattr__(self, k):
+            return getattr(plat, k)
+    p = P()
+    p.cvmd = type("C", (), {"chains": {}})()
+    v = {"pcr_oi": 0.91, "last_available": True, "as_of_ms": 1, "as_of": "04 Dec 2026 15:29:59 IST", "source": "DhanHQ option chain API"}
+    k = K.KpiContext(p, {}, "NIFTY", last_chain=lambda u: v).get("pcr")
+    assert k["value"] == "0.91" and k["last_available"] is True and "last available 04 Dec" in k["sub"]
+    assert K.KpiContext(p, {}, "NIFTY").get("pcr")["status"] == "UNAVAILABLE"

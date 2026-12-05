@@ -12,12 +12,24 @@ export function Prov({ p, stale }: { p?: string; stale?: boolean }) {
   return <Badge kind={stale ? "muted" : PROV[p] ?? "muted"} title={stale ? "STALE" : p}>{stale ? `${p} · STALE` : p}</Badge>;
 }
 
-export function Card({ title, right, children, className }: { title: React.ReactNode; right?: React.ReactNode; children: React.ReactNode; className?: string }) {
+/** Every card can pop out to a full-page view (⤢) and back (Esc or ✕). */
+export function Card({ title, right, children, className, noPop }: { title: React.ReactNode; right?: React.ReactNode; children: React.ReactNode; className?: string; noPop?: boolean }) {
+  const [full, setFull] = React.useState(false);
+  React.useEffect(() => {
+    if (!full) return;
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
+    window.addEventListener("keydown", k);
+    document.body.classList.add("has-popout");
+    return () => { window.removeEventListener("keydown", k); document.body.classList.remove("has-popout"); };
+  }, [full]);
   return (
-    <section className={`card ${className ?? ""}`}>
-      <header><h3>{title}</h3>{right}</header>
-      <div className="card-body">{children}</div>
-    </section>
+    <>
+      {full && <div className="popout-bg" onClick={() => setFull(false)} />}
+      <section className={`card ${className ?? ""} ${full ? "popped" : ""}`}>
+        <header><h3>{title}</h3>{right}{!noPop && <button className="ghost xs popbtn" onClick={() => setFull(!full)} title={full ? "Back to the page (Esc)" : "Pop out to full page"} aria-label={full ? "Close full page" : "Pop out to full page"}>{full ? "✕" : "⤢"}</button>}</header>
+        <div className="card-body">{children}</div>
+      </section>
+    </>
   );
 }
 

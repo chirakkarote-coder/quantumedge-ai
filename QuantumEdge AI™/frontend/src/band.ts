@@ -9,9 +9,11 @@ export class Band implements ISeriesPrimitive<Time> {
   private series: ISeriesApi<any> | null = null;
   private req: (() => void) | null = null;
   private pts: BandPt[] = [];
+  private visible = true;
   /** color: fill; color2: fill where lo > hi (for an Ichimoku cloud, span A below span B). */
   constructor(private color: string, private color2?: string) {}
 
+  setVisible(v: boolean) { this.visible = v; this.req?.(); }
   setData(pts: BandPt[]) { this.pts = pts.filter((p) => p.lo != null && p.hi != null && isFinite(p.lo) && isFinite(p.hi)); this.req?.(); }
   attached(p: SeriesAttachedParameter<Time>) { this.chart = p.chart as any; this.series = p.series; this.req = p.requestUpdate; }
   detached() { this.chart = null; this.series = null; this.req = null; }
@@ -22,7 +24,7 @@ export class Band implements ISeriesPrimitive<Time> {
       renderer: () => ({
         draw: (target: any) => {
           const c = this.chart, s = this.series;
-          if (!c || !s || this.pts.length < 2) return;
+          if (!c || !s || !this.visible || this.pts.length < 2) return;
           const ts = c.timeScale();
           const xy = this.pts.map((p) => ({ x: ts.timeToCoordinate(p.time), a: s.priceToCoordinate(p.hi), b: s.priceToCoordinate(p.lo), up: p.hi >= p.lo }))
             .filter((q) => q.x != null && q.a != null && q.b != null) as { x: number; a: number; b: number; up: boolean }[];

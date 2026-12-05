@@ -21,6 +21,28 @@ export function IntervalPicker({ value, onChange }: { value: number; onChange: (
   );
 }
 
+/** Indicators the person can switch on or off (one, several or all); kept per browser. */
+export const IND_OPTS: [string, string][] = [["ema20", "EMA 20"], ["ema50", "EMA 50"], ["vwap", "VWAP"], ["bb", "Bollinger 20,2"],
+  ["oracle", "ORACLE band"], ["vol", "Volume"], ["rsi", "RSI 14"], ["macd", "MACD"], ["adx", "ADX / DI"]];
+const IND_ALL = IND_OPTS.map((x) => x[0]);
+function loadInd(): string[] {
+  try { const v = JSON.parse(localStorage.getItem("qe.chartInd") ?? "null"); return Array.isArray(v) ? v.filter((x) => IND_ALL.includes(x)) : IND_ALL; } catch { return IND_ALL; }
+}
+
+export function IndicatorPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const flip = (k: string) => onChange(value.includes(k) ? value.filter((x) => x !== k) : [...value, k]);
+  return (
+    <div className="indpick">
+      <button className="ghost xs" aria-expanded={open} onClick={() => setOpen(!open)}>Indicators ({value.length}/{IND_ALL.length}) ▾</button>
+      {open && <div className="indpick-menu" role="group" aria-label="Indicators shown">
+        <div className="row"><button className="ghost xs" onClick={() => onChange(IND_ALL)}>All</button><button className="ghost xs" onClick={() => onChange([])}>Price only</button></div>
+        {IND_OPTS.map(([k, l]) => <label key={k}><input type="checkbox" checked={value.includes(k)} onChange={() => flip(k)} /> {l}</label>)}
+      </div>}
+    </div>
+  );
+}
+
 const IST_OFFSET_S = 19800; // render exchange time (IST) on the axis
 const T = (ms: number) => (ms / 1000 + IST_OFFSET_S) as UTCTimestamp;
 
@@ -43,6 +65,8 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
   const [fcCal, setFcCal] = useState<boolean | null>(null);
   const [last, setLast] = useState<any>(null);
   const [iv, setIvState] = useState<number>(loadIv);
+  const [ind, setIndState] = useState<string[]>(loadInd);
+  const setInd = (v: string[]) => { setIndState(v); try { localStorage.setItem("qe.chartInd", JSON.stringify(v)); } catch { /* */ } };
   const [info, setInfo] = useState<{ n: number; asOf?: number; first?: number; lastT?: number }>({ n: 0 });
   const setIv = (s: number) => { setIvState(s); try { localStorage.setItem("qe.chartInterval", String(s)); } catch { /* */ } };
   const cw = useChartWindow();
@@ -126,6 +150,17 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
   }, [underlying, iv]);
 
   useEffect(() => {
+    const on = (k: string) => ind.includes(k);
+    const vis = (keys: string[], v: boolean) => keys.forEach((k) => S.current[k]?.applyOptions({ visible: v }));
+    vis(["ema20"], on("ema20")); vis(["ema50"], on("ema50")); vis(["vwap"], on("vwap")); vis(["bbu", "bbl"], on("bb"));
+    vis(["vol"], on("vol")); vis(["rsi"], on("rsi")); vis(["mh", "macd", "sig"], on("macd")); vis(["adx", "dip", "dim"], on("adx"));
+    fc.current.forEach((x) => x.applyOptions({ visible: on("oracle") }));
+    bands.current.bb?.setVisible(on("bb")); bands.current.fc?.setVisible(on("oracle")); bands.current.fc50?.setVisible(on("oracle"));
+    const panes = chart.current?.panes() ?? [];
+    (["vol", "rsi", "macd", "adx"] as const).forEach((k, i) => panes[i + 1]?.setHeight(on(k) ? (k === "vol" ? 70 : 80) : 1));
+  }, [ind]);
+
+  useEffect(() => {
     if (!forecasts?.length || !fc.current.length) return;
     const raw = forecasts.filter((f) => f.horizon !== "close" && f.horizon_min <= FC_CHART_MAX_MIN).sort((a, b) => a.horizon_min - b.horizon_min);
     if (!raw.length) return;
@@ -144,6 +179,7 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
     <>
       <div className="chart-bar">
         <IntervalPicker value={iv} onChange={setIv} />
+        <IndicatorPicker value={ind} onChange={setInd} />
         <span className="muted small">{info.n ? <>{info.n} bars · {istTime(info.first)} to {istTime(info.lastT)} IST · data as of {istTime(info.asOf)} IST</> : "no bars yet"}</span>
       </div>
       <div className="legend wrap">

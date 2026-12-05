@@ -577,3 +577,53 @@ table.heatgrid.cross small { opacity: .85; }
 
 table.heatgrid thead th:first-child { width: 118px; }
 @media (max-width: 1100px) { .split2 .cell { grid-column: 1 / -1 !important; grid-row: auto !important; } }
+
+/* ---------- 5 Dec: pop-out cards, indicator picker, readable commentary, equal NIFTY/BANK NIFTY columns ---------- */
+.card > header h3 { flex: 1; min-width: 0; }
+.popbtn { opacity: .45; padding: 0 6px; line-height: 18px; font-size: 13px; }
+.card:hover .popbtn, .popbtn:focus-visible, .card.popped .popbtn { opacity: 1; }
+.popout-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 900; }
+.card.popped { position: fixed; inset: 14px; z-index: 901; overflow: auto; display: flex; flex-direction: column; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+.card.popped > .card-body { flex: 1; }
+.card.popped .chart.tall { height: calc(100vh - 230px) !important; }
+.card.popped .chart:not(.tall) { min-height: 60vh; }
+body.has-popout { overflow: hidden; }
+.indpick { position: relative; }
+.indpick-menu { position: absolute; top: 100%; left: 0; z-index: 20; display: grid; gap: 4px; min-width: 180px; padding: 8px 10px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.35); font-size: 12.5px; }
+.indpick-menu label { display: flex; gap: 6px; align-items: center; cursor: pointer; white-space: nowrap; }
+/* commentary: label and time on one line, the sentence below at full width, row tinted by its tone */
+.cm-lines li { grid-template-columns: max-content 1fr auto; row-gap: 2px; padding: 5px 8px; border-radius: 6px; }
+.cm-lines li > .badge { grid-row: 1; grid-column: 1; justify-self: start; }
+.cm-lines li > .cm-ts { grid-row: 1; grid-column: 3; }
+.cm-lines li > .cm-text { grid-row: 2; grid-column: 1 / -1; }
+.cm-lines li.cm-pos { background: color-mix(in srgb, var(--pos) 13%, transparent); }
+.cm-lines li.cm-neg { background: color-mix(in srgb, var(--neg) 13%, transparent); }
+.cm-lines li.cm-warn { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.cm-lines li.cm-neutral { background: color-mix(in srgb, var(--muted) 8%, transparent); }
+@media (max-width: 640px) { .cm-lines li { grid-template-columns: max-content 1fr auto; } }
+.split2 .grid.two { grid-template-columns: minmax(0, 1fr); }
+.split2 .grid.two > .span2 { grid-column: auto; }
+table.heatgrid.cross { table-layout: fixed; }
+table.heatgrid.cross col.side { width: 37%; } table.heatgrid.cross col.mid { width: 26%; }
+.pane-h .grow { flex: 1; }
+.pane.right .pane-h .grow { order: 0; }
+.stamp { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); margin: 0 0 6px; }
+.stamp .badge { font-size: 10px; }
+.cands li { flex-wrap: wrap; }
+.cands .why { flex-basis: 100%; padding-left: 18px; font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+.rank-g { color: #fff; background: #1f9d63 !important; } .rank-b { color: #fff; background: #2f6fd6 !important; }
+.rank-y { color: #1b1b1b; background: #e2b93b !important; } .rank-r { color: #fff; background: #d0463a !important; }
+.heat-sum { margin: 0 0 6px; padding: 7px 10px; border-radius: 7px; font-size: 13px; line-height: 1.4; }
+table.heatgrid th.now, table.heatgrid td.now { width: 96px; font-size: 10.5px; font-weight: 600; }
+.kpanel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.kpanel-grid .kpi { min-height: 74px; }
+.kpanel-grid .info-tile { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); text-align: left; }
+.kpanel-grid .info-tile .kl { font-size: 11px; color: var(--muted); } .kpanel-grid .info-tile .ks { font-size: 11px; color: var(--muted); }
+.kpanel-grid .info-tile b.txt { font-size: 13px; white-space: normal; }
+.command { border-color: color-mix(in srgb, var(--ai-primary, var(--accent)) 60%, var(--line)); background: linear-gradient(90deg, color-mix(in srgb, var(--ai-primary, var(--accent)) 10%, var(--panel)), var(--panel)); }
+.riskc { border-left: 3px solid var(--warn); }
+.cands b.rank { min-width: 30px; text-align: center; border-radius: 5px; padding: 0 5px; }
+.split2 .kpanel-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.cands li .why { grid-column: 1 / -1; display: block; width: 100%; padding-left: 18px; }
+.split2 .tiles.seven { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }

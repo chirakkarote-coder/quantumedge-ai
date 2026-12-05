@@ -38,6 +38,7 @@ from ..board import board as board_mod
 from ..board.board import Board
 from ..board.rest_board import RestBoardService
 from ..analytics.chain_history import ChainHistory
+from ..datalib.last_chain import LastChains
 from ..research import backtest as bt
 from ..research import rules as user_rules
 from ..p07_strategy.payoff import payoff_profile
@@ -239,6 +240,10 @@ class Runner:
                     p.step(ts, kind, item)
                 if kind == "chain":
                     chain_history.add(item)      # display-only history, after the pipeline has the snapshot
+                    try:
+                        last_chains.remember(item)   # newest REAL chain per index, for "last available" panels
+                    except Exception:  # noqa: BLE001
+                        log.exception("last chain save failed")
             with self.lock:
                 p.end_of_session()
             self.info["state"] = "STOPPED" if self.stop_flag.is_set() else "FINISHED"
@@ -723,6 +728,7 @@ def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
         except Exception:  # noqa: BLE001
             breadth = None
     cx = context.markets_view() if "global" in keys else None
+    nw = context.news_view(limit=40) if "sentiment" in keys else None
 
     def last_bt():
         done = [j for j in backtests.jobs.values() if j.get("state") == "FINISHED"]
@@ -731,7 +737,7 @@ def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
         return {"scope": scope, "underlying": u, "items": [kpis._na(k, k, "No session running") for k in keys]}
     with runner.lock:
         return kpis.ribbon(runner.p(), runner.info, scope, u, breadth=lambda: breadth,
-                           backtest=last_bt, context=lambda: cx)
+                           backtest=last_bt, context=lambda: cx, news=lambda: nw, last_chain=last_chains.get)
 
 
 @app.get("/api/regime_intelligence")
@@ -816,7 +822,12 @@ def options_ep(underlying: str) -> dict:
         p = runner.p()
         u = underlying.upper()
         chains = [views.options_analytics(ch, p.now_ms) for (cu, _e), ch in sorted(p.cvmd.chains.items()) if cu == u]
-        return {"underlying": u, "chains": chains}
+    if chains:
+        return {"underlying": u, "chains": chains, "last_available": False}
+    # No chain in this session: show the last real chain found (stamped with its time and source), never a made-up one.
+    last = last_chains.get(u)
+    return {"underlying": u, "chains": [last] if last else [], "last_available": bool(last),
+            "last_status": last_chains.status(u)}
 
 
 @app.get("/api/scalping/{underlying}")
@@ -1061,9 +1072,9 @@ def intermarket_ep() -> dict:
 
 
 @app.get("/api/activity")
-def activity_ep() -> dict:
+def activity_ep(underlying: str | None = None) -> dict:
     with runner.lock:
-        return views.activity(runner.p())
+        return views.activity(runner.p(), underlying.upper() if underlying else None)
 
 
 @app.get("/api/catalogue")
@@ -1280,6 +1291,9 @@ def board_save_option_stocks(body: OptionStocksIn) -> dict:
 # ---- Context data (display only; never a decision input) -------------------------
 context = ContextService(env)
 dhan_quotes = DhanQuotes(ENV_FILE, DATA_DIR, APP_ROOT)
+last_chains = LastChains(DATA_DIR, ENV_FILE, views.options_analytics,
+                         post=None if env("QE_LAST_CHAIN_FETCH") == "0" else dhan_credentials._default_post,
+                         market_open=lambda: _live_window())
 
 
 class FredKeyIn(BaseModel):

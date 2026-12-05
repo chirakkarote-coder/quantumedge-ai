@@ -74,6 +74,30 @@ def options_analytics(chain: Any, now_ms: int) -> dict[str, Any]:
     spreads = [x for x in (r.get("ce_spread_pct") for r in out_rows) if x is not None] + \
               [x for x in (r.get("pe_spread_pct") for r in out_rows) if x is not None]
 
+    # Exposure estimates (display only, ESTIMATED): dealer positioning is not known, so these use the common
+    # convention that dealers are short the calls and long the puts customers hold; the sign is that assumption.
+    def _expo(attr: str, scale: float) -> dict[str, float] | None:
+        c = [(getattr(r, attr), r.oi) for r in ce if getattr(r, attr) is not None and r.oi]
+        p = [(getattr(r, attr), r.oi) for r in pe if getattr(r, attr) is not None and r.oi]
+        if not c and not p:
+            return None
+        cs, ps = sum(a * o for a, o in c) * scale, sum(a * o for a, o in p) * scale
+        return {"call": round(cs, 1), "put": round(ps, 1)}
+    exposures: dict[str, Any] = {}
+    if spot:
+        g = _expo("gamma", spot * spot * 0.01)       # change in delta-notional for a 1% move
+        d = _expo("delta", spot)                     # delta notional (put delta is already negative)
+        v = _expo("vega", 1.0)                       # premium change for 1 IV point
+        if g:
+            exposures["gex"] = {**g, "net": round(g["call"] - g["put"], 1)}
+        if d:
+            exposures["dex"] = {**d, "net": round(d["call"] + d["put"], 1)}
+        if v:
+            exposures["vex"] = {**v, "net": round(v["call"] - v["put"], 1)}
+        if exposures:
+            exposures["note"] = ("ESTIMATED from DhanHQ Greeks x open interest (OI units as DhanHQ reports them). "
+                                 "Dealer positioning is unknown; the sign assumes dealers are short calls and long puts.")
+
     def avail(field: str) -> bool:
         return any(getattr(r, field) is not None for r in rows)
 
@@ -88,25 +112,35 @@ def options_analytics(chain: Any, now_ms: int) -> dict[str, Any]:
         "atm_straddle": round(straddle, 2) if straddle else None,
         "expected_move_straddle": round(straddle * 0.85, 1) if straddle else None,
         "median_spread_pct": round(sorted(spreads)[len(spreads) // 2], 3) if spreads else None,
+        "exposures": exposures, "captured_ms": chain.captured_ms,
         "fields_available": {f: avail(f) for f in ("oi", "volume", "iv", "delta", "gamma", "theta", "vega", "bid_qty")},
         "unavailable": ["OI change vs previous day (needs previous-day OI snapshot)",
                         "IV history and term structure (needs stored IV by expiry)"],
     }
 
 
-def activity(p: Any) -> dict[str, Any]:
-    """Daily activity counters (spec 1.9), counted from the session's records."""
-    sel = p.selections
-    decs = p.decisions
-    trades = list(p.trades.values())
+def activity(p: Any, u: str | None = None) -> dict[str, Any]:
+    """Daily activity counters (spec 1.9), counted from the session's records; `u` limits them to one index."""
+    sel = [s for s in p.selections if u is None or s.get("underlying") == u]
+    corr = {s.get("correlation_id") for s in sel}
+    decs = [d for d in p.decisions if u is None or d.get("underlying") == u or d.get("correlation_id") in corr]
+    trades = [t for t in p.trades.values() if u is None or (t.record or {}).get("underlying") == u
+              or getattr(t.candidate, "underlying", None) == u]
+    nts = [s for s in p.no_trades if u is None or s.get("underlying") == u]
+    reasons: dict[str, int] = {}
+    for s in nts:
+        for r in s.get("no_trade_reasons") or []:
+            reasons[r] = reasons.get(r, 0) + 1
     return {
+        "underlying": u,
         "signals_generated": len(sel),
         "strategies_evaluated": sum(s.get("n_candidates", 0) for s in sel),
         "opportunities_selected": sum(1 for s in sel if s.get("decision") == "SELECTED"),
         "trades_entered": sum(1 for t in trades if t.position is not None),
         "trades_exited": sum(1 for t in trades if t.status == "CLOSED"),
         "trades_rejected": sum(1 for d in decs if d.get("outcome") not in ENTRY_OK),
-        "no_trade_decisions": len(p.no_trades),
+        "no_trade_decisions": len(nts),
+        "no_trade_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])[:10]),
         "by_type": {t: sum(1 for d in decs if d.get("type") == t) for t in ("SUPERVISOR", "ENTRY", "RISK")},
     }
 

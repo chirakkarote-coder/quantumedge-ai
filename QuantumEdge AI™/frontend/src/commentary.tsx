@@ -74,7 +74,7 @@ function Lines({ topic, u, ms, label }: { topic: string; u: string; ms: number; 
       {data && <ul className="cm-lines">{data.lines.map((l: any, i: number) => {
         const [kind, mark] = TONE[l.tone] ?? TONE.neutral;
         return (
-          <li key={i}>
+          <li key={i} className={`cm-${l.tone ?? "neutral"}`}>
             <Badge kind={kind}>{mark} {l.label}</Badge>
             <span className="cm-text">{glossText(l.text)}{l.codes?.length ? <> {l.codes.map((c: string) => reasonText(c)).join("; ")}.</> : null}</span>
             {l.ts_ms ? <span className="muted small cm-ts" title="time of the data this line describes">{istTime(l.ts_ms)}</span> : null}
@@ -116,7 +116,7 @@ export function CommentaryLines({ lines, onPick }: { lines: any[]; onPick?: (l: 
     <ul className="cm-lines">{lines.map((l: any, i: number) => {
       const [kind, mark] = TONE[l.tone] ?? TONE.neutral;
       return (
-        <li key={i} onClick={onPick && l.sid ? () => onPick(l) : undefined} style={onPick && l.sid ? { cursor: "pointer" } : undefined}>
+        <li key={i} className={`cm-${l.tone ?? "neutral"}`} onClick={onPick && l.sid ? () => onPick(l) : undefined} style={onPick && l.sid ? { cursor: "pointer" } : undefined}>
           <Badge kind={kind}>{mark} {l.label}</Badge>
           <span className="cm-text">{l.text}</span>
           {l.ts_ms ? <span className="muted small cm-ts">{istTime(l.ts_ms)}</span> : null}

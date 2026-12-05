@@ -15,9 +15,9 @@ import { ScalpingEngine } from "./scalping";
 import { ChartPatterns } from "./patterns";
 import { OracleValidation } from "./oracle_validation";
 import { RegimeIntelligence } from "./regime_intel";
-import { ExecDashboard } from "./dash";
+import { ExecDashboard, execRows } from "./dash";
 import { CrossHeatmap, IndexHeatmap } from "./heatmap";
-import { AiCommandCentre, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
+import { AiCommandCentre, ChainPro, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
 import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
@@ -30,7 +30,7 @@ import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, 
 
 const VERSION = "0.2.0";
 type Ctx = { st: any; focus: string; go: Go };
-type Item = { name: string; view: (c: Ctx) => React.ReactNode; split?: boolean };
+type Item = { name: string; view: (c: Ctx) => React.ReactNode; split?: boolean; rows?: (c: Ctx) => React.ReactNode[] };
 type Section = { id: string; n: string; icon: string; name: string; items: Item[] };
 
 const NA = (title: string, needs: string, phase = "Phase 2", note?: string, status: GapStatus = "NOT BUILT") => () => (
@@ -41,7 +41,7 @@ const stack = (...xs: React.ReactNode[]) => <div className="stack">{xs.map((x, i
 /** The 15 sections and their sub-items (QEA-UI-001 section 4). Each item renders an existing view or an UNAVAILABLE panel. */
 const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
-    { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, split: true },
+    { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, rows: (c) => execRows(c), split: true },
     { name: "Bull / Bear Heatmap", view: (c) => <div className="g12"><IndexHeatmap focus={c.focus} /></div>, split: true },
     { name: "NIFTY vs BANK NIFTY heatmap", view: () => <div className="g12"><CrossHeatmap /></div>, split: false },
     { name: "Session Overview (classic)", view: (c) => <Dashboard {...c} /> },
@@ -49,10 +49,10 @@ const NAV: Section[] = [
     { name: "Glossary (codes explained)", view: () => <GlossaryPage /> },
     { name: "Market Snapshot", view: () => <MarketSnapshot /> },
     { name: "Regime Gauge", view: () => stack(<RegimeWs sub="Regime" />, <TransitionMatrix />) },
-    { name: "AI Assistant", view: (c) => <div className="grid two"><div className="card"><CopilotBody {...c} /></div></div> },
+    { name: "AI Assistant", view: (c) => <div className="grid two"><div className="card"><CopilotBody {...c} /></div></div>, split: true },
     { name: "Best Opportunities", view: () => <StrategyWs sub="Decision" /> },
     { name: "Portfolio Summary", view: () => <PortfolioSummary /> },
-    { name: "Daily Activity", view: () => <DailyActivity /> },
+    { name: "Daily Activity", view: (c) => <DailyActivity focus={c.focus} />, split: true },
   ] },
   { id: "market", n: "02", icon: "📊", name: "Market Intelligence", items: [
     { name: "Global Markets", view: () => stack(<GlobalMarkets />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
@@ -77,7 +77,7 @@ const NAV: Section[] = [
   ] },
   { id: "options", n: "04", icon: "⚡", name: "Options Analytics", items: [
     { name: "Options Workspace", view: (c) => <OptionsWorkspace focus={c.focus} go={c.go} /> },
-    { name: "Option Chain Pro", view: () => <MarketWs sub="Option chain" /> },
+    { name: "Option Chain Pro", view: (c) => <ChainPro focus={c.focus} go={c.go} /> },
     { name: "Index Options (monthly)", view: () => <OptionBoard group="index" /> },
     { name: "Stock Options (monthly)", view: () => <OptionBoard group="stock" /> },
     ...["OI Analytics", "Volume Analytics", "Greeks Dashboard", "PCR Analytics", "Max Pain", "IV Analytics", "Liquidity Analytics"].map((s) => ({ name: s, view: (c: Ctx) => <OptionsPage key={s} sub={s} focus={c.focus} /> })),
@@ -235,7 +235,8 @@ export default function App() {
             <span className="muted">{S.n} · {S.name} ›</span> <h1>{I.name}</h1><span className="spacer" />
             <span className="seg" role="group" aria-label="Layout">
               <button className={split ? "on" : ""} onClick={() => setSplit(true)} title="NIFTY on the left, BANK NIFTY on the right">NIFTY | BANK NIFTY</button>
-              <button className={!split ? "on" : ""} onClick={() => setSplit(false)} title="One index at a time (pick it in the header)">Single</button>
+              {UNDERLYINGS.map((u) => <button key={u} className={!split && focus === u ? "on" : ""} onClick={() => { setFocus(u); setSplit(false); }}
+                title={`${u === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY 50"} only, full width`}>{u === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY"} full screen</button>)}
             </span>
           </div>
           {(() => {
@@ -250,14 +251,16 @@ export default function App() {
             return <>
               {/* One grid for both panes: each block sits in the same row on both sides, so they stay top-aligned. */}
               <div className="split2">{UNDERLYINGS.map((u, ci) => {
-                const cell = (row: number, el: React.ReactNode, cls = "") => <div className={`cell ${cls}`} style={{ gridColumn: ci + 1, gridRow: row }}>{el}</div>;
+                const cell = (row: number, el: React.ReactNode, cls = "") => <div key={row} className={`cell ${cls}`} style={{ gridColumn: ci + 1, gridRow: row }}>{el}</div>;
                 return (
                   <section key={u} className={`pane ${u === "NIFTY" ? "left" : "right"}`} aria-label={u}>
-                    {cell(1, <div className="pane-h"><b>{u === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY 50"}</b></div>)}
+                    {cell(1, <div className="pane-h"><b>{u === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY 50"}</b><span className="grow" />
+                      <button className="ghost xs" onClick={() => { setFocus(u); setSplit(false); }} title="Show only this index, full width">⤢ Full screen</button></div>)}
                     {cell(2, <Ribbon key={`t-${S.id}-${u}`} level={2} scope={`tab:${S.id}`} title={S.name} focus={u} onDrill={drill} />)}
                     {cell(3, <Ribbon key={`s-${I.name}-${u}`} level={3} scope={`sub:${I.name}`} title={I.name} focus={u} onDrill={drill} />)}
                     {t ? cell(4, <LiveCommentary key={`${t}/${u}`} topic={t} focus={u} single />) : null}
-                    {perIndex && cell(5, <div className="dash-wrap">{I.view({ st, focus: u, go })}</div>)}
+                    {perIndex && !I.rows && cell(5, <div className="dash-wrap">{I.view({ st, focus: u, go })}</div>)}
+                    {perIndex && I.rows && I.rows({ st, focus: u, go }).map((el, ri) => cell(5 + ri, <div className="dash-wrap">{el}</div>))}
                   </section>);
               })}
               </div>
