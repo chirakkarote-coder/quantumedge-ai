@@ -44,6 +44,8 @@ NIFTY50 = [
     "TECHM", "TITAN", "TRENT", "ULTRACEMCO", "WIPRO",
 ]
 ETFS = ["NIFTYBEES", "BANKBEES", "JUNIORBEES", "ITBEES", "GOLDBEES", "SILVERBEES", "LIQUIDBEES", "MON100", "CPSEETF"]
+# NSE currency futures, nearest live contract (NSE_CURRENCY segment); kept in Catalog.mcx with group CURRENCY
+FX = ["USDINR", "EURINR", "GBPINR", "JPYINR"]
 MCX = ["GOLD", "GOLDM", "SILVER", "SILVERM", "CRUDEOIL", "NATURALGAS", "COPPER", "ZINC", "ALUMINIUM"]
 # option underlying -> (exchange of the options, recorder spot key)
 INDEX_OPTIONS = {"NIFTY": "NSE", "BANKNIFTY": "NSE", "FINNIFTY": "NSE", "MIDCPNIFTY": "NSE", "SENSEX": "BSE"}
@@ -139,6 +141,12 @@ def scan_master(text: str, today: date) -> Catalog:
             if und in MCX and exp and exp >= today.isoformat():
                 mcx_rows.setdefault(und, []).append({"seg": "MCX_COMM", "sid": sid, "group": "MCX", "underlying": und,
                                                      "kind": "FUT", "expiry": exp, "symbol": sym, "lot": _lot(row)})
+        elif exch == "NSE" and inst == "FUTCUR":
+            und = (_g(row, "und") or _head(sym)).upper()
+            exp = _g(row, "expiry")[:10]
+            if und in FX and exp and exp >= today.isoformat():
+                mcx_rows.setdefault(und, []).append({"seg": "NSE_CURRENCY", "sid": sid, "group": "CURRENCY", "underlying": und,
+                                                     "kind": "FUT", "expiry": exp, "symbol": sym, "lot": _lot(row)})
         elif inst in ("OPTIDX", "OPTSTK") and exch in ("NSE", "BSE"):
             und = (_g(row, "und") or _head(sym)).upper()
             if inst == "OPTIDX" and (und not in INDEX_OPTIONS or INDEX_OPTIONS[und] != exch):
@@ -176,6 +184,7 @@ def scan_master(text: str, today: date) -> Catalog:
         "NIFTY 50 stocks": [s for s in NIFTY50 if s not in cat.eq],
         "ETFs": [s for s in ETFS if s not in cat.eq],
         "MCX futures": [s for s in MCX if s not in cat.mcx],
+        "Currency futures": [s for s in FX if s not in cat.mcx],
         "Index options": [u for u in INDEX_OPTIONS if not cat.options.get(u)],
     }
     return cat

@@ -1252,7 +1252,7 @@ def board_markets() -> dict:
     """NIFTY 50 stocks with breadth, ETFs and MCX futures."""
     b, st = _board_or_rest()
     if b is None:
-        return {"stocks": [], "etfs": [], "mcx": [], "available": False, "decision_use": False,
+        return {"stocks": [], "etfs": [], "mcx": [], "fx": [], "available": False, "decision_use": False,
                 "breadth": board_mod.breadth([]), "missing": {}, "limits": {},
                 "note": _no_board(st, runner.board is None), "rest": st}
     if st is None:
@@ -1357,6 +1357,26 @@ def context_markets() -> dict:
 def context_news(topic: str | None = None, region: str | None = None, limit: int = 60) -> dict:
     """RSS headlines (headline and link only), with keyword tone tags; region = India or Global."""
     return context.news_view(topic, max(1, min(limit, 200)), region)
+
+
+@app.get("/api/context/radar")
+def context_radar() -> dict:
+    """Event radar: upcoming official events and the option expiries in use, with start times for countdowns."""
+    exp = {}
+    for u in ("NIFTY", "BANKNIFTY"):
+        try:
+            v = last_chains.get(u)
+        except Exception:  # noqa: BLE001
+            v = None
+        if v and v.get("expiry"):
+            exp[u] = v["expiry"]
+    return context.radar_view(exp)
+
+
+@app.get("/api/context/correlation")
+def context_correlation() -> dict:
+    """NIFTY 50 vs global instruments: correlation of daily returns (display only)."""
+    return context.corr_view()
 
 
 @app.get("/api/context/calendar")

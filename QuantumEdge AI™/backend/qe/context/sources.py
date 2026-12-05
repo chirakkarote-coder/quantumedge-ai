@@ -29,7 +29,10 @@ YAHOO_SYMBOLS: list[tuple[str, str, str, int | None]] = [
     ("^GDAXI", "DAX", "European indices", None),
     ("^FTSE", "FTSE 100", "European indices", None),
     ("^FCHI", "CAC 40", "European indices", None),
+    ("^AXJO", "S&P/ASX 200", "Asian indices", None),
     ("^N225", "Nikkei 225", "Asian indices", None),
+    ("^KS11", "KOSPI", "Asian indices", None),
+    ("^STI", "Straits Times", "Asian indices", None),
     ("^HSI", "Hang Seng", "Asian indices", None),
     ("000001.SS", "Shanghai Composite", "Asian indices", None),
     ("^VIX", "CBOE VIX", "US indices", None),          # Yahoo labels it "Delayed Quote"; delay not stated
@@ -40,12 +43,24 @@ YAHOO_SYMBOLS: list[tuple[str, str, str, int | None]] = [
     ("EURUSD=X", "EUR/USD", "Currencies", None),
     ("JPY=X", "USD/JPY", "Currencies", None),
     ("DX-Y.NYB", "US Dollar Index", "Currencies", 30),
+    ("^TNX", "US 10-year yield (CBOE TNX)", "Bonds", None),
     ("GC=F", "Gold", "Commodities", 30),
     ("SI=F", "Silver", "Commodities", 30),
     ("CL=F", "WTI crude", "Commodities", 30),
     ("BZ=F", "Brent crude", "Commodities", 30),
     ("NG=F", "Natural gas", "Commodities", 30),
+    ("BTC-USD", "Bitcoin (USD)", "Crypto", None),
 ]
+
+# Daily closes for the cross-asset correlation panel (same Yahoo endpoint, daily bars).
+# NIFTY 50 comes from Yahoo too (^NSEI), so both sides of every pair share one source and one calendar.
+CORR_BASE = ("^NSEI", "NIFTY 50")
+CORR_SYMBOLS: list[tuple[str, str]] = [
+    ("ES=F", "US S&P 500 futures"), ("DX-Y.NYB", "US Dollar Index"), ("^TNX", "US 10-year yield"),
+    ("^VIX", "CBOE VIX"), ("BZ=F", "Brent crude"), ("GC=F", "Gold"), ("BTC-USD", "Bitcoin"), ("INR=X", "USD/INR"),
+    ("^N225", "Nikkei 225"), ("^HSI", "Hang Seng"),
+]
+CORR_DAYS = 60
 
 # (series id, label, group)
 FRED_SERIES: list[tuple[str, str, str]] = [
@@ -69,4 +84,4 @@ RSS_FEEDS: list[tuple[str, str, str, str]] = [
     ("cnn_money", "CNN Business", "http://rss.cnn.com/rss/money_latest.rss", "Global"),
 ]
 
-INTERVALS_S = {"yahoo": 60, "fred": 6 * 3600, "rss": 300}
+INTERVALS_S = {"yahoo": 60, "fred": 6 * 3600, "rss": 300, "corr": 6 * 3600}

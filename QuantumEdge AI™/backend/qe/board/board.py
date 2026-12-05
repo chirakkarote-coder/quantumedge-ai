@@ -227,6 +227,7 @@ def breadth(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def markets_view(b: Board) -> dict[str, Any]:
     stocks = _quote_rows(b, ("STOCK",))
     return {"stocks": stocks, "etfs": _quote_rows(b, ("ETF",)), "mcx": _quote_rows(b, ("MCX",)),
+            "fx": _quote_rows(b, ("CURRENCY",)),
             "breadth": breadth(stocks), "missing": b.meta.get("missing") or {},
             "limits": b.meta.get("limits") or {},
             "bonds": {"status": "NO PERMITTED SOURCE",

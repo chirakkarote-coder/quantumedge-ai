@@ -694,6 +694,7 @@ PANEL = {
     "intel": ["trend", "breadth", "sentiment", "liquidity", "vol_state", "vix", "global", "transition"],
     "options": ["pcr", "max_pain", "atm_iv", "iv_rank", "iv_pctile", "expected_move", "oi_conc", "liquidity"],
     "advanced": ["gex", "dex", "vex"],
+    "health": ["trend", "regime", "breadth", "sentiment", "vol_state", "liquidity"],
     "risk": ["risk", "risk_util", "exposure", "margin", "paper_pnl", "open_pos", "capital", "data"],
 }
 

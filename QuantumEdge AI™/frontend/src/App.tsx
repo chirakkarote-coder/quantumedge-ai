@@ -19,6 +19,7 @@ import { ExecDashboard, VerificationPanel, execRows } from "./dash";
 import { CrossHeatmap, IndexHeatmap } from "./heatmap";
 import { AiCommandCentre, ChainPro, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
 import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
+import { CorrelationPanel, EventRadar, FlowPanel, GlobalStrip, GlobalTop, IndiaIndexRow, MarketClocks, MarketHealth, SectorHeatmap } from "./world";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
@@ -30,7 +31,7 @@ import { ContextSources, EconomicCalendar, GiftNiftyUnavailable, GlobalMarkets, 
 
 const VERSION = "0.2.0";
 type Ctx = { st: any; focus: string; go: Go };
-type Item = { name: string; view: (c: Ctx) => React.ReactNode; split?: boolean; rows?: (c: Ctx) => React.ReactNode[] };
+type Item = { name: string; view: (c: Ctx) => React.ReactNode; split?: boolean; rows?: (c: Ctx) => React.ReactNode[]; top?: () => React.ReactNode };
 type Section = { id: string; n: string; icon: string; name: string; items: Item[] };
 
 const NA = (title: string, needs: string, phase = "Phase 2", note?: string, status: GapStatus = "NOT BUILT") => () => (
@@ -41,7 +42,7 @@ const stack = (...xs: React.ReactNode[]) => <div className="stack">{xs.map((x, i
 /** The 15 sections and their sub-items (QEA-UI-001 section 4). Each item renders an existing view or an UNAVAILABLE panel. */
 const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
-    { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, rows: (c) => execRows(c), split: true },
+    { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, rows: (c) => execRows(c), split: true, top: () => <GlobalTop /> },
     { name: "Bull / Bear Heatmap", view: (c) => <div className="g12"><IndexHeatmap focus={c.focus} /></div>, split: true },
     { name: "NIFTY vs BANK NIFTY heatmap", view: () => <div className="g12"><CrossHeatmap /></div>, split: false },
     { name: "Metric verification", view: () => <div className="g12"><VerificationPanel /></div>, split: false },
@@ -56,8 +57,11 @@ const NAV: Section[] = [
     { name: "Daily Activity", view: (c) => <DailyActivity focus={c.focus} />, split: true },
   ] },
   { id: "market", n: "02", icon: "📊", name: "Market Intelligence", items: [
-    { name: "Global Markets", view: () => stack(<GlobalMarkets />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
-    { name: "Indian Markets", view: (c) => <IndianMarkets focus={c.focus} /> },
+    { name: "Global Markets", view: () => stack(<GlobalStrip />, <div className="grid two"><MarketClocks /><EventRadar limit={8} /></div>,
+        <div className="grid two"><CorrelationPanel /><FlowPanel /></div>,
+        <GlobalMarkets title="Global markets · detail" />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
+    { name: "Indian Markets", view: (c) => stack(<IndiaIndexRow />, <div className="grid two"><MarketHealth focus={c.focus} go={c.go} /><SectorHeatmap /></div>,
+        <div className="grid two"><FlowPanel /><EventRadar limit={6} /></div>, <IndianMarkets focus={c.focus} />) },
     { name: "Stocks, ETFs & Commodities", view: () => <MarketsBoard /> },
     { name: "Market Breadth", view: () => <div className="grid two"><BreadthCard /></div> },
     { name: "Economic Calendar", view: () => <EconomicCalendar /> },
@@ -244,13 +248,16 @@ export default function App() {
           {(() => {
             const t = COMMENTARY_TOPIC[I.name] ?? SECTION_TOPIC[S.id];
             const perIndex = I.split ?? /\.focus\b/.test(I.view.toString());
+            const top = I.top ? <div className="dash-wrap">{I.top()}</div> : null;
             if (!split) return <>
+              {top}
               <Ribbon key={`t-${S.id}`} level={2} scope={`tab:${S.id}`} title={S.name} focus={focus} onDrill={drill} />
               <Ribbon key={`s-${I.name}`} level={3} scope={`sub:${I.name}`} title={I.name} focus={focus} onDrill={drill} />
               {t ? <LiveCommentary key={`${t}/${focus}`} topic={t} focus={focus} /> : null}
               <div className="dash-wrap">{I.view({ st, focus, go })}</div>
             </>;
             return <>
+              {top}
               {/* One grid for both panes: each block sits in the same row on both sides, so they stay top-aligned. */}
               <div className="split2">{UNDERLYINGS.map((u, ci) => {
                 const cell = (row: number, el: React.ReactNode, cls = "") => <div key={row} className={`cell ${cls}`} style={{ gridColumn: ci + 1, gridRow: row }}>{el}</div>;

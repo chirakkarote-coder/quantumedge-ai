@@ -18,7 +18,8 @@ from typing import Any, Callable
 import yaml
 
 from . import fetch as F
-from .sources import (FRED_LICENCE, FRED_SERIES, INTERVALS_S, RSS_FEEDS, RSS_LICENCE, YAHOO_LICENCE,
+from . import correlation as C
+from .sources import (CORR_BASE, CORR_DAYS, CORR_SYMBOLS, FRED_LICENCE, FRED_SERIES, INTERVALS_S, RSS_FEEDS, RSS_LICENCE, YAHOO_LICENCE,
                       YAHOO_SYMBOLS)
 
 log = logging.getLogger("qe.context")
@@ -54,6 +55,33 @@ REGION = {"Indian market": "India", "Policy": "India", "Global": "Global", "Comm
 REMARK_TTL_S = 900
 
 
+def _nth_sunday(y: int, m: int, n: int) -> date:
+    d = date(y, m, 1)
+    d += timedelta(days=(6 - d.weekday()) % 7)
+    return d + timedelta(weeks=n - 1)
+
+
+def us_eastern_offset_h(d: date) -> int:
+    """US Eastern UTC offset: daylight time from the 2nd Sunday of March to the 1st Sunday of November."""
+    return -4 if _nth_sunday(d.year, 3, 2) <= d < _nth_sunday(d.year, 11, 1) else -5
+
+
+def event_start_ms(day: str, hhmm: str | None, country: str | None) -> tuple[int, str]:
+    """Start of an event in epoch ms. US times in the calendar are US Eastern (BLS/BEA convention)."""
+    d = date.fromisoformat(day)
+    if hhmm and country == "US":
+        h, m = (int(x) for x in str(hhmm).split(":"))
+        off = us_eastern_offset_h(d)
+        dt = datetime(d.year, d.month, d.day, h, m, tzinfo=timezone(timedelta(hours=off)))
+        ist = dt.astimezone(IST).strftime("%d %b %H:%M")
+        return int(dt.timestamp() * 1000), f"{hhmm} US Eastern ({ist} IST)"
+    if country == "US":
+        dt = datetime(d.year, d.month, d.day, tzinfo=timezone(timedelta(hours=us_eastern_offset_h(d))))
+        return int(dt.timestamp() * 1000), "time not published by the source; countdown to the start of that day in US Eastern time"
+    dt = datetime(d.year, d.month, d.day, tzinfo=IST)
+    return int(dt.timestamp() * 1000), "time not published by the source; countdown to the start of the day (IST)"
+
+
 class ContextService:
     def __init__(self, env: Callable[[str], str | None], get: Callable[..., bytes] = F.http_get,
                  calendar_file: Path = CALENDAR_FILE, pause: Callable[[float], None] = time.sleep) -> None:
@@ -69,7 +97,8 @@ class ContextService:
         self.status: dict[str, dict[str, Any]] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._due = {"yahoo": 0.0, "fred": 0.0, "rss": 0.0, "remarks": 0.0}
+        self.corr: dict[str, Any] = {}
+        self._due = {"yahoo": 0.0, "fred": 0.0, "rss": 0.0, "remarks": 0.0, "corr": 0.0}
 
     # ---- lifecycle ----------------------------------------------------------
     def start(self) -> None:
@@ -91,7 +120,7 @@ class ContextService:
         while not self._stop.is_set():
             now = time.monotonic()
             for k, fn in (("yahoo", self.poll_yahoo), ("fred", self.poll_fred), ("rss", self.poll_rss),
-                          ("remarks", self.poll_remarks)):
+                          ("remarks", self.poll_remarks), ("corr", self.poll_corr)):
                 if now >= self._due[k]:
                     self._due[k] = now + INTERVALS_S.get(k, REMARK_TTL_S)
                     try:
@@ -126,6 +155,44 @@ class ContextService:
                 self.markets[sym] = d
             self._set_status(sid, True, source="Yahoo Finance", label=label)
             self.pause(0.3)          # be gentle: about 22 requests a minute
+
+    def poll_corr(self) -> None:
+        """Daily closes for NIFTY 50 and each instrument, then the correlation of daily returns."""
+        def daily(sym: str) -> dict[str, float]:
+            return C.parse_daily(self.get(C.daily_url(sym), accept="application/json"))
+        try:
+            base = C.returns(daily(CORR_BASE[0]))
+        except Exception as e:  # noqa: BLE001
+            self._set_status("yahoo-daily:" + CORR_BASE[0], False, type(e).__name__, source="Yahoo Finance", label="NIFTY 50 daily")
+            with self.lock:
+                self.corr = {"error": f"NIFTY 50 daily closes unavailable ({type(e).__name__})", "checked_ms": _now_ms(), "rows": []}
+            return
+        rows = []
+        for sym, label in CORR_SYMBOLS:
+            if self._stop.is_set():
+                return
+            try:
+                other = C.returns(daily(sym))
+            except Exception as e:  # noqa: BLE001
+                rows.append({"symbol": sym, "label": label, "status": "UNAVAILABLE", "reason": type(e).__name__})
+                continue
+            rows.append({"symbol": sym, "label": label, "status": "DERIVED",
+                         "same_day": C.pair(base, other, CORR_DAYS, lead=False),
+                         "lead": C.pair(base, other, CORR_DAYS, lead=True)})
+            self.pause(0.3)
+        with self.lock:
+            self.corr = {"checked_ms": _now_ms(), "rows": rows, "error": None}
+        self._set_status("yahoo-daily:corr", True, f"{len(rows)} instruments", source="Yahoo Finance", label="Daily closes")
+
+    def corr_view(self) -> dict[str, Any]:
+        with self.lock:
+            c = dict(self.corr)
+        return {**c, "base": CORR_BASE[1], "days": CORR_DAYS, "min_pairs": C.MIN_PAIRS, "decision_use": False,
+                "method": ("Pearson correlation of daily log returns over the last %d trading days, both from Yahoo daily "
+                           "closes. Same day: both returns on the same date. Lead: the other market's previous trading "
+                           "day against NIFTY's day (US markets close after India). Co-movement, not cause." % CORR_DAYS),
+                "buckets": "Strong positive >= 0.6, Positive >= 0.3, Neutral between -0.3 and 0.3, Negative <= -0.3, Strong negative <= -0.6",
+                "licence": YAHOO_LICENCE}
 
     def poll_fred(self) -> None:
         key = (self.env("FRED_API_KEY") or "").strip()
@@ -284,6 +351,35 @@ class ContextService:
                 "rule": "Official schedules only. Expected values are not available from a free permitted source. "
                         "Once an event starts, Remarks show the latest news headlines about it (Google News, links only, "
                         "refreshed every 15 minutes); they are press reports, so check the official source for the result."}
+
+    def radar_view(self, expiries: dict[str, str] | None = None, today: date | None = None,
+                   horizon_days: int = 30) -> dict[str, Any]:
+        """Upcoming official events and option expiries with the time they start, for countdowns."""
+        today = today or datetime.now(IST).date()
+        out = []
+        for e in self.calendar_view(today, days_back=0, with_remarks=False).get("events", []):
+            if e["days_away"] > horizon_days or e["status"] == "PAST":
+                continue
+            at_ms, tz_note = event_start_ms(e["date"], e.get("time"), e.get("country"))
+            out.append({"kind": "event", "title": e["event"], "country": e["country"], "category": e["category"],
+                        "date": e["date"], "end": e["end"], "status": e["status"], "at_ms": at_ms,
+                        "time_note": tz_note, "source": e["source"], "source_url": e["source_url"]})
+        for u, exp in sorted((expiries or {}).items()):
+            if not exp:
+                continue
+            d = date.fromisoformat(exp[:10])
+            if d < today:
+                continue
+            at = datetime(d.year, d.month, d.day, 15, 30, tzinfo=IST)
+            out.append({"kind": "expiry", "title": f"{'BANK NIFTY' if u == 'BANKNIFTY' else 'NIFTY'} option expiry",
+                        "country": "IN", "category": "Expiry", "date": d.isoformat(), "end": d.isoformat(),
+                        "status": "TODAY" if d == today else "UPCOMING", "at_ms": int(at.timestamp() * 1000),
+                        "time_note": "15:30 IST, NSE close on expiry day",
+                        "source": "Expiry of the option chain in use (DhanHQ)", "source_url": None})
+        out.sort(key=lambda r: (r["date"], r["at_ms"] or 0))
+        return {"now_ms": _now_ms(), "today": today.isoformat(), "items": out, "decision_use": False,
+                "rule": "Official schedules only (economic_calendar.yaml) plus the expiry of the option chain in use. "
+                        "Where a source publishes no time, the countdown runs to the start of that day in IST and says so."}
 
     def sources_view(self) -> dict[str, Any]:
         rows = []
