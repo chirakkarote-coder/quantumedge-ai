@@ -1,0 +1,53 @@
+# Official economic event calendar (context only; never a decision input by itself).
+# Every entry was read from the source page on the date in `checked`. Only dates the
+# page states are listed: no forecasts, no consensus values, nothing inferred.
+# Expected (consensus) values: no free permitted source -> shown as CONSENSUS UNAVAILABLE.
+# Times: BLS and BEA pages say "08:30 AM" without a time zone (their convention is US
+# Eastern); Fed, ECB, MoSPI and the RBI source state no time.
+# Update this file when a source publishes a new calendar. Dates may change: the
+# sources say so (MoSPI: "Dates indicated may change in case of exigencies").
+
+sources:
+  FED: {name: Federal Reserve (FOMC calendar), type: OFFICIAL, url: "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", checked: 2026-12-04, note: "2027 dates are tentative until confirmed at the preceding meeting"}
+  BLS: {name: US Bureau of Labor Statistics (CPI schedule), type: OFFICIAL, url: "https://www.bls.gov/schedule/news_release/cpi.htm", checked: 2026-12-04}
+  BEA: {name: US Bureau of Economic Analysis (release schedule), type: OFFICIAL, url: "https://www.bea.gov/news/schedule", checked: 2026-12-04}
+  ECB: {name: European Central Bank (Governing Council calendar), type: OFFICIAL, url: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html", checked: 2026-12-04}
+  MOSPI: {name: MoSPI Advance Release Calendar 2026-27, type: OFFICIAL, url: "https://www.mospi.gov.in/uploads/documents/releaseCalender/1791356248513-ARC_2026_27_Sept_2026.pdf", checked: 2026-12-04, note: "Calendar ends March 2027; on holidays the release moves to the next working day"}
+  RBI_SEC: {name: "RBI MPC schedule FY27 (reported by Angel One; confirm on rbi.org.in)", type: SECONDARY, url: "https://www.angelone.in/news/economy/rbi-releases-mpc-meeting-calendar-for-fy27-what-you-need-to-know", checked: 2026-12-04, note: "Secondary report of RBI's 23 Mar 2026 announcement; no FY28 dates yet"}
+
+events:
+  # India
+  - {date: 2026-12-02, end: 2026-12-04, country: IN, event: "RBI Monetary Policy Committee meeting", category: Central bank, source: RBI_SEC}
+  - {date: 2026-12-12, country: IN, event: "All India CPI (November)", category: Inflation, source: MOSPI}
+  - {date: 2027-01-07, country: IN, event: "First Advance Estimates of GDP, FY 2026-27", category: Growth, source: MOSPI}
+  - {date: 2027-01-12, country: IN, event: "All India CPI (December)", category: Inflation, source: MOSPI}
+  - {date: 2027-02-03, end: 2027-02-05, country: IN, event: "RBI Monetary Policy Committee meeting", category: Central bank, source: RBI_SEC}
+  - {date: 2027-02-12, country: IN, event: "All India CPI (January)", category: Inflation, source: MOSPI}
+  - {date: 2027-02-26, country: IN, event: "Quarterly GDP Q3 FY 2026-27 and Second Advance Estimates", category: Growth, source: MOSPI}
+  - {date: 2027-03-12, country: IN, event: "All India CPI (February)", category: Inflation, source: MOSPI}
+  # United States
+  - {date: 2026-12-08, end: 2026-12-09, country: US, event: "FOMC meeting (with Summary of Economic Projections)", category: Central bank, source: FED}
+  - {date: 2026-12-10, time: "08:30", country: US, event: "CPI (November)", category: Inflation, source: BLS}
+  - {date: 2026-12-23, time: "08:30", country: US, event: "GDP Q3 2026, third estimate", category: Growth, source: BEA}
+  - {date: 2027-01-13, time: "08:30", country: US, event: "CPI (December)", category: Inflation, source: BLS}
+  - {date: 2027-01-26, end: 2027-01-27, country: US, event: "FOMC meeting (tentative)", category: Central bank, source: FED}
+  - {date: 2027-01-28, time: "08:30", country: US, event: "GDP Q4 2026, advance estimate", category: Growth, source: BEA}
+  - {date: 2027-02-11, time: "08:30", country: US, event: "CPI (January)", category: Inflation, source: BLS}
+  - {date: 2027-02-25, time: "08:30", country: US, event: "GDP Q4 2026, second estimate", category: Growth, source: BEA}
+  - {date: 2027-03-10, time: "08:30", country: US, event: "CPI (February)", category: Inflation, source: BLS}
+  - {date: 2027-03-16, end: 2027-03-17, country: US, event: "FOMC meeting (tentative)", category: Central bank, source: FED}
+  - {date: 2027-03-31, time: "08:30", country: US, event: "GDP Q4 2026, third estimate", category: Growth, source: BEA}
+  - {date: 2027-04-13, time: "08:30", country: US, event: "CPI (March)", category: Inflation, source: BLS}
+  - {date: 2027-04-27, end: 2027-04-28, country: US, event: "FOMC meeting (tentative)", category: Central bank, source: FED}
+  - {date: 2027-04-29, time: "08:30", country: US, event: "GDP Q1 2027, advance estimate", category: Growth, source: BEA}
+  - {date: 2027-05-12, time: "08:30", country: US, event: "CPI (April)", category: Inflation, source: BLS}
+  - {date: 2027-05-27, time: "08:30", country: US, event: "GDP Q1 2027, second estimate", category: Growth, source: BEA}
+  - {date: 2027-06-08, end: 2027-06-09, country: US, event: "FOMC meeting (tentative)", category: Central bank, source: FED}
+  - {date: 2027-06-10, time: "08:30", country: US, event: "CPI (May)", category: Inflation, source: BLS}
+  - {date: 2027-06-25, time: "08:30", country: US, event: "GDP Q1 2027, third estimate", category: Growth, source: BEA}
+  # Euro area
+  - {date: 2026-12-16, end: 2026-12-17, country: EA, event: "ECB monetary policy meeting (press conference on day 2)", category: Central bank, source: ECB}
+  - {date: 2027-02-03, end: 2027-02-04, country: EA, event: "ECB monetary policy meeting (press conference on day 2)", category: Central bank, source: ECB}
+  - {date: 2027-03-17, end: 2027-03-18, country: EA, event: "ECB monetary policy meeting (press conference on day 2)", category: Central bank, source: ECB}
+  - {date: 2027-04-28, end: 2027-04-29, country: EA, event: "ECB monetary policy meeting (press conference on day 2)", category: Central bank, source: ECB}
+  - {date: 2027-06-09, end: 2027-06-10, country: EA, event: "ECB monetary policy meeting (press conference on day 2)", category: Central bank, source: ECB}

@@ -1,0 +1,142 @@
+/* Summary ribbons (Master UI Specification v2.0, sections 2, 3.2, 15).
+   Level 1 global ribbon (pinned), Level 2 tab ribbon, Level 3 subtab ribbon. The KPI values, units,
+   provenance and definitions all come from /api/ribbon; this file only renders them. */
+import React, { useState } from "react";
+import { istTime, post, usePoll } from "./api";
+
+export type Kpi = {
+  key: string; label: string; value: string | null; unit?: string; status: string; tone?: string; sub?: string | null;
+  ts_ms?: number | null; spark?: number[] | null; hint?: string; meter?: number | null; stale?: boolean; drill?: string | null;
+};
+
+const NA = new Set(["UNAVAILABLE", "NOT COMPUTED"]);
+const SHOW_STATUS = new Set(["ESTIMATED", "PROXY", "STATIC", "SYNTHETIC", "UNAVAILABLE", "NOT COMPUTED"]);
+
+function safeGet(k: string) { try { return localStorage.getItem(k); } catch { return null; } }
+function safeSet(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
+
+export function Spark({ pts, tone, w = 120, h = 22 }: { pts: number[]; tone?: string; w?: number; h?: number }) {
+  if (!pts || pts.length < 2) return null;
+  const lo = Math.min(...pts), hi = Math.max(...pts), span = hi - lo || 1;
+  const xy = pts.map((v, i) => [(i / (pts.length - 1)) * w, h - 2 - ((v - lo) / span) * (h - 4)]);
+  const d = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
+  const col = tone === "neg" ? "var(--neg)" : tone === "pos" ? "var(--pos)" : "var(--c1)";
+  const id = `sg${Math.round(pts[0] * 1000) % 100000}${pts.length}`;
+  return (
+    <svg className="spark" width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
+      <defs><linearGradient id={id} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={col} stopOpacity=".35" /><stop offset="1" stopColor={col} stopOpacity="0" /></linearGradient></defs>
+      <path d={`${d}L${w},${h}L0,${h}Z`} fill={`url(#${id})`} />
+      <path d={d} fill="none" stroke={col} strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+/** Whole-tile heatmap colour: green bullish / healthy, red bearish / at risk, amber caution; deeper = stronger. */
+export function tileHeat(k: Kpi): React.CSSProperties | undefined {
+  if (k.status === "UNAVAILABLE" || k.status === "NOT COMPUTED") return undefined;
+  const t = k.tone;
+  if (t !== "pos" && t !== "neg" && t !== "warn") return undefined;
+  let s = 0.55;
+  if (k.meter != null && Number.isFinite(k.meter)) {
+    const m = Math.max(0, Math.min(1, k.meter));
+    s = k.key === "regime_score" || k.key === "sentiment" ? Math.abs(m * 2 - 1) : t === "pos" && /risk_util|margin|exposure/.test(k.key) ? 1 - m : m;
+    s = 0.3 + 0.7 * s;
+  }
+  const pct = Math.round(18 + s * 52);
+  const v = t === "pos" ? "--pos" : t === "neg" ? "--neg" : "--warn";
+  return { background: `color-mix(in srgb, var(${v}) ${pct}%, var(--panel))`, borderColor: `color-mix(in srgb, var(${v}) ${pct + 15}%, var(--line))`,
+    ...(pct > 45 ? { ["--tile-ink" as any]: "#fff" } : {}) };
+}
+
+export function KpiTile({ k, onDrill, compact, active, onClick }: { k: Kpi; onDrill?: (d: string) => void; compact?: boolean; active?: boolean; onClick?: () => void }) {
+  const na = k.status === "UNAVAILABLE" || k.status === "NOT COMPUTED";
+  const tip = [k.label, k.hint, k.ts_ms ? `as of ${istTime(k.ts_ms)} IST` : "", `Source: ${k.status}`, k.stale ? "STALE: older than 15 s" : "",
+    k.drill ? "Click for details" : ""].filter(Boolean).join("\n");
+  const click = onClick ?? (k.drill && onDrill ? () => onDrill(k.drill!) : undefined);
+  return (
+    <button type="button" className={`kpi ${k.tone ?? ""} ${na ? "na" : ""} ${k.stale ? "stale" : ""} ${compact ? "compact" : ""} ${active ? "on" : ""} ${tileHeat(k) ? "heated" : ""}`}
+      title={tip} onClick={click} disabled={!click} style={tileHeat(k)}>
+      <span className="kl">{k.label}{k.stale && <i className="st" aria-label="stale">●</i>}</span>
+      <span className="kv">
+        <b className={`${na ? "" : k.tone ?? ""} ${!na && (k.value ?? "").length > 11 && !/^[-+₹\d]/.test(k.value ?? "") ? "txt" : ""}`}>{na ? "N/A" : k.value}</b>{k.unit && !na ? <small> {k.unit}</small> : null}
+        {compact && k.key.startsWith("px:") && k.sub ? <small className={k.tone ?? ""}>{k.sub.replace(/^[-+\d,.]+ \(/, "(")}</small> : null}
+        {compact && k.status === "SYNTHETIC" ? <em className="prov SYNTHETIC" title="Simulated data">S</em> : null}
+      </span>
+      {k.spark && k.spark.length > 1 && !compact ? <Spark pts={k.spark} tone={k.tone} /> : null}
+      {k.meter != null && !na ? <span className="km"><i style={{ width: `${Math.max(0, Math.min(1, k.meter)) * 100}%` }} className={k.tone ?? ""} /></span> : null}
+      <span className="ks">{na ? k.status : k.sub ?? ""}{SHOW_STATUS.has(k.status) && !na ? <em className={`prov ${k.status.replace(" ", "")}`}>{k.status}</em> : null}</span>
+    </button>
+  );
+}
+
+/** Level 2 / Level 3 ribbon at the top of the workspace. */
+export function Ribbon({ scope, title, focus, onDrill, level }: { scope: string; title: string; focus: string; onDrill?: (d: string) => void; level: 2 | 3 }) {
+  const key = `qe.rb.${level}`;
+  const [open, setOpen] = useState(() => safeGet(key) !== "0");
+  const { data, error } = usePoll<any>(`/api/ribbon?scope=${encodeURIComponent(scope)}&underlying=${focus}`, level === 2 ? 4000 : 5000);
+  const items: Kpi[] = data?.items ?? [];
+  if (!items.length && !error) return null;
+  return (
+    <section className={`ribbon lvl${level} ${open ? "" : "closed"}`} aria-label={title}>
+      <header>
+        <span className="rt">{level === 2 ? "Tab" : "Subtab"}</span><b title={`${title} · ${focus}`}>{title}</b>
+        <button className="ghost xs" onClick={() => { setOpen(!open); safeSet(key, open ? "0" : "1"); }} aria-expanded={open}
+          title={open ? "Hide this summary" : "Show this summary"}>{open ? "Hide" : "Show"}</button>
+      </header>
+      {open && (error ? <p className="small neg">Summary unavailable: {error}</p> :
+        <div className="kpis row">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={onDrill} compact />)}</div>)}
+    </section>
+  );
+}
+
+/** Level 1 global intelligence ribbon: pinned under the header on every page. */
+export function GlobalRibbon({ focus, setFocus, onDrill }: { focus: string; setFocus: (u: string) => void; onDrill?: (d: string) => void }) {
+  const [compact, setCompact] = useState(() => safeGet("qe.rb.1b") !== "e");     // compact by default (4 Dec)
+  const { data, error } = usePoll<any>(`/api/ribbon?scope=global&underlying=${focus}`, 3000);
+  const items: Kpi[] = data?.items ?? [];
+  return (
+    <div className={`gribbon ${compact ? "compact" : ""}`} role="region" aria-label="Global intelligence summary">
+      <div className={`kpis ${compact ? "row" : ""}`}>
+        {error && <span className="small neg">Global summary unavailable: {error}</span>}
+        {items.filter((k) => !NA.has(k.status)).map((k) => {
+          const m = k.key.match(/^px:(NIFTY|BANKNIFTY)$/);
+          return <KpiTile key={k.key} k={k} compact={compact} onDrill={onDrill}
+            active={!!m && m[1] === focus} onClick={m ? () => setFocus(m[1]) : undefined} />;
+        })}
+        {(() => {
+          const na = items.filter((k) => NA.has(k.status));
+          if (!na.length) return null;
+          const k: Kpi = { key: "na", label: "Not available", value: String(na.length), status: "DERIVED", tone: "",
+            sub: na.map((x) => x.label).join(" · "), hint: na.map((x) => `${x.label}: ${x.hint}`).join("\n") };
+          return <KpiTile key="na" k={k} compact={compact} />;
+        })()}
+      </div>
+      <button className="ghost xs gtoggle" onClick={() => { setCompact(!compact); safeSet("qe.rb.1b", compact ? "e" : "c"); }}
+        title={compact ? "Show larger tiles with trends" : "Back to one compact row"}>{compact ? "▾" : "▴"}</button>
+    </div>
+  );
+}
+
+/** Shown while the app is on a simulated day: says why, and fetches the DhanHQ history on request. */
+export function SimNotice() {
+  const { data: h, reload } = usePoll<any>("/api/datalib/history_auto", 5000);
+  const { data: c } = usePoll<any>("/api/dhan/credentials", 15000);
+  const [busy, setBusy] = useState(false);
+  const has = !!(c?.token_set && c?.client_id_set);
+  const expired = !!c?.token_expiry?.expired;
+  const files = (h?.files ?? []).filter((f: any) => f.rows > 0);
+  const why = !c ? "Checking the DhanHQ settings…"
+    : !has ? "No DhanHQ client ID or token yet. Save them in Administration › DhanHQ Administration; the app then fetches the last market days by itself."
+    : expired ? "The saved DhanHQ access token has expired (they last 24 hours). Generate a new one on web.dhan.co and save it in Administration › DhanHQ Administration."
+    : c.token_matches_client_id === false ? "The saved token belongs to a different DhanHQ client ID. Check both in Administration › DhanHQ Administration."
+    : h?.running ? "Fetching the DhanHQ 1-minute history now. The app switches to the last market day as soon as it arrives."
+    : h?.last_result && h.last_result !== "ok" ? `DhanHQ history: ${h.last_result}`
+    : files.length ? "DhanHQ history is on disk; switching to the last market day…"
+    : "Token found. DhanHQ history has not been fetched yet.";
+  return (
+    <div className="simnote" role="status">
+      <b>Showing a SIMULATED day.</b> <span>{why}</span>
+      {has && !expired && !h?.running && <button className="xs" disabled={busy} onClick={async () => { setBusy(true); try { await post("/api/datalib/history_auto/run", {}); } finally { setBusy(false); reload(); } }}>Fetch DhanHQ history now</button>}
+    </div>
+  );
+}

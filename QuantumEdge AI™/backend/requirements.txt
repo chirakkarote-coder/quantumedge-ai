@@ -1,0 +1,38 @@
+# Runtime (Python 3.11 or 3.12). Exact versions: these are the versions the tests ran on.
+# Do not loosen them: on 4 Dec 2026 opentelemetry-api 1.46.0 (pulled in by FastAPI) broke every request.
+# run.bat installs these from the bundled wheels folder first, so no internet is needed.
+fastapi==0.165.1
+starlette==1.10.0
+opentelemetry-api==1.45.3
+annotated-doc==0.0.7
+anyio==4.16.0
+idna==3.20
+typing_extensions==4.16.0
+typing-inspection==0.4.5
+pydantic==2.14.4
+pydantic_core==2.50.5
+annotated-types==0.8.0
+uvicorn==0.55.0
+click==8.5.1
+h11==0.16.0
+colorama==0.4.6 ; sys_platform == "win32"
+pyyaml==6.0.4
+# IANA time-zone database for world market clocks (Windows Python has none). Approved by Manoj 5 Dec (QEA-MSH-001 16.3).
+tzdata==2026.6
+# DhanHQ recorder (market data only), started by the app in market hours
+websockets==17.4
+httpx==0.29.0
+httpcore==1.0.9
+certifi==2026.11.20
+# ORACLE forecast models (1M-60M architecture). Approved by Manoj on 5 Dec 2026: LightGBM primary, XGBoost
+# challenger, hmmlearn regime probabilities, scikit-learn (also supplies the OpenMP DLL on Windows).
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.9.1
+joblib==1.6.0
+threadpoolctl==3.8.0
+cloudpickle==3.1.3
+narwhals==2.30.0
+lightgbm==4.7.0
+xgboost==3.4.1
+hmmlearn==0.3.3
