@@ -32,39 +32,54 @@ const offText = (min: number) => `UTC${min >= 0 ? "+" : "−"}${Math.floor(Math.
 /* ---------- exchanges: regular hours in local time (holidays: NSE only) ---------- */
 type Sess = [number, number];  // minutes from local midnight
 const hm = (s: string) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
-type Ex = { code: string; city: string; exch: string; tz: string; pre?: Sess; sess: Sess[]; post?: Sess; note?: string };
+type Ex = { code: string; city: string; exch: string; tz: string; pre?: Sess; sess: Sess[]; post?: Sess; note?: string; days?: number[] };
 export const EXCHANGES: Ex[] = [
   { code: "SYD", city: "Sydney", exch: "ASX", tz: "Australia/Sydney", pre: [hm("07:00"), hm("10:00")], sess: [[hm("10:00"), hm("16:00")]] },
   { code: "TYO", city: "Tokyo", exch: "TSE", tz: "Asia/Tokyo", sess: [[hm("09:00"), hm("11:30")], [hm("12:30"), hm("15:30")]] },
   { code: "HKG", city: "Hong Kong", exch: "HKEX", tz: "Asia/Hong_Kong", pre: [hm("09:00"), hm("09:30")], sess: [[hm("09:30"), hm("12:00")], [hm("13:00"), hm("16:00")]] },
   { code: "SGP", city: "Singapore", exch: "SGX", tz: "Asia/Singapore", pre: [hm("08:30"), hm("09:00")], sess: [[hm("09:00"), hm("12:00")], [hm("13:00"), hm("17:00")]] },
+  { code: "GIFT", city: "GIFT City", exch: "NSE IX (GIFT Nifty)", tz: "Asia/Kolkata", sess: [[hm("06:30"), hm("15:40")], [hm("16:35"), hm("02:45")]], note: "Second session runs past midnight" },
   { code: "IST", city: "Mumbai", exch: "NSE", tz: "Asia/Kolkata", pre: [hm("09:00"), hm("09:15")], sess: [[hm("09:15"), hm("15:30")]] },
   { code: "FRA", city: "Frankfurt", exch: "Xetra", tz: "Europe/Berlin", sess: [[hm("09:00"), hm("17:30")]] },
   { code: "LON", city: "London", exch: "LSE", tz: "Europe/London", pre: [hm("07:50"), hm("08:00")], sess: [[hm("08:00"), hm("16:30")]] },
+  { code: "CHI", city: "Chicago", exch: "CME equity futures", tz: "America/Chicago", sess: [[hm("17:00"), hm("16:00")]], days: [6, 0, 1, 2, 3], note: "Sunday to Friday, daily break 16:00–17:00 CT" },
   { code: "NY", city: "New York", exch: "NYSE", tz: "America/New_York", pre: [hm("04:00"), hm("09:30")], sess: [[hm("09:30"), hm("16:00")]], post: [hm("16:00"), hm("20:00")] },
 ];
 const eastToWest = <T extends { tz: string }>(xs: T[]) => [...xs].sort((a, b) => utcOffsetMin(b.tz) - utcOffsetMin(a.tz));
 
 const dur = (min: number) => min < 60 ? `${min}m` : min < 1440 ? `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}m` : `${Math.floor(min / 1440)}d ${Math.floor((min % 1440) / 60)}h`;
 
-/** State now and minutes to the next change, from regular hours (weekends closed). */
+/** State now and minutes to the next change, from regular hours (weekends closed). Sessions whose end is
+ * before their start run past midnight; `days` lists the weekdays (Mon=0) a session starts on. */
 export function exState(ex: Ex, d = new Date(), nseClosedToday?: boolean) {
   const p = partsIn(ex.tz, d);
   const now = p.h * 60 + p.m;
-  const weekday = p.wd >= 0 && p.wd <= 4 && !(ex.code === "IST" && nseClosedToday);
-  if (weekday) {
-    for (let i = 0; i < ex.sess.length; i++) {
-      const [a, b] = ex.sess[i];
-      if (now >= a && now < b) return { state: "OPEN", label: `closes in ${dur(b - now)}`, local: p.hhmm };
-      if (i + 1 < ex.sess.length && now >= b && now < ex.sess[i + 1][0]) return { state: "LUNCH", label: `reopens in ${dur(ex.sess[i + 1][0] - now)}`, local: p.hhmm };
+  const startDays = ex.days ?? [0, 1, 2, 3, 4];
+  const closedToday = ex.code === "IST" && nseClosedToday;
+  const today = startDays.includes(p.wd) && !closedToday;
+  const yday = startDays.includes((p.wd + 6) % 7);
+  for (let i = 0; i < ex.sess.length; i++) {
+    const [a, b] = ex.sess[i];
+    if (b > a) {
+      if (today && now >= a && now < b) return { state: "OPEN", label: `closes in ${dur(b - now)}`, local: p.hhmm };
+    } else {
+      if (today && now >= a) return { state: "OPEN", label: `closes in ${dur(1440 - now + b)}`, local: p.hhmm };
+      if (yday && now < b && !(ex.code === "GIFT" && p.wd === 0)) return { state: "OPEN", label: `closes in ${dur(b - now)}`, local: p.hhmm };
+    }
+  }
+  if (today) {
+    for (let i = 0; i + 1 < ex.sess.length; i++) {
+      const b = ex.sess[i][1], n = ex.sess[i + 1][0];
+      if (now >= b && now < n) return { state: "LUNCH", label: `reopens in ${dur(n - now)}`, local: p.hhmm };
     }
     if (ex.pre && now >= ex.pre[0] && now < ex.pre[1]) return { state: "PRE-OPEN", label: `opens in ${dur(ex.pre[1] - now)}`, local: p.hhmm };
     if (ex.post && now >= ex.post[0] && now < ex.post[1]) return { state: "AFTER HOURS", label: `ends in ${dur(ex.post[1] - now)}`, local: p.hhmm };
     if (now < ex.sess[0][0]) return { state: "CLOSED", label: `opens in ${dur(ex.sess[0][0] - now)}`, local: p.hhmm };
+    const later = ex.sess.find(([a]) => a > now);
+    if (later) return { state: "CLOSED", label: `opens in ${dur(later[0] - now)}`, local: p.hhmm };
   }
-  // next weekday open
   let days = 1, wd = p.wd;
-  for (; days < 8; days++) { wd = (wd + 1) % 7; if (wd <= 4) break; }
+  for (; days < 8; days++) { wd = (wd + 1) % 7; if (startDays.includes(wd)) break; }
   return { state: "CLOSED", label: `opens in ${dur(days * 1440 - now + ex.sess[0][0])}`, local: p.hhmm };
 }
 
@@ -74,17 +89,24 @@ function useNow(ms = 1000) {
   return t;
 }
 
-const stKind = (s: string) => s === "OPEN" ? "open" : s === "PRE-OPEN" || s === "AFTER HOURS" ? "pre" : s === "LUNCH" ? "lunch" : "closed";
+const stKind = (s: string) => s === "OPEN" ? "open" : s === "PRE-OPEN" || s === "AFTER HOURS" || s === "OPEN*" || s === "UNKNOWN" ? "pre" : s === "LUNCH" ? "lunch" : "closed";
 
 export function MarketClocks({ compact }: { compact?: boolean }) {
   const now = useNow(1000);
   const { data: ms } = usePoll<any>("/api/market_status", 30000);
+  const { data: nse } = usePoll<any>("/api/market/status?segment=NSE_EQUITY_CASH", 15000);
   const nseHoliday = ms && ms.state === "CLOSED" && /holiday/i.test(ms.reason ?? "");
+  const nseState = (s: any) => {
+    if (!nse) return s;
+    const st = nse.display === "OPEN" ? "OPEN" : nse.display.startsWith("OPEN") ? "OPEN*" : nse.display === "PREOPEN" || nse.display === "AUCTION" ? "PRE-OPEN" : nse.display;
+    const secs = nse.time_to_close_seconds ?? nse.time_to_open_seconds;
+    return { ...s, state: st, label: secs != null ? `${nse.time_to_close_seconds != null ? "closes" : "opens"} in ${dur(Math.round(secs / 60))}` : nse.session_name };
+  };
   return (
     <Card title="Market clocks · east to west" right={<span className="small muted">local time</span>}>
       <div className={`clocks ${compact ? "compact" : ""}`}>
         {eastToWest(EXCHANGES).map((ex) => {
-          const s = exState(ex, now, nseHoliday);
+          const s = ex.code === "IST" ? nseState(exState(ex, now, nseHoliday)) : exState(ex, now, nseHoliday);
           const label = s.label;
           return (
             <div key={ex.code} className={`clock ${stKind(s.state)} ${ex.code === "IST" ? "home" : ""}`} title={`${ex.city} · ${ex.exch} · ${offText(utcOffsetMin(ex.tz, now))}. Regular hours ${ex.sess.map(([a, b]) => `${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}–${String(Math.floor(b / 60)).padStart(2, "0")}:${String(b % 60).padStart(2, "0")}`).join(", ")} local.`}>
@@ -96,7 +118,7 @@ export function MarketClocks({ compact }: { compact?: boolean }) {
           );
         })}
       </div>
-      {!compact && <p className="small muted">Regular exchange hours, weekends closed. NSE holidays come from the app's NSE calendar; other exchanges' holidays are not checked, so a clock can say OPEN on a foreign holiday. NY shows pre-market 04:00–09:30 and after hours 16:00–20:00 ET.</p>}
+      {!compact && <p className="small muted">Local times and daylight saving come from the time-zone database in your browser, never a fixed offset. NSE (IST) comes from the app's session engine: holiday calendar first, then the schedule; OPEN* means the schedule is not yet verified from an NSE circular. Other exchanges show regular hours only (schedule PENDING VERIFICATION) and their holidays are not loaded, so a clock can read OPEN on a foreign holiday. GIFT Nifty's second session and CME's near 23-hour session run past midnight. NY shows pre-market 04:00–09:30 and after hours 16:00–20:00 ET.</p>}
       {compact && <p className="small muted">Regular hours; NSE holidays checked, other exchanges' holidays not. Hover a clock for its hours.</p>}
     </Card>
   );
@@ -245,12 +267,12 @@ export function CorrelationPanel() {
 }
 
 /* ---------- institutional flow: slots kept, no permitted source yet ---------- */
-const FLOWS = ["FII cash", "DII cash", "FII index futures", "FII stock futures", "FII index options", "FII stock options", "Block deals", "Dark pool proxy"];
+const FLOWS = ["FII cash", "DII cash", "FII index futures", "FII stock futures", "FII index options", "FII stock options", "Bulk / block deals", "Dark pool proxy"];
 export function FlowPanel() {
   return (
     <Card title="Institutional flow (today)" right={<Badge kind="bad">UNAVAILABLE</Badge>}>
       <div className="flow">{FLOWS.map((f) => (
-        <div key={f} className="frow na"><span>{f}</span><b>N/A</b><span className="small muted">{f === "Dark pool proxy" ? "no Indian dark pools; no such data" : "no permitted source"}</span></div>))}</div>
+        <div key={f} className="frow na"><span>{f}</span><b>{f === "Dark pool proxy" ? "NOT IMPLEMENTED" : "UNAVAILABLE"}</b><span className="small muted">{f === "Dark pool proxy" ? "removed (QEA-MSH-001 14.2): bulk/block deals are not dark-pool trading" : f.startsWith("Bulk") ? "RESTRICTED source (NSE terms)" : "no permitted source"}</span></div>))}</div>
       <p className="small muted">FII/DII and participant-wise derivatives data are published by NSE after the close, but NSE's website terms bar automated collection, and DhanHQ does not provide them. They stay UNAVAILABLE until an approved source exists (for example a daily file you download from NSE and import, or a licensed feed). No numbers are shown in their place.</p>
     </Card>
   );

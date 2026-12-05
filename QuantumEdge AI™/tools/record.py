@@ -34,6 +34,10 @@ if os.environ.get("QE_EXTRA_INDICES", "1") != "0":
         extra_segments.install()  # stocks, ETFs, MCX, monthly index and stock options (display only; needs the indices for spot)
 
 ARGV = sys.argv[1:] or ["record"]
+# QEA-MSH-001: from 7 Dec 2026 NSE equity derivatives trade until 15:45 (press report; circular pending
+# verification). Recording market data past the close is harmless, so record until 15:50 unless told otherwise.
+if ARGV and ARGV[0] == "record" and not any(a.startswith("--until") for a in ARGV):
+    ARGV = ARGV + ["--until", os.environ.get("QE_RECORD_UNTIL", "15:50")]
 DATA = Path(os.environ["QE_DATA_DIR"])
 
 

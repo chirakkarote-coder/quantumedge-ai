@@ -20,11 +20,12 @@ import { CrossHeatmap, IndexHeatmap } from "./heatmap";
 import { AiCommandCentre, ChainPro, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
 import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
 import { SectionGauges } from "./gauge";
-import { CorrelationPanel, EventRadar, FlowPanel, GlobalStrip, GlobalTop, IndiaIndexRow, MarketClocks, MarketHealth, SectorHeatmap } from "./world";
+import { DealTables, HolidayCalendar, MarketStatusPanel, MarketStatusRibbon, ScheduleVersions, SessionEvents, SessionSegments, SmartMoneyPanel, SourceRegister } from "./session";
+import { CorrelationPanel, EventRadar, GlobalStrip, GlobalTop, IndiaIndexRow, MarketClocks, MarketHealth, SectorHeatmap } from "./world";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
-import { DataLibrary, LiveCard, LiveStrip, MarketStatusBadge } from "./datalib";
+import { DataLibrary, LiveCard, LiveStrip } from "./datalib";
 import { ChartWindowToggle } from "./charts";
 import { AllCommentary, COMMENTARY_TOPIC, LiveCommentary, SECTION_TOPIC } from "./commentary";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
@@ -59,10 +60,13 @@ const NAV: Section[] = [
   ] },
   { id: "market", n: "02", icon: "📊", name: "Market Intelligence", items: [
     { name: "Global Markets", view: () => stack(<GlobalStrip />, <div className="grid two"><MarketClocks /><EventRadar limit={8} /></div>,
-        <div className="grid two"><CorrelationPanel /><FlowPanel /></div>,
+        <div className="grid two"><CorrelationPanel /><SmartMoneyPanel compact /></div>,
         <GlobalMarkets title="Global markets · detail" />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
     { name: "Indian Markets", view: (c) => stack(<IndiaIndexRow />, <div className="grid two"><MarketHealth focus={c.focus} go={c.go} /><SectorHeatmap /></div>,
-        <div className="grid two"><FlowPanel /><EventRadar limit={6} /></div>, <IndianMarkets focus={c.focus} />) },
+        <div className="grid two"><SmartMoneyPanel compact /><EventRadar limit={6} /></div>, <IndianMarkets focus={c.focus} />) },
+    { name: "Market Session", view: () => stack(<div className="grid two"><MarketStatusPanel /><SessionSegments /></div>,
+        <div className="grid two"><HolidayCalendar /><SessionEvents /></div>, <ScheduleVersions />) },
+    { name: "Institutional Activity", view: () => stack(<div className="grid two"><SmartMoneyPanel /><SourceRegister /></div>, <DealTables />) },
     { name: "Stocks, ETFs & Commodities", view: () => <MarketsBoard /> },
     { name: "Market Breadth", view: () => <div className="grid two"><BreadthCard /></div> },
     { name: "Economic Calendar", view: () => <EconomicCalendar /> },
@@ -175,6 +179,7 @@ const NAV: Section[] = [
     { name: "Broker Integration", view: (c) => <DhanHQ st={c.st} admin /> },
     { name: "DhanHQ Administration", view: (c) => stack(<LiveCard />, <DhanHQ st={c.st} />) },
     { name: "Context Data Sources", view: () => <ContextSources /> },
+    { name: "Market Session", view: () => stack(<ScheduleVersions />, <div className="grid two"><HolidayCalendar /><SourceRegister /></div>) },
     { name: "API Management", view: () => <ApiList /> },
     { name: "Application Configuration", view: () => <SettingsView /> },
   ] },
@@ -339,7 +344,7 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
       <div className="brand">QuantumEdge AI™ <span className="ver">v{VERSION} · PAPER · LOCAL</span></div>
       <span className="spacer" />
       <div className="chips">
-        <MarketStatusBadge />
+        <MarketStatusRibbon onOpen={() => go("market", "Market Session")} />
         <ChartWindowToggle />
         <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? `${run.last_available ? "LAST MARKET DAY" : "REPLAY"}${run.replay_day ? ` ${new Date(`${run.replay_day}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" })}` : ""}` : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
         <Badge kind={allPass ? "ok" : anyH ? "warn" : "muted"} title={UNDERLYINGS.map((u) => `${u} ${health[u]?.result ?? "—"}`).join(", ")}>Data {allPass ? "VALID" : anyH ? "DEGRADED" : "—"}</Badge>

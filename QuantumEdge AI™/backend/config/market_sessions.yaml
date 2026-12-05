@@ -1,0 +1,96 @@
+# Segment session schedules (QEA-MSH-001 module B). Configuration, not code: change a timing here,
+# never in Python. Each segment keeps every version; a new version gets its own effective_from and the
+# old one stays (never overwrite a verified record). Times are local exchange time.
+#
+# source_status:
+#   VERIFIED              read from the exchange's own circular by a person (MANUAL_REFERENCE), with the reference
+#   PENDING_VERIFICATION  from a secondary report or the spec's reference table; the status engine shows UNKNOWN
+#                         instead of OPEN wherever the unverified part decides the answer
+# To verify: read the NSE circular in a browser, then press "Mark verified" in Administration > Market Session
+# (records who, when and the circular reference in data/market_session_verifications.json, an audit trail that
+# leaves this file untouched), or set source_status: VERIFIED and fill circular / verified_on here.
+# Automated collection from NSE pages is not authorised (QEA-MSH-001 3.4), so this file is updated by hand.
+
+segments:
+  NSE_EQUITY_CASH:
+    exchange: NSE
+    timezone: Asia/Kolkata
+    versions:
+      - effective_from: 2025-01-01
+        preopen_order_entry: ["09:00", "09:08"]
+        preopen_matching: ["09:08", "09:12"]
+        preopen_buffer: ["09:12", "09:15"]
+        regular: ["09:15", "15:30"]
+        closing_session: null            # current closing auction schedule not verified: shown as UNKNOWN, not a guess
+        source: "Long-standing NSE timings (normal market 09:15-15:30, pre-open 09:00-09:15); not re-read from a circular by this app"
+        source_status: PENDING_VERIFICATION
+        circular: null
+        verified_on: null
+        note: "Spec 4.3 lists pre-open entry 09:00-09:10 and matching 09:10-09:12; the app uses NSE's long-standing 09:00-09:08 / 09:08-09:12 until a circular says otherwise."
+      - effective_from: 2026-12-07
+        preopen_order_entry: ["09:00", "09:08"]
+        preopen_matching: ["09:08", "09:12"]
+        preopen_buffer: ["09:12", "09:15"]
+        regular: ["09:15", "15:30"]
+        closing_session: null            # revised closing auction session from 7 Dec: phase times unresolved in the reports read
+        source: "IANS report, 7 Nov 2026: NSE overhauls the closing auction session from 7 Dec (phase times not stated consistently)"
+        source_status: PENDING_VERIFICATION
+        circular: null
+        verified_on: null
+
+  NSE_EQUITY_DERIVATIVES:
+    exchange: NSE
+    timezone: Asia/Kolkata
+    versions:
+      - effective_from: 2025-01-01
+        regular: ["09:15", "15:30"]
+        expiring_index_close: "15:30"
+        source: "Long-standing NSE F&O normal market 09:15-15:30; not re-read from a circular by this app"
+        source_status: PENDING_VERIFICATION
+        circular: null
+        verified_on: null
+      - effective_from: 2026-12-07
+        regular: ["09:15", "15:45"]
+        expiring_index_close: "15:30"     # QEA-MSH-001 4.3: expiring index derivatives stop at 15:30 on expiry day
+        expiring_stock_close: null        # not stated in the reports read
+        source: "QEA-MSH-001 4.3 (Nov 2026 NSE update) and IANS report of 7 Nov 2026: equity derivatives extended to 15:45 from 7 Dec"
+        source_status: PENDING_VERIFICATION
+        circular: null
+        verified_on: null
+
+  NSE_CURRENCY_DERIVATIVES:
+    exchange: NSE
+    timezone: Asia/Kolkata
+    versions:
+      - effective_from: 2025-01-01
+        regular: ["09:00", "17:00"]
+        source: "NSE currency derivatives normal market 09:00-17:00 (reference)"
+        source_status: PENDING_VERIFICATION
+        circular: null
+        verified_on: null
+
+  MCX_COMMODITY:
+    exchange: MCX
+    timezone: Asia/Kolkata
+    versions:
+      - effective_from: 2025-01-01
+        regular: ["09:00", null]          # evening close depends on US daylight saving and the commodity: not configured
+        source: "MCX hours vary by commodity and US daylight saving; not configured"
+        source_status: PENDING_VERIFICATION
+        circular: null
+        verified_on: null
+
+# Global market clocks (QEA-MSH-001 module N). Regular hours in local time, IANA time zones (daylight saving
+# comes from the time-zone database, never a hard-coded offset). Foreign holidays are not loaded, so a
+# clock can read REGULAR on a local holiday: every row says schedule_status PENDING_VERIFICATION.
+global_markets:
+  - {code: SYD, market: ASX, city: Sydney, timezone: Australia/Sydney, preopen: ["07:00", "10:00"], sessions: [["10:00", "16:00"]]}
+  - {code: TYO, market: TSE, city: Tokyo, timezone: Asia/Tokyo, sessions: [["09:00", "11:30"], ["12:30", "15:30"]]}
+  - {code: HKG, market: HKEX, city: Hong Kong, timezone: Asia/Hong_Kong, preopen: ["09:00", "09:30"], sessions: [["09:30", "12:00"], ["13:00", "16:00"]]}
+  - {code: SGP, market: SGX, city: Singapore, timezone: Asia/Singapore, preopen: ["08:30", "09:00"], sessions: [["09:00", "12:00"], ["13:00", "17:00"]]}
+  - {code: GIFT, market: NSE IX (GIFT Nifty), city: GIFT City, timezone: Asia/Kolkata, sessions: [["06:30", "15:40"], ["16:35", "02:45"]], note: "Two sessions per NSE IX; the second runs past midnight. Not a DhanHQ segment, so no GIFT Nifty price."}
+  - {code: IST, market: NSE, city: Mumbai, timezone: Asia/Kolkata, nse: true}
+  - {code: FRA, market: Xetra, city: Frankfurt, timezone: Europe/Berlin, sessions: [["09:00", "17:30"]]}
+  - {code: LON, market: LSE, city: London, timezone: Europe/London, preopen: ["07:50", "08:00"], sessions: [["08:00", "16:30"]]}
+  - {code: CHI, market: CME (equity index futures), city: Chicago, timezone: America/Chicago, sessions: [["17:00", "16:00"]], start_days: [6, 0, 1, 2, 3], note: "Sunday to Friday, near 23-hour session with a daily break 16:00-17:00 CT"}
+  - {code: NY, market: NYSE / Nasdaq, city: New York, timezone: America/New_York, preopen: ["04:00", "09:30"], sessions: [["09:30", "16:00"]], post: ["16:00", "20:00"]}

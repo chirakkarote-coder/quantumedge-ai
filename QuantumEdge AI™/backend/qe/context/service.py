@@ -62,8 +62,15 @@ def _nth_sunday(y: int, m: int, n: int) -> date:
 
 
 def us_eastern_offset_h(d: date) -> int:
-    """US Eastern UTC offset: daylight time from the 2nd Sunday of March to the 1st Sunday of November."""
-    return -4 if _nth_sunday(d.year, 3, 2) <= d < _nth_sunday(d.year, 11, 1) else -5
+    """US Eastern UTC offset on day d (noon). The IANA time-zone database (zoneinfo) is used first
+    (QEA-MSH-001 16.3); only where the PC has none (Windows without tzdata) the published US rule is used:
+    daylight time from the 2nd Sunday of March to the 1st Sunday of November."""
+    try:
+        from zoneinfo import ZoneInfo
+        off = datetime(d.year, d.month, d.day, 12, tzinfo=ZoneInfo("America/New_York")).utcoffset()
+        return int(off.total_seconds() // 3600)
+    except Exception:  # noqa: BLE001 - no time-zone database
+        return -4 if _nth_sunday(d.year, 3, 2) <= d < _nth_sunday(d.year, 11, 1) else -5
 
 
 def event_start_ms(day: str, hhmm: str | None, country: str | None) -> tuple[int, str]:

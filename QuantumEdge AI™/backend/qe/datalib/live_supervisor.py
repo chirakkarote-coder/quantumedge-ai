@@ -10,7 +10,7 @@ Rules:
 - Only switches the screens to LIVE when the current run was started automatically (or nothing
   is running). A replay or simulation the user picked is left alone.
 - The recorder runs as its own background process, logs to data/logs/recorder_<date>.log, and
-  stops itself at 15:35 IST; it keeps recording if the app window is closed. "Stop recorder"
+  stops itself at 15:50 IST (F&O to 15:45 from 7 Dec 2026); it keeps recording if the app window is closed. "Stop recorder"
   writes data/recorder.stop, which the recorder sees and then saves and exits.
 - At most 3 start attempts a day, at least 3 minutes apart (an expired token fails fast).
 - QE_AUTO_LIVE=0 in .env or the environment turns all of this off.

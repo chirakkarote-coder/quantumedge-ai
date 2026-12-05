@@ -491,9 +491,11 @@ async def lifespan(_app: FastAPI):
     threading.Thread(target=last_chains.backfill_iv, name="iv-backfill", daemon=True).start()
     if (env("QE_HISTORY_AUTO", "1") or "1") != "0":
         history_keeper.start()   # rolling 1-month DhanHQ 1-minute history, updated after each close
+    threading.Thread(target=_session_loop, args=(_session_stop,), name="market-session", daemon=True).start()
     if (env("QE_ORACLE_WEEKLY", "1") or "1") != "0":
         threading.Thread(target=_learning_loop, args=(_learning_stop,), name="oracle-weekly", daemon=True).start()
     yield
+    _session_stop.set()
     _learning_stop.set()
     _lastday_stop.set()
     history_keeper.stop()
@@ -1649,6 +1651,135 @@ CSV_KINDS = ("sessions", "quotes", "history", "options_history")
 def market_status_ep() -> dict:
     """NSE market state for the top panel (OPEN / PRE-OPEN / CLOSED) and the next open."""
     return market_hours.status()
+
+
+# ---------------------------------------------------------------- QEA-MSH-001: market session, calendar, clocks
+from ..datalib.market_session import MarketSession  # noqa: E402
+from ..datalib.institutional import InstitutionalActivity  # noqa: E402
+
+market_session = MarketSession(DATA_DIR)
+institutional = InstitutionalActivity()
+_session_stop = threading.Event()
+
+
+def _expiry_today() -> bool | None:
+    """True when a REAL option chain says today is NIFTY's or BANK NIFTY's expiry (None when no real chain)."""
+    today = datetime.now(market_hours.IST).date().isoformat()
+    seen = False
+    for u in ("NIFTY", "BANKNIFTY"):
+        try:
+            v = last_chains.get(u)
+        except Exception:  # noqa: BLE001
+            v = None
+        if v and v.get("expiry"):
+            seen = True
+            if str(v["expiry"])[:10] == today:
+                return True
+    return False if seen else None
+
+
+def _session_loop(stop: threading.Event) -> None:
+    while not stop.is_set():
+        try:
+            market_session.tick()
+        except Exception:  # noqa: BLE001
+            logging.getLogger("qe.api").exception("market session tick")
+        stop.wait(15)
+
+
+@app.get("/api/market/status")
+def market_status_v2(segment: str = "NSE_EQUITY_DERIVATIVES") -> dict:
+    """Segment-aware NSE status (QEA-MSH-001 5.2): calendar first, then the versioned schedule. Display only."""
+    return market_session.status(segment, expiry_today=_expiry_today() if segment == "NSE_EQUITY_DERIVATIVES" else None)
+
+
+@app.get("/api/market/status/all")
+def market_status_all() -> dict:
+    return market_session.status_all(expiry_today=_expiry_today())
+
+
+@app.get("/api/market/calendar")
+def market_calendar(from_date: str | None = None, to_date: str | None = None) -> dict:
+    try:
+        a = date.fromisoformat(from_date) if from_date else None
+        b = date.fromisoformat(to_date) if to_date else None
+    except ValueError:
+        raise HTTPException(400, "dates must be YYYY-MM-DD")
+    return market_session.calendar_view(a, b)
+
+
+@app.get("/api/market/sessions/special")
+def market_special() -> dict:
+    return {"sessions": market_session.special_sessions(), "decision_use": False}
+
+
+@app.get("/api/market/schedule")
+def market_schedule() -> dict:
+    """Every configured schedule version with its verification state (for the Market Status panel)."""
+    cfg = market_session.config().get("segments") or {}
+    out = []
+    for seg, c in cfg.items():
+        for v in c.get("versions") or []:
+            d = date.fromisoformat(str(v["effective_from"]))
+            cur, _ = market_session.version(seg, d)
+            out.append({"segment": seg, **{k: (str(x) if k == "effective_from" else x) for k, x in (cur or v).items()}})
+    return {"versions": out, "verifications": market_session.verifications(), "decision_use": False}
+
+
+class VerifyIn(BaseModel):
+    segment: str
+    effective_from: str
+    circular: str
+    verified_by: str = "user"
+
+
+@app.post("/api/market/verify", dependencies=[Depends(_local_only)])
+def market_verify(body: VerifyIn) -> dict:
+    """A person confirms a schedule version after reading the NSE circular (audit record; the YAML is untouched)."""
+    try:
+        return market_session.verify(body.segment, body.effective_from, body.circular, body.verified_by)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/market/events")
+def market_events(limit: int = 50) -> dict:
+    return {"events": market_session.events(min(max(limit, 1), 500)), "authority": "NONE (audit record only)"}
+
+
+@app.get("/api/markets/status/all")
+def markets_status_all() -> dict:
+    """Global market clocks (QEA-MSH-001 module N), east to west, from the IANA time-zone database."""
+    return market_session.global_status()
+
+
+@app.get("/api/institutional-activity/summary")
+def ia_summary() -> dict:
+    return institutional.summary()
+
+
+@app.get("/api/institutional-activity/bulk-deals")
+def ia_bulk(from_date: str | None = None, to_date: str | None = None, symbol: str | None = None,
+            side: str | None = None, minimum_value: float | None = None, page: int = 1) -> dict:
+    return institutional.deals("BULK", from_date, to_date, symbol, side, minimum_value, page)
+
+
+@app.get("/api/institutional-activity/block-deals")
+def ia_block(from_date: str | None = None, to_date: str | None = None, symbol: str | None = None,
+             side: str | None = None, minimum_value: float | None = None, page: int = 1) -> dict:
+    return institutional.deals("BLOCK", from_date, to_date, symbol, side, minimum_value, page)
+
+
+@app.get("/api/institutional-activity/large-deals")
+def ia_large(from_date: str | None = None, to_date: str | None = None, symbol: str | None = None,
+             side: str | None = None, minimum_value: float | None = None, page: int = 1) -> dict:
+    return institutional.deals("LARGE", from_date, to_date, symbol, side, minimum_value, page)
+
+
+@app.get("/api/economic-events")
+def economic_events() -> dict:
+    """Event radar (module O): official calendar events plus option expiries in use."""
+    return context_radar()
 
 
 def _csv_files(kind: str) -> list[dict]:

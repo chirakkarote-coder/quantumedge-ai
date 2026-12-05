@@ -194,7 +194,7 @@ if errorlevel 1 (
 )
 echo.
 echo  DhanHQ recorder starting. Data goes to %APP%data\sessions
-echo  Keep this window open until 15:35 IST. Ctrl+C stops early and still saves.
+echo  Keep this window open until 15:50 IST (F&O trades to 15:45 from 7 Dec). Ctrl+C stops early and still saves.
 echo.
 "%RPY%" "%APP%tools\record.py" %ARGS%
 echo.
