@@ -185,6 +185,7 @@ export function OracleValidation({ focus }: { focus: string }) {
       </Card>}
 
       <OracleWalkForward u={u} />
+      <OracleHorizons u={u} />
       <OracleRegistry />
     </div>
   );
@@ -302,6 +303,45 @@ export function OracleRegistry() {
           { k: "a", label: "", r: (c: any) => c.gate === "PASSED" ? <button className="link" onClick={() => ask(c)}>Request review</button> : null },
         ]} rows={rows} />}
       {(g.requests ?? []).length > 0 && <p className="small">Requests: {g.requests.map((r: any) => `${r.model} (${r.underlying}) ${r.status}`).join(" · ")}</p>}
+    </Card>
+  );
+}
+
+/* ---------- multi-horizon heads (1M-60M architecture, 5 Dec): one scorecard per horizon ---------- */
+const HZ_MODELS = ["CLIM", "LOGIT", "LGBM", "XGB"];
+export function OracleHorizons({ u }: { u: string }) {
+  const { data } = usePoll<any>("/api/oracle_research/horizons", 5000);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [hs, setHs] = useState<number[]>([5, 15]);
+  const runs: any[] = (data?.runs ?? []).filter((r: any) => r.id.endsWith("_" + u));
+  const running = runs.find((r) => r.state === "RUNNING");
+  const done = runs.find((r) => r.state === "FINISHED");
+  const res = done?.result;
+  const start = async () => { try { await post("/api/oracle_research/horizons", { underlying: u, horizons: hs }); setMsg(null); } catch (e: any) { setMsg(String(e.message || e)); } };
+  const all = [1, 3, 5, 10, 15, 30, 60];
+  return (
+    <Card title={`Multi-horizon heads 1M–60M · ${u}`} className="span2" right={<Badge kind="info">RESEARCH ONLY</Badge>}>
+      <div className="osf-ctl">
+        {all.map((h) => <button key={h} className={`chip ${hs.includes(h) ? "on" : ""}`} onClick={() => setHs(hs.includes(h) ? hs.filter((x) => x !== h) : [...hs, h].sort((a, b) => a - b))}>{h}M</button>)}
+        <span className="spacer" />
+        <button className="sm" disabled={!!running || !hs.length} onClick={start}>{running ? `Running… ${running.progress?.note ?? ""}` : "Run walk-forward"}</button>
+      </div>
+      {msg && <p className="small bad">{msg}</p>}
+      {!res ? <Empty>No finished run for {u} yet. It uses the 1-minute index history in Data Library; build order is {(data?.build_order ?? []).join(", ")}.</Empty> : res.status === "FAILED" ? <Empty>Run failed: {res.error}</Empty> : <>
+        <p className="small muted">{res.days} days ({res.first_day} to {res.last_day}) · {res.folds} test windows of {res.config.test_days} days · train {res.config.train_days} days · embargo {res.config.embargo} · {res.config.holdout_days} final days held out untouched · {res.seconds}s</p>
+        <div style={{ overflowX: "auto" }}><table className="tbl">
+          <thead><tr><th>Head</th><th>Model</th><th>Forecasts</th><th>Accuracy</th><th>Balanced</th><th>Direction (UP vs DOWN)</th><th>Log loss</th><th>Brier</th><th>Calib. error</th><th>MAE pts</th><th>Beats base rate?</th><th>Research range</th><th>Grade</th></tr></thead>
+          <tbody>{Object.entries(res.by_horizon).map(([h, v]: any) => HZ_MODELS.map((m, i) => {
+            const s = v[m];
+            if (!s) return m === "LGBM" || m === "XGB" ? <tr key={h + m}><td>{i ? "" : h}</td><td>{m}</td><td colSpan={11} className="small muted">{v.model_status?.[m] ?? "not run"}</td></tr> : null;
+            return <tr key={h + m}><td>{i ? "" : h}</td><td>{m}</td><td>{s.n}</td><td>{pct(s.accuracy, 1)}</td><td>{pct(s.balanced_accuracy, 1)}</td><td>{pct(s.directional_accuracy, 1)}</td>
+              <td>{fmt(s.log_loss, 4)}</td><td>{fmt(s.brier, 4)}</td><td>{fmt(s.calibration_error, 3)}</td><td>{fmt(s.mae_pts, 1)}</td>
+              <td>{m === "CLIM" ? "benchmark" : s.beats_baseline ? <Badge kind="ok">YES</Badge> : <Badge kind="muted">NO</Badge>}</td>
+              <td className="small">{i ? "" : `${v.research_range_pct.low}–${v.research_range_pct.stretch}%`}</td><td className="small">{i ? "" : v.grade}</td></tr>;
+          }))}</tbody>
+        </table></div>
+        <p className="small muted">Classes UP / RANGE / DOWN use a volatility-adjusted threshold (k × trailing volatility, k fitted so about 40% of training moves are RANGE). Accuracy counts all three classes; "Direction" scores UP vs DOWN on moves that were not RANGE. CLIM is the base rate every model must beat; "Beats base rate" needs the 95% interval of the daily log-loss difference below zero. Research ranges are the architecture's aspirations, not targets. Inputs: index 1-minute bars only (no option flow, breadth or depth yet). LightGBM: {data?.lightgbm}. Display only; nothing here feeds strategies.</p>
+      </>}
     </Card>
   );
 }

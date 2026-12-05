@@ -2050,6 +2050,73 @@ def oracle_wf_get(rid: str) -> dict:
     return r
 
 
+class HorizonsIn(BaseModel):
+    underlying: str = "NIFTY"
+    horizons: list[int] | None = None
+    train_days: int = 120
+    test_days: int = 20
+    embargo: int = 1
+
+
+HZ_ROOT = DATA_DIR / "oracle" / "horizons"
+
+
+@app.post("/api/oracle_research/horizons", dependencies=[Depends(_local_only)])
+def oracle_hz_start(body: HorizonsIn) -> dict:
+    """Multi-horizon ORACLE heads (1M-60M architecture, 5 Dec): walk-forward with embargo and an untouched
+    holdout, in a separate process. Default heads 5M and 15M (the build order). Research only."""
+    from concurrent.futures import ProcessPoolExecutor
+    from ..p06_oracle.horizons import BUILD_ORDER, HORIZONS, run_from_csv
+    u = body.underlying.upper()
+    if u not in ("NIFTY", "BANKNIFTY"):
+        raise HTTPException(400, "underlying must be NIFTY or BANKNIFTY")
+    if any(not f.done() for f in _WF["futures"].values()):
+        raise HTTPException(409, "a research run is already going; wait for it to finish")
+    hs = [h for h in (body.horizons or list(BUILD_ORDER[:2])) if h in HORIZONS]
+    cfg = {"horizons": hs, "train_days": max(20, min(body.train_days, 500)), "test_days": max(5, min(body.test_days, 60)),
+           "embargo": max(0, min(body.embargo, 10)), "holdout_frac": 0.15}
+    rid = time.strftime("%Y%m%d_%H%M%S") + "_" + u
+    out = HZ_ROOT / rid
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "progress.json").write_text('{"note": "starting", "done": 0, "total": 1}', encoding="utf-8")
+    if _WF["pool"] is None:
+        import multiprocessing as _mp
+        _WF["pool"] = ProcessPoolExecutor(max_workers=1, mp_context=_mp.get_context("spawn"))
+    csvp = DATA_DIR / "csv" / "history" / "rolling" / f"{u}_1min.csv"
+    _WF["futures"]["hz_" + rid] = _WF["pool"].submit(run_from_csv, u, str(csvp), str(out), cfg)
+    return {"id": rid, "state": "RUNNING", "config": cfg}
+
+
+@app.get("/api/oracle_research/horizons")
+def oracle_hz_list() -> dict:
+    from ..p06_oracle.horizons import BUILD_ORDER, RESEARCH_RANGE, _lgbm
+    runs = []
+    if HZ_ROOT.exists():
+        for d in sorted(HZ_ROOT.iterdir(), reverse=True)[:20]:
+            if not d.is_dir():
+                continue
+            row: dict[str, Any] = {"id": d.name}
+            try:
+                row["progress"] = json.loads((d / "progress.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+            f = _WF["futures"].get("hz_" + d.name)
+            res = d / "results.json"
+            if res.exists():
+                try:
+                    r = json.loads(res.read_text(encoding="utf-8"))
+                    row["state"] = "FAILED" if r.get("status") == "FAILED" else "FINISHED"
+                    row["result"] = r
+                except ValueError:
+                    row["state"] = "FAILED"
+            else:
+                row["state"] = "RUNNING" if (f is not None and not f.done()) else "INTERRUPTED"
+            runs.append(row)
+    return {"runs": runs, "build_order": [f"{h}M" for h in BUILD_ORDER],
+            "research_range_pct": {f"{h}M": v for h, v in RESEARCH_RANGE.items()},
+            "lightgbm": "installed" if _lgbm() else "NOT INSTALLED (awaiting approval)", "decision_use": False}
+
+
 @app.get("/api/oracle_research/registry")
 def oracle_registry() -> dict:
     """Champion, challengers with their walk-forward evidence, and promotion requests. No automatic promotion."""
