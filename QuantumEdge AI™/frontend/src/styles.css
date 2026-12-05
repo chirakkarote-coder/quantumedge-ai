@@ -709,3 +709,10 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .sh { border-radius: 8px; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); min-height: 58px; }
 .sh b { font-size: 15px; }
 .sh.na { background: repeating-linear-gradient(135deg, var(--panel), var(--panel) 6px, color-mix(in srgb, var(--muted) 10%, var(--panel)) 6px, color-mix(in srgb, var(--muted) 10%, var(--panel)) 12px); color: var(--muted); }
+.osf-ctl { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+.osf-ctl .chip { border: 1px solid; border-radius: 999px; padding: 2px 10px; font-size: 12px; background: transparent; color: inherit; cursor: pointer; }
+.osf-ctl .chip:disabled { opacity: .35; cursor: default; }
+.osf-svg { width: 100%; height: auto; display: block; }
+.sgauges { padding: 8px 12px; margin-bottom: 10px; }
+.sgauges .sg-h { margin-bottom: 4px; }
+.sgauges .scorecard { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }

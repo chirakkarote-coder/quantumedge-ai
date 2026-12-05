@@ -64,3 +64,21 @@ def test_currency_futures_nearest_contract():
     c = cat.mcx["USDINR"]
     assert c["sid"] == "1100" and c["seg"] == "NSE_CURRENCY" and c["group"] == "CURRENCY"
     assert "EURINR" in cat.missing["Currency futures"]
+
+
+def test_intel_says_why_and_warm_starts(tmp_path):
+    from qe.p05_regime.intelligence import RegimeIntelligence
+    ri = RegimeIntelligence(tmp_path)
+    out = None
+    for i in range(30):   # index candles only: no futures, no chain
+        out = ri.update("NIFTY", 1_000_000 + i * 300_000, {"close": 100 + i, "atr": 5.0, "vwap": None}, real=True, session="d1")
+    assert out["evidence_coverage"] == 0 and "no futures" in out["commentary"]
+    assert out["component_status"]["pcr_velocity"].startswith("NO INPUT")
+    for i in range(30):   # a real session with futures basis builds history and is saved
+        ri.update("NIFTY", 20_000_000 + i * 300_000, {"close": 100 + i, "atr": 5.0, "vwap": 99.0, "fut_close": 101 + i * 1.1},
+                  real=True, session="d2")
+    ri2 = RegimeIntelligence(tmp_path)
+    assert ri2.seeded["NIFTY"]["readings"]["basis_chg"] >= 20
+    o = ri2.update("NIFTY", 40_000_000, {"close": 100, "atr": 5.0, "vwap": 99.0, "fut_close": 101}, session="d3")
+    o = ri2.update("NIFTY", 40_300_000, {"close": 101, "atr": 5.0, "vwap": 99.0, "fut_close": 102.5}, session="d3")
+    assert o["components"]["futures_structure"] is not None and o["warm_start"]

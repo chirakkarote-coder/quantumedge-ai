@@ -110,7 +110,8 @@ class Platform:
         self.recheck_stats = {"checks": 0, "selected": 0, "entered": 0}   # display only: any-interval chart bars
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
-        self.intel = RegimeIntelligence()          # Regime spec v1.0: advisory only, never gates a trade
+        # Regime spec v1.0: advisory only, never gates a trade. Warm start from saved REAL histories when the app sets a folder.
+        self.intel = RegimeIntelligence(os.environ.get("QE_INTEL_STATE_DIR") or None)
         self.oracle = Oracle(self.new_id)
         from .p06_oracle.validation import OracleValidator
         self.ofv = OracleValidator(session_date)   # ORACLE validation (display only); history/storage set by the host
@@ -302,7 +303,7 @@ class Platform:
             fid = self.fut_ids.get(u)
             self.intel.update(u, now, fs.ctx, self.cvmd.latest.get(fid) if fid else None, chain,
                               days_to_expiry=days, existing_code=regime.regime_code,
-                              session=str(self.session_date))
+                              session=str(self.session_date), real=src_prov == Provenance.REAL)
         except Exception:  # noqa: BLE001 - advisory engine must never stop the pipeline
             self.intel_errors = getattr(self, "intel_errors", 0) + 1
 

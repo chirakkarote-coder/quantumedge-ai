@@ -1,3 +1,4 @@
+import { OracleSessionFan } from "./oracle_session";
 import { useEffect, useState } from "react";
 import { Reg } from "./glossary";
 import { fmt, inr, istTime, post, usePoll } from "./api";
@@ -343,6 +344,8 @@ export function RegimeWs({ sub }: { sub: string }) {
                 bandTo: k === "p90" ? "P10" : k === "p75" ? "P25" : undefined,
                 points: [{ x: 0, y: fl[0]?.spot }, ...fan.map((f) => ({ x: f.horizon_min, y: fcQ(f)[k] }))] }))} />
             <p className="small muted">Inner band P25–P75: price should finish inside it about half the time. Outer band P10–P90: about 8 times in 10. {cal ? "Bands are rescaled by how far price actually moved against today's earlier forecasts (k below 1 narrows, above 1 widens)." : "A horizon is rescaled once 20 of today's forecasts at that horizon have been checked against what happened."}</p>
+            <h4>ORACLE · market open to close <span className="muted small">forecast clouds for each timeframe</span></h4>
+            <OracleSessionFan u={u} />
             <h4>ORACLE forecast <span className="muted small">random-walk baseline, raw vs calibrated</span></h4>
             <Table dense cols={[
               { k: "horizon", label: "Horizon", r: (f) => f.horizon === "close" ? "close" : `${f.horizon} m` },

@@ -478,3 +478,10 @@ export function execRows({ st, focus, go }: { st: any; focus: string; go: Go }):
 export function ExecDashboard(c: { st: any; focus: string; go: Go }) {
   return <div className="stack">{execRows(c)}</div>;
 }
+
+/** Options tabs: the same four option gauges as the dashboard's Options intelligence center. */
+export function OptionScorecard({ focus }: { focus: string }) {
+  const { data: op } = usePoll<any>(`/api/options/${focus}`, 5000);
+  const ch = op?.chains?.[0];
+  return <div className="card sgauges"><div className="sg-h"><b>Scorecard</b><span className="small muted"> · option chain {ch?.last_available ? `as of ${ch.as_of}` : "in this session"}</span></div><OptionGauges focus={focus} ch={ch} /></div>;
+}

@@ -15,10 +15,11 @@ import { ScalpingEngine } from "./scalping";
 import { ChartPatterns } from "./patterns";
 import { OracleValidation } from "./oracle_validation";
 import { RegimeIntelligence } from "./regime_intel";
-import { ExecDashboard, VerificationPanel, execRows } from "./dash";
+import { ExecDashboard, OptionScorecard, VerificationPanel, execRows } from "./dash";
 import { CrossHeatmap, IndexHeatmap } from "./heatmap";
 import { AiCommandCentre, ChainPro, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
 import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
+import { SectionGauges } from "./gauge";
 import { CorrelationPanel, EventRadar, FlowPanel, GlobalStrip, GlobalTop, IndiaIndexRow, MarketClocks, MarketHealth, SectorHeatmap } from "./world";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
@@ -253,6 +254,7 @@ export default function App() {
               {top}
               <Ribbon key={`t-${S.id}`} level={2} scope={`tab:${S.id}`} title={S.name} focus={focus} onDrill={drill} />
               <Ribbon key={`s-${I.name}`} level={3} scope={`sub:${I.name}`} title={I.name} focus={focus} onDrill={drill} />
+              {S.id === "options" ? <OptionScorecard focus={focus} /> : S.id !== "dashboard" && <SectionGauges key={`g-${S.id}-${focus}`} scope={`tab:${S.id}`} focus={focus} />}
               {t ? <LiveCommentary key={`${t}/${focus}`} topic={t} focus={focus} /> : null}
               <div className="dash-wrap">{I.view({ st, focus, go })}</div>
             </>;
@@ -268,8 +270,9 @@ export default function App() {
                     {cell(2, <Ribbon key={`t-${S.id}-${u}`} level={2} scope={`tab:${S.id}`} title={S.name} focus={u} onDrill={drill} />)}
                     {cell(3, <Ribbon key={`s-${I.name}-${u}`} level={3} scope={`sub:${I.name}`} title={I.name} focus={u} onDrill={drill} />)}
                     {t ? cell(4, <LiveCommentary key={`${t}/${u}`} topic={t} focus={u} single />) : null}
-                    {perIndex && !I.rows && cell(5, <div className="dash-wrap">{I.view({ st, focus: u, go })}</div>)}
-                    {perIndex && I.rows && I.rows({ st, focus: u, go }).map((el, ri) => cell(5 + ri, <div className="dash-wrap">{el}</div>))}
+                    {S.id === "options" ? cell(5, <OptionScorecard focus={u} />) : S.id !== "dashboard" && cell(5, <SectionGauges key={`g-${S.id}-${u}`} scope={`tab:${S.id}`} focus={u} />)}
+                    {perIndex && !I.rows && cell(6, <div className="dash-wrap">{I.view({ st, focus: u, go })}</div>)}
+                    {perIndex && I.rows && I.rows({ st, focus: u, go }).map((el, ri) => cell(6 + ri, <div className="dash-wrap">{el}</div>))}
                   </section>);
               })}
               </div>

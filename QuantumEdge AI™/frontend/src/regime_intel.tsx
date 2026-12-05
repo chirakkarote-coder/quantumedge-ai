@@ -45,7 +45,8 @@ export function RegimeIntelligence() {
             {r.secondary_regime_tags?.length > 0 && <p>{r.secondary_regime_tags.map((t: string) => <Badge key={t} kind="info">{t}</Badge>)}</p>}
             <h4>Evidence by component (−100…+100)</h4>
             <Bars max={100} valueFmt={(v) => fmt(v, 0)} items={Object.entries(r.components ?? {}).filter(([k]) => !(k in (data.unavailable ?? {})))
-              .map(([k, v]: any) => ({ label: COMP_LABEL[k] ?? k, value: v, hint: r.provenance?.[k] ?? "" }))} />
+              .map(([k, v]: any) => { const cs = r.component_status?.[k]; return { label: cs && cs !== "OK" ? `${COMP_LABEL[k] ?? k} · ${cs.replace(/^(NO INPUT|WARMING UP): /, (m: string) => m.startsWith("NO") ? "no input: " : "warming up: ")}` : (COMP_LABEL[k] ?? k), value: v, hint: r.provenance?.[k] ?? "" }; })} />
+            {r.warm_start && <p className="small muted">Warm start: past readings loaded from the saved real session {r.warm_start.from_session ?? ""}, so scoring did not wait 20 readings per input.</p>}
             {r.transition && <p className="small"><b>Open transition:</b> towards {r.transition.dir > 0 ? "bullish" : "bearish"}, first warning {istTime(r.transition.first_warning_ms)}{r.transition.developing_ms ? `, developing ${istTime(r.transition.developing_ms)}` : ""}. Supporting: {(r.transition.supporting ?? []).join(", ").replace(/_/g, " ") || "—"}. Conflicting: {(r.transition.conflicting ?? []).join(", ").replace(/_/g, " ") || "none"}.</p>}
             {(r.events ?? []).length > 0 && <>
               <h4>Transition history</h4>

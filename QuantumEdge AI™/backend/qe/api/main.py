@@ -63,6 +63,7 @@ def _data_dir() -> Path:
 
 
 DATA_DIR = _data_dir()
+os.environ.setdefault("QE_INTEL_STATE_DIR", str(DATA_DIR / "regime_intel"))   # warm start of the advisory regime engine
 
 
 class RunRequest(BaseModel):
@@ -882,6 +883,33 @@ def glossary_ep() -> dict:
     """Plain-language meaning of every code the app shows (regimes, strategies, scalping setups, terms)."""
     from ..p05_regime.glossary import glossary
     return glossary()
+
+
+@app.get("/api/oracle_session/{underlying}")
+def oracle_session(underlying: str, every_min: int = 30) -> dict:
+    """Open-to-close view: today's ORACLE vintages per horizon, one every `every_min` minutes plus the latest.
+    Calibrated quantiles where the horizon is calibrated, raw otherwise (flagged). Display only."""
+    u = underlying.upper()
+    every = max(5, min(int(every_min), 120)) * 60_000
+    with runner.lock:
+        p = runner.p()
+        vs = [v for v in p.oracle.vintages if v.underlying == u]
+        session = str(p.session_date)
+    out: dict[str, list] = {}
+    last_ts = max((v.vintage_ms for v in vs), default=None)
+    seen: dict[str, set] = {}
+    for v in sorted(vs, key=lambda v: v.vintage_ms):
+        slot = v.vintage_ms // every
+        if v.vintage_ms != last_ts and slot in seen.setdefault(v.horizon, set()):
+            continue
+        seen[v.horizon].add(slot)
+        c = v.calibrated or {}
+        cal = c.get("status") == "CALIBRATED_IN_SESSION"
+        q = {k: (c[k] if cal else getattr(v, k)) for k in ("p10", "p25", "p50", "p75", "p90")}
+        out.setdefault(v.horizon, []).append({"issued_ms": v.vintage_ms, "until_ms": v.valid_until_ms, "spot": v.spot,
+                                              "calibrated": cal, "k": c.get("k"), "latest": v.vintage_ms == last_ts, **q})
+    return {"underlying": u, "session": session, "every_min": every // 60_000, "horizons": out, "decision_use": False,
+            "model": "random-walk baseline (blended realised and ATM implied volatility), in-session calibration"}
 
 
 @app.get("/api/oracle_validation/{underlying}")

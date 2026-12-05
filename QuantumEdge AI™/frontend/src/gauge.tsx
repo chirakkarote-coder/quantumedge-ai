@@ -1,5 +1,6 @@
 /* Semicircle gauge and scorecard pieces for the dashboard. Pure display: values come from the backend. */
 import React from "react";
+import { usePoll } from "./api";
 
 export type Zone = { to: number; color: string };
 
@@ -40,3 +41,23 @@ export function Gauge({ label, value, min, max, zones, target, text, sub, title 
 }
 
 export const RED = "var(--neg)", AMBER = "var(--warn)", GREEN = "var(--pos)", BLUE = "#2f6fd6", YELLOW = "#e2b93b", GREY = "var(--muted)";
+
+/** Scorecard row for any tab: one gauge per KPI of that tab that has a bounded meter (0..1 from the backend).
+ * The needle shows where the value sits in its own range; colour follows the KPI's status tone. Items without
+ * a bounded scale (prices, labels) stay as tiles in the ribbon above. Display only. */
+export function SectionGauges({ scope, focus, max = 6 }: { scope: string; focus: string; max?: number }) {
+  const { data } = usePoll<any>(`/api/ribbon?scope=${encodeURIComponent(scope)}&underlying=${focus}`, 5000);
+  const items = ((data?.items ?? []) as any[]).filter((k) => k.meter != null && Number.isFinite(k.meter)
+    && k.status !== "UNAVAILABLE" && k.status !== "NOT COMPUTED").slice(0, max);
+  if (!items.length) return null;
+  const col = (t?: string) => t === "pos" ? GREEN : t === "neg" ? RED : t === "warn" ? AMBER : BLUE;
+  return (
+    <div className="card sgauges" role="group" aria-label="Scorecard">
+      <div className="sg-h"><b>Scorecard</b><span className="small muted"> · where each reading sits in its range; colour = status</span></div>
+      <div className="scorecard">{items.map((k) => (
+        <Gauge key={k.key} label={k.label} value={k.meter} min={0} max={1}
+          zones={[{ to: 1, color: col(k.tone) }]}
+          text={<>{k.value}{k.unit ? <small> {k.unit}</small> : null}</>} sub={k.sub ?? undefined} title={k.hint} />))}</div>
+    </div>
+  );
+}

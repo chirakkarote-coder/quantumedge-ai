@@ -156,9 +156,61 @@ class _U:
         return self.h.setdefault(k, deque(maxlen=WINDOW))
 
 
+# Which past-only history each scored component needs (z-score/percentile inputs), and its raw input name.
+COMP_HIST = {"pcr_velocity": ("pcr_vel", "option chain PCR"), "oi_velocity": ("oi_vel", "futures OI"),
+             "oi_acceleration": ("oi_acc", "futures OI"), "volume": ("vol_ratio", "futures volume (21 bars)"),
+             "premium_flow": ("prem_flow", "option chain with deltas"), "volatility": ("iv_chg", "option chain ATM IV"),
+             "futures_structure": ("basis_chg", "futures price (basis)")}
+STATE_FILE = "regime_intel_state.json"
+
+
 class RegimeIntelligence:
-    def __init__(self) -> None:
+    """state_dir: when set, the past-only histories of REAL sessions are saved there and loaded at start,
+    so a new session does not wait 20 readings per input (warm start; z-scores of changes, not levels)."""
+
+    def __init__(self, state_dir: Any = None) -> None:
         self.u: dict[str, _U] = {}
+        self.state_dir = state_dir
+        self.seeded: dict[str, dict[str, Any]] = {}
+        self._saved_ms: dict[str, int] = {}
+        if state_dir is not None:
+            self._load()
+
+    def _path(self) -> Any:
+        from pathlib import Path
+        return Path(self.state_dir) / STATE_FILE
+
+    def _load(self) -> None:
+        import json
+        try:
+            d = json.loads(self._path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        for und, rec in (d.get("underlyings") or {}).items():
+            S = self.u.setdefault(und, _U())
+            for k, vals in (rec.get("h") or {}).items():
+                S.hist(k).extend(float(v) for v in vals[-WINDOW:] if v is not None)
+            self.seeded[und] = {"from_session": rec.get("session"), "saved_ms": rec.get("saved_ms"),
+                                "readings": {k: len(v) for k, v in S.h.items()}}
+
+    def _save(self, und: str, ts_ms: int, session: str | None) -> None:
+        import json
+        p = self._path()
+        try:
+            d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        except (OSError, ValueError):
+            d = {}
+        S = self.u[und]
+        d.setdefault("underlyings", {})[und] = {"session": session, "saved_ms": ts_ms,
+                                                 "h": {k: [round(x, 6) for x in v] for k, v in S.h.items()}}
+        d["note"] = "Past-only histories from REAL sessions for the advisory regime engine's warm start."
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(d), encoding="utf-8")
+            tmp.replace(p)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------------ inputs
     @staticmethod
@@ -199,7 +251,7 @@ class RegimeIntelligence:
     # ------------------------------------------------------------------ update
     def update(self, und: str, ts_ms: int, ctx: dict[str, Any], fut_obs: Any = None, chain: Any = None,
                days_to_expiry: float | None = None, existing_code: int | None = None,
-               session: str | None = None) -> dict[str, Any]:
+               session: str | None = None, real: bool = False) -> dict[str, Any]:
         S = self.u.setdefault(und, _U())
         if session and session != S.day:                       # intraday deltas never cross a session
             S.day, S.prev = session, {}
@@ -407,7 +459,32 @@ class RegimeIntelligence:
             "agrees_with_existing": (existing_code in regs) if existing_code and sufficient else None,
             "events": S.events[-10:],
         }
+        # Per-component status, so a blank bar says why ------------------------------------
+        inputs = {"pcr_velocity": pcr, "oi_velocity": oi, "oi_acceleration": oi, "volume": vr,
+                  "premium_flow": flow if atm else None, "volatility": iv, "futures_structure": basis}
+        cst: dict[str, str] = {}
+        for k, v in comp.items():
+            if k in UNAVAILABLE:
+                continue
+            if v is not None:
+                cst[k] = "OK"
+            elif k == "depth":
+                cst[k] = "NO INPUT: no futures order book in this session"
+            elif k == "vwap":
+                cst[k] = "NO INPUT: VWAP needs futures volume" if vwap is None else "WARMING UP: ATR not ready"
+            elif k in COMP_HIST:
+                hk, what = COMP_HIST[k]
+                n = len(S.h.get(hk, ()))
+                cst[k] = (f"NO INPUT: no {what} in this session" if inputs.get(k) is None and n == 0
+                          else f"WARMING UP: {n} of {MIN_Z} past readings")
+        out["component_status"] = cst
+        missing = sorted({v.split(": ", 1)[1] for v in cst.values() if v.startswith("NO INPUT")})
+        out["missing_inputs"] = missing
+        out["warm_start"] = self.seeded.get(und)
         out["commentary"] = self._comment(out)
+        if real and self.state_dir is not None and ts_ms - self._saved_ms.get(und, 0) >= 300_000:
+            self._saved_ms[und] = ts_ms
+            self._save(und, ts_ms, session)
         S.prev = {"close": close, "imb": imb, "pcr": pcr, "oi": oi, "oi_vel": oi_vel, "iv": iv, "basis": basis,
                   "atm": atm}
         S.last = out
@@ -447,6 +524,13 @@ class RegimeIntelligence:
     @staticmethod
     def _comment(o: dict[str, Any]) -> str:
         if o["data_quality"] != "SUFFICIENT":
+            miss = o.get("missing_inputs") or []
+            if miss and len(miss) >= 3:
+                return (f"Not enough evidence (coverage {o['evidence_coverage']:.0%}): this session has "
+                        + "; ".join(m.replace("no ", "", 1) if i else m for i, m in enumerate(miss))
+                        + ". A day replayed from DhanHQ index candles has no futures or option chain, so these "
+                        "inputs cannot be scored. Recorded DhanHQ sessions or the live feed fill them. "
+                        "The existing regime engine stays in charge.")
             return (f"Not enough evidence yet (coverage {o['evidence_coverage']:.0%}). The engine needs at least 20 "
                     "past readings per input before it scores; the existing regime engine stays in charge.")
         s = (f"Advisory read: {o['primary_regime']} (state {o['confirmed_regime']}, score {o['final_regime_score']:+.0f}; "
