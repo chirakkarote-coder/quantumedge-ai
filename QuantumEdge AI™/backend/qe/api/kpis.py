@@ -775,7 +775,7 @@ VERIFICATION: list[dict[str, str]] = [
      "evidence": "Yahoo Finance and FRED (approved 4 Dec); new symbols ASX 200, KOSPI, STI, US 10Y, Bitcoin not yet seen on Manoj's PC"},
     {"metric": "Market clocks (open, pre-open, lunch, closed, countdown)", "tier": "Context", "status": "DERIVED (regular hours)",
      "implementation": "VERIFIED IMPLEMENTED", "validation": "UNIT TESTED ONLY",
-     "evidence": "Regular hours per exchange incl. GIFT Nifty and CME overnight sessions; NSE tile from the session engine; foreign holidays not loaded (schedules PENDING VERIFICATION)"},
+     "evidence": "Regular hours per exchange incl. GIFT Nifty and CME overnight sessions; IANA time-zone database (tzdata 2026.6, approved 5 Dec); NSE tile from the session engine; foreign holidays not loaded (schedules PENDING VERIFICATION)"},
     {"metric": "NSE market status per segment (QEA-MSH-001 B/C/D)", "tier": "Context", "status": "DERIVED (calendar + schedule)",
      "implementation": "VERIFIED IMPLEMENTED", "validation": "UNIT TESTED ONLY",
      "evidence": "2026 holidays VERIFIED from NSE/CD/71962; every session schedule PENDING VERIFICATION (no circular read by a person yet); F&O 15:30-15:45 from 7 Dec shows UNKNOWN until verified"},

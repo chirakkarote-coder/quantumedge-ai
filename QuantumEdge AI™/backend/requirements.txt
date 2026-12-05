@@ -17,6 +17,8 @@ click==8.5.1
 h11==0.16.0
 colorama==0.4.6 ; sys_platform == "win32"
 pyyaml==6.0.4
+# IANA time-zone database for world market clocks (Windows Python has none). Approved by Manoj 5 Dec (QEA-MSH-001 16.3).
+tzdata==2026.6
 # DhanHQ recorder (market data only), started by the app in market hours
 websockets==17.4
 httpx==0.29.0
