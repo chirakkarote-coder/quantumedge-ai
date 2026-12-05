@@ -123,3 +123,47 @@ def test_lightgbm_and_xgboost_heads_with_regime_probabilities():
     assert f["state"] in ("ISSUED", "INSUFFICIENT EVIDENCE")
     if f["state"] == "ISSUED":
         assert set(f["regime_probability"]) == set(hz.HMM_STATES)
+
+
+def test_live_features_match_training_features_exactly():
+    days = make_days(2)
+    d = days[1]
+    ref = hz.sigma_reference(days[:1])
+    for H in (1, 15):
+        for r in hz.session_rows(d, H, days[0].c[-1], ref):
+            # a copy of the day with every bar after m blanked out: the live view at minute m
+            cut = Day(d.day, d.o[:r["m"]] + [None] * (SESSION_MIN - r["m"]), d.h[:r["m"]] + [None] * (SESSION_MIN - r["m"]),
+                      d.lo[:r["m"]] + [None] * (SESSION_MIN - r["m"]), d.c[:r["m"]] + [None] * (SESSION_MIN - r["m"]))
+            if r["m"] == 0:
+                cut.o[0] = d.o[0]
+            live = hz.features_at(cut, r["m"], H, days[0].c[-1], ref)
+            assert live["sigma_h"] == r["sigma_h"] and live["spot"] == r["spot"]
+            for k, v in r["f"].items():            # same features; only float summation order may differ
+                assert (v is None and live["f"][k] is None) or math.isclose(v, live["f"][k], rel_tol=1e-9, abs_tol=1e-12)
+
+
+def test_live_heads_one_forecast_per_window(monkeypatch):
+    import time as _t
+    monkeypatch.setattr(hz, "LIVE_TRAIN_DAYS", 30)
+    monkeypatch.setattr(hz, "HORIZONS", (1, 15, 60))
+    days = make_days(36)
+    hist, today = days[:-1], days[-1]
+    lh = hz.LiveHeads(today.day, history=lambda u: hist)
+    open_ms = 1_000_000_000_000
+    for k in range(120):                                          # first two hours of bars
+        lh.on_bar("NIFTY", open_ms + (k + 1) * 60_000, today.o[k], today.h[k], today.lo[k], today.c[k], open_ms)
+        if k == 0:
+            for _ in range(600):
+                if lh.view("NIFTY")["status"] != "TRAINING":
+                    break
+                _t.sleep(0.1)
+    v = lh.view("NIFTY")
+    assert v["status"] == "READY", v
+    w15 = v["horizons"]["15M"]["forecasts"]
+    assert [f["m"] for f in w15] == list(range(0, 121, 15))                # 09:15, 09:30, ... back to back
+    assert all(f["until_ms"] - f["issued_ms"] == 15 * 60_000 for f in w15)
+    assert [f["m"] for f in v["horizons"]["1M"]["forecasts"]] == list(range(0, 121))   # a window every minute
+    done = [f for f in w15 if f["outcome"] == "CHECKED"]
+    assert len(done) == 8 and all(f["actual_close"] == today.c[f["m"] + 14] for f in done)
+    assert w15[-1]["outcome"] == "PENDING"
+    assert all(f["decision_use"] is False for f in w15)

@@ -109,6 +109,11 @@ class RegimeHMM:
             prev = c
         return out
 
+    @staticmethod
+    def obs_partial(d: Day, ref: dict[int, float] | None, m: int) -> list[list[float]]:
+        """Observations for the 5-minute blocks closed by minute m only."""
+        return RegimeHMM.obs(d, ref)[:m // 5] if m >= 5 else []
+
     def fit(self, seqs: list[list[list[float]]]) -> "RegimeHMM":
         lib = _hmm()
         if lib is None:
@@ -318,7 +323,8 @@ class Head:
             return self
         z = [r["r"] / r["sigma_h"] for r in rs]
         self.k = _q([abs(v) for v in z], RANGE_SHARE)
-        self.zq = {"p10": _q(z, 0.10), "p50": _q(z, 0.50), "p90": _q(z, 0.90), "mean": sum(z) / len(z)}
+        self.zq = {"p10": _q(z, 0.10), "p25": _q(z, 0.25), "p50": _q(z, 0.50), "p75": _q(z, 0.75), "p90": _q(z, 0.90),
+                   "mean": sum(z) / len(z)}
         y = [label(r["r"], r["sigma_h"], self.k) for r in rs]
         self.base = {c: (y.count(c) + 1) / (len(y) + 3) for c in CLASSES}
         self.models["LOGIT"] = Logit().fit([r["f"] for r in rs], y)
@@ -611,3 +617,200 @@ def run_from_csv(und: str, csv_path: str, out_dir: str, cfg: dict[str, Any]) -> 
         err = {"status": "FAILED", "error": f"{type(e).__name__}: {e}"}
         (out / "results.json").write_text(json.dumps(err), encoding="utf-8")
         return err
+
+
+# ---------------------------------------------------------------- live: one forecast per interval window
+def features_at(d: Day, m: int, H: int, prev_close: float | None, sigma_ref: dict[int, float] | None) -> dict[str, Any] | None:
+    """The same row session_rows builds at boundary m, from bars closed by m only (later bars may be None).
+    Used live, where the target is not known yet ('r' is None)."""
+    p0 = d.o[0] if d.o else None
+    p = d.price(m) if m else p0
+    if not p0 or not p:
+        return None
+    rets = [0.0] + [math.log(d.c[i] / (d.c[i - 1] if i else d.o[0])) for i in range(m)]
+    past = rets[max(1, m - 29):m + 1] if m else []
+    rv = math.sqrt(sum(x * x for x in past) / len(past)) if len(past) >= MIN_BARS_SIGMA else None
+    ref = (sigma_ref or {}).get(m // 15)
+    sig1 = rv if rv else ref
+    missing = []
+    if sig1 is None:
+        missing.append("volatility (fewer than 5 bars and no history reference)")
+    if prev_close is None:
+        missing.append("previous close")
+    tps = [(d.h[k] + d.lo[k] + d.c[k]) / 3 for k in range(m)]
+    mean = sum(tps) / len(tps) if tps else p
+    hi = max(d.h[:m]) if m else -math.inf
+    lo = min(d.lo[:m]) if m else math.inf
+
+    def back(n: int) -> float | None:
+        pb = d.price(m - n) if m - n >= 0 else None
+        return math.log(p / pb) / (sig1 * math.sqrt(n)) if (pb and sig1) else None
+
+    f = {"r1": back(1), "r3": back(3), "r5": back(5), "r15": back(15), "r30": back(30),
+         "ropen": (math.log(p / p0) / (sig1 * math.sqrt(max(m, 1)))) if sig1 else None,
+         "dev_mean": (math.log(p / mean) / (sig1 * math.sqrt(max(m, 1)))) if sig1 else None,
+         "range_pos": ((p - lo) / (hi - lo)) if m and hi > lo else 0.5,
+         "rv_ratio": (rv / ref) if (rv and ref) else None,
+         "tod": m / SESSION_MIN, "tod2": (m / SESSION_MIN) ** 2,
+         "gap": (math.log(p0 / prev_close) / (sig1 * math.sqrt(15))) if (prev_close and sig1) else None}
+    swing = max(H, 5)
+    return {"day": d.day, "H": H, "m": m, "spot": p, "target_px": None, "r": None,
+            "sigma_h": (sig1 * math.sqrt(H)) if sig1 else None, "f": f, "missing": missing,
+            "swing_lo": min(d.lo[max(0, m - swing):m] or [p]), "swing_hi": max(d.h[max(0, m - swing):m] or [p]),
+            "coverage": sum(v is not None for v in f.values()) / len(f)}
+
+
+_TRAINED: dict[tuple, dict[str, Any]] = {}           # (underlying, session date, history key) -> trained heads
+_TRAIN_LOCK = __import__("threading").Lock()
+LIVE_TRAIN_DAYS = 120
+
+
+class LiveHeads:
+    """Runs the seven heads during a session. Models are trained once per day on history days BEFORE the session
+    (in a background thread); then every interval boundary gets one forecast covering exactly [T, T+H]:
+    15M at 09:15, 09:30, 09:45 ..., 1M every minute. Each window is scored against the actual close at T+H and
+    whether the actual path stayed inside its P10-P90 band. Display only (decision_use False)."""
+
+    def __init__(self, session_date, history: Callable[[str], list[Day]] | None = None) -> None:
+        self.session_date = session_date
+        self.history = history
+        self.u: dict[str, dict[str, Any]] = {}
+        self.lock = __import__("threading").RLock()
+
+    # ---- state ----
+    def _st(self, und: str) -> dict[str, Any]:
+        if und not in self.u:
+            self.u[und] = {"o": [None] * SESSION_MIN, "h": [None] * SESSION_MIN, "lo": [None] * SESSION_MIN,
+                           "c": [None] * SESSION_MIN, "open": None, "last_m": 0, "fc": {h: {} for h in HORIZONS},
+                           "status": "WAITING FOR BARS", "heads": None, "hmm": None, "ref": None, "prev_close": None,
+                           "model": None, "note": None}
+        return self.u[und]
+
+    def _train(self, und: str) -> None:
+        st = self._st(und)
+        try:
+            days = [d for d in (self.history(und) if self.history else []) if d.day < self.session_date]
+        except Exception as e:  # noqa: BLE001 - history problems never stop the feed
+            days, st["note"] = [], f"history unreadable: {type(e).__name__}"
+        days = days[-(LIVE_TRAIN_DAYS + 21):]
+        if len(days) < 30:
+            with self.lock:
+                st["status"] = "INSUFFICIENT EVIDENCE"
+                st["note"] = f"{len(days)} history days before {self.session_date} (needs 30)"
+            return
+        key = (und, str(self.session_date), str(days[0].day), str(days[-1].day), len(days))
+        with _TRAIN_LOCK:
+            pack = _TRAINED.get(key)
+            if pack is None:
+                train = days[-LIVE_TRAIN_DAYS:]
+                base_i = len(days) - len(train)
+                hmm = RegimeHMM().fit([RegimeHMM.obs(d, sigma_reference(days[max(0, base_i + i - 20):base_i + i]))
+                                       for i, d in enumerate(train)])
+                heads = {}
+                for H in HORIZONS:
+                    rows = []
+                    for i, d in enumerate(train):
+                        j = base_i + i
+                        ref = sigma_reference(days[max(0, j - 20):j])
+                        rs = session_rows(d, H, days[j - 1].c[-1] if j else None, ref)
+                        if hmm.model is not None:
+                            add_hmm(rs, hmm.filtered(RegimeHMM.obs(d, ref)))
+                        rows += rs
+                    heads[H] = Head(H).fit(rows)
+                pack = {"heads": heads, "hmm": hmm, "days": len(train), "first": str(train[0].day), "last": str(train[-1].day)}
+                _TRAINED.clear()                      # one session's models at a time
+                _TRAINED[key] = pack
+        with self.lock:
+            st["heads"], st["hmm"] = pack["heads"], pack["hmm"]
+            st["ref"] = sigma_reference(days[-20:])
+            st["prev_close"] = days[-1].c[-1] if days[-1].day < self.session_date else None
+            st["note"] = f"trained on {pack['days']} days ({pack['first']} to {pack['last']})"
+            st["status"] = "READY"
+            self._catch_up(und)
+
+    # ---- feed ----
+    def on_bar(self, und: str, end_ms: int, o: float, h: float, lo: float, c: float, open_ms: int) -> None:
+        m = int((end_ms - open_ms) // 60_000)                 # bars closed: 1 after 09:16
+        if not 1 <= m <= SESSION_MIN:
+            return
+        with self.lock:
+            st = self._st(und)
+            k = m - 1
+            st["o"][k], st["h"][k], st["lo"][k], st["c"][k] = o, h, lo, c
+            if k == 0 or st["o"][0] is None:
+                st["o"][0] = st["o"][0] or o
+            st["last_m"] = max(st["last_m"], m)
+            st["open_ms"] = open_ms
+            if st["status"] == "WAITING FOR BARS":
+                st["status"] = "TRAINING"
+                __import__("threading").Thread(target=self._train, args=(und,), name=f"oracle-heads-{und}", daemon=True).start()
+            elif st["status"] == "READY":
+                self._catch_up(und)
+
+    def _day(self, st: dict[str, Any]) -> Day:
+        c = list(st["c"])
+        for i in range(1, SESSION_MIN):                       # carry a missing minute, as the history loader does
+            if c[i] is None and c[i - 1] is not None and i < st["last_m"]:
+                c[i] = c[i - 1]
+        return Day(self.session_date, st["o"], [x if x is not None else c[i] for i, x in enumerate(st["h"])],
+                   [x if x is not None else c[i] for i, x in enumerate(st["lo"])], c)
+
+    def _catch_up(self, und: str) -> None:
+        st = self._st(und)
+        if st["status"] != "READY" or st["o"][0] is None:
+            return
+        d = self._day(st)
+        M = st["last_m"]
+        probs = st["hmm"].filtered(RegimeHMM.obs_partial(d, st["ref"], M)) if st["hmm"] and st["hmm"].model is not None else []
+        for H in HORIZONS:
+            head: Head = st["heads"][H]
+            model = "LGBM" if head.status.get("LGBM") == "OK" else "LOGIT" if head.status.get("LOGIT") == "OK" else "CLIM"
+            book = st["fc"][H]
+            for m in range(0, min(M, SESSION_MIN - H) + 1, H):
+                if m not in book:
+                    r = features_at(d, m, H, st["prev_close"], st["ref"])
+                    if r is None:
+                        continue
+                    kb = m // 5 - 1
+                    r["hmm"] = probs[kb] if 0 <= kb < len(probs) else None
+                    fc = head.forecast(r, model=model)
+                    s = r["sigma_h"]
+                    if fc["state"] == "ISSUED" and s:
+                        drift = fc["expected_points"] / r["spot"]
+                        for q in ("p10", "p25", "p50", "p75", "p90"):
+                            fc[q] = round(r["spot"] * math.exp(drift + (head.zq[q] - head.zq["p50"]) * s), 2)
+                    fc.update(issued_ms=st["open_ms"] + m * 60_000, until_ms=st["open_ms"] + (m + H) * 60_000,
+                              origin="LIVE" if m >= M - 1 else "LATE (made from bars up to its time)",
+                              outcome="PENDING")
+                    book[m] = fc
+                fc = book[m]
+                if fc.get("outcome") == "PENDING" and m + H <= M:
+                    act = d.c[m + H - 1]
+                    path = [x for x in d.c[m:m + H] if x is not None]
+                    if fc["state"] != "ISSUED":
+                        fc.update(outcome="NO FORECAST", actual_close=act)
+                    else:
+                        cls = label(math.log(act / fc["spot"]), fc["expected_vol_pts"] / fc["spot"], head.k)
+                        fc.update(actual_close=act, actual_class=cls, hit=cls == fc["lean"],
+                                  inside_band=fc["p10"] <= act <= fc["p90"],
+                                  path_inside=all(fc["p10"] <= x <= fc["p90"] for x in path) if path else None,
+                                  outcome="CHECKED")
+
+    # ---- view ----
+    def view(self, und: str) -> dict[str, Any]:
+        with self.lock:
+            st = self.u.get(und)
+            if not st:
+                return {"underlying": und, "status": "WAITING FOR BARS", "horizons": {}, "decision_use": False}
+            out = {}
+            for H in HORIZONS:
+                fcs = [dict(v, m=m) for m, v in sorted(st["fc"][H].items())]
+                chk = [f for f in fcs if f.get("outcome") == "CHECKED"]
+                head = (st["heads"] or {}).get(H)
+                out[f"{H}M"] = {"forecasts": fcs, "model": next((f["model"] for f in fcs if f.get("model")), None),
+                                "checked": len(chk), "hits": sum(1 for f in chk if f["hit"]),
+                                "inside_band": sum(1 for f in chk if f["inside_band"]),
+                                "status": head.status if head else None}
+            return {"underlying": und, "status": st["status"], "note": st["note"], "horizons": out,
+                    "open_ms": st.get("open_ms"), "decision_use": False, "version": VERSION,
+                    "rule": "One forecast per interval window, aligned to 09:15. Models trained on history days before today only."}

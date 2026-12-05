@@ -36,6 +36,8 @@ from .p04_features.features import FeatureEngine
 from .p05_regime.classifier import RegimeClassifier
 from .p05_regime.intelligence import RegimeIntelligence
 from .p06_oracle.oracle import Oracle
+from .p06_oracle.horizons import LiveHeads
+from .p06_oracle.validation import _open_ms
 from .p07_strategy.engine import ENGINES, MarketContext, StrategyService
 from .p07_strategy.costs import round_trip
 from .p08_authorisation.authorise import EntryValidator, RiskService, Supervisor
@@ -115,6 +117,7 @@ class Platform:
         self.oracle = Oracle(self.new_id)
         from .p06_oracle.validation import OracleValidator
         self.ofv = OracleValidator(session_date)   # ORACLE validation (display only); history/storage set by the host
+        self.heads = LiveHeads(session_date)        # ORACLE 1M-60M heads, one forecast per interval window (display only)
         self.strategy = StrategyService(self.cfg, self.new_id)
         self.entry = EntryValidator(self.cfg, self.cvmd, self.new_id)
         self.risk = RiskService(self.cfg, self.new_id)
@@ -220,6 +223,9 @@ class Platform:
                     if inst.underlying in self.underlyings:
                         self._ofv_call(self.ofv.on_bar, inst.underlying, c.start_ms + 60_000, c.close, c.high, c.low,
                                        self._regime_code(inst.underlying), self.catching_up)
+                        if self.heads.history is not None:
+                            self._ofv_call(self.heads.on_bar, inst.underlying, c.start_ms + 60_000, c.open, c.high, c.low,
+                                           c.close, _open_ms(self.session_date))
                     if inst.underlying in self.underlyings:
                         self._scalp(inst.underlying)
                 if c.timeframe == 5 and inst.underlying in self.underlyings:

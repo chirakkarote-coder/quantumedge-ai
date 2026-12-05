@@ -731,3 +731,4 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .msp-form input { min-width: 220px; }
 .msp-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
 @media (max-width: 900px) { .msp { grid-template-columns: 1fr; } .msr .msr-k:nth-of-type(n+3) { display: none; } }
+.osf-stats { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0; }

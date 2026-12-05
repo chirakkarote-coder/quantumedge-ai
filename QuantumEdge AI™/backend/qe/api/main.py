@@ -190,6 +190,8 @@ class Runner:
         v = os.environ.get("QE_ENTRY_RECHECK") or dhan_credentials.read_env(ENV_FILE).get("QE_ENTRY_RECHECK") or "1"
         platform.entry_recheck = v.strip() != "0"           # 10-second entry re-check (QE_ENTRY_RECHECK=0 turns it off)
         platform.ofv.history = oracle_history
+        if (env("QE_ORACLE_HEADS", "1") or "1") != "0":
+            platform.heads.history = oracle_history     # 1M-60M heads (off with QE_ORACLE_HEADS=0)
         if req.mode == "live":
             platform.ofv.store_root = lambda u, _d=platform.session_date: DATA_DIR / "oracle" / _d.isoformat() / u
         self.platform = platform
@@ -912,6 +914,16 @@ def oracle_session(underlying: str, every_min: int = 30) -> dict:
                                               "calibrated": cal, "k": c.get("k"), "latest": v.vintage_ms == last_ts, **q})
     return {"underlying": u, "session": session, "every_min": every // 60_000, "horizons": out, "decision_use": False,
             "model": "random-walk baseline (blended realised and ATM implied volatility), in-session calibration"}
+
+
+@app.get("/api/oracle_windows/{underlying}")
+def oracle_windows(underlying: str) -> dict:
+    """ORACLE 1M-60M heads today: one forecast per interval window (15M = 09:15-09:30, 09:30-09:45 ...), each
+    checked against the actual close at its end. Display only."""
+    u = underlying.upper()
+    with runner.lock:
+        p = runner.p()
+    return p.heads.view(u)
 
 
 @app.get("/api/oracle_validation/{underlying}")
