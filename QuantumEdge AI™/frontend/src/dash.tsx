@@ -9,6 +9,8 @@ import { KpiTile, Kpi } from "./ribbon";
 import PriceChart from "./PriceChart";
 import { Go } from "./pages";
 import { IndexHeatmap, cellStyle } from "./heatmap";
+import { AMBER, BLUE, GREEN, Gauge, RED, YELLOW } from "./gauge";
+import { Spark } from "./ribbon";
 
 const NAME: Record<string, string> = { NIFTY: "NIFTY 50", BANKNIFTY: "BANK NIFTY" };
 const pctText = (v: any, d = 2) => (v == null ? "—" : `${v >= 0 ? "+" : ""}${fmt(v, d)}%`);
@@ -30,19 +32,59 @@ export function NoChain({ op }: { op: any }) {
 }
 
 /* ---------- KPI panel: tiles from the backend KPI contract (same definitions as the ribbons) ---------- */
-export function KpiPanel({ scope, focus, title, className, go, extra }: { scope: string; focus: string; title: string; className?: string; go?: Go; extra?: React.ReactNode }) {
+export function KpiGrid({ scope, focus, go, extra }: { scope: string; focus: string; go?: Go; extra?: React.ReactNode }) {
   const { data, error } = usePoll<any>(`/api/ribbon?scope=${encodeURIComponent(scope)}&underlying=${focus}`, 4000);
   const items: Kpi[] = data?.items ?? [];
   const drill = (d: string) => { const [a, ...b] = d.split(":"); go?.(a, b.join(":")); };
+  return error ? <Empty>{error}</Empty> : !items.length ? <Empty>Loading…</Empty> :
+    <div className="kpanel-grid">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={drill} />)}{extra}</div>;
+}
+
+export function KpiPanel({ scope, focus, title, className, go, extra }: { scope: string; focus: string; title: string; className?: string; go?: Go; extra?: React.ReactNode }) {
   return (
     <Card title={title} className={`${className ?? "c12"} kpanel`}>
-      {error ? <Empty>{error}</Empty> : !items.length ? <Empty>Loading…</Empty> :
-        <div className="kpanel-grid">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={drill} />)}{extra}</div>}
+      <KpiGrid scope={scope} focus={focus} go={go} extra={extra} />
     </Card>
   );
 }
 
-/* ---------- AI Market Command Center: the first thing seen ---------- */
+/* ---------- AI Market Command Center: the first thing seen (scorecard gauges + KPI tiles) ---------- */
+function Scorecard({ focus }: { focus: string }) {
+  const { data: rg } = usePoll<any>("/api/regime", 4000);
+  const { data: sg } = usePoll<any>("/api/strategy", 4000);
+  const { data: rk } = usePoll<any>(`/api/ribbon?scope=panel:risk&underlying=${focus}`, 5000);
+  const r = rg?.regime?.[focus];
+  const hist: any[] = rg?.history?.[focus] ?? [];
+  const D = r?.composite_D, conf = r?.confidence;
+  const cands: any[] = sg?.candidates?.[focus] ?? [];
+  const best = [...cands].filter((c) => c.score != null).sort((a, b) => b.score - a.score)[0];
+  const ru = (rk?.items ?? []).find((k: any) => k.key === "risk_util");
+  const dWord = D == null ? "no evaluation yet" : D >= 60 ? "strong bullish" : D >= 20 ? "bullish" : D > -20 ? "neutral / range" : D > -60 ? "bearish" : "strong bearish";
+  return (
+    <div className="gauges">
+      <Gauge label="Regime score D" value={D == null ? null : Math.round(D)} min={-100} max={100}
+        zones={[{ to: -60, color: RED }, { to: -20, color: "color-mix(in srgb, var(--neg) 55%, var(--panel))" }, { to: 20, color: "var(--muted)" },
+          { to: 60, color: "color-mix(in srgb, var(--pos) 55%, var(--panel))" }, { to: 100, color: GREEN }]}
+        text={D == null ? "N/A" : `${D >= 0 ? "+" : ""}${fmt(D, 0)}`} sub={<>{dWord}{hist.length > 2 && <div className="regline"><Spark pts={hist.slice(-60).map((h) => h.D ?? 0)} tone={(D ?? 0) >= 0 ? "pos" : "neg"} h={18} /></div>}</>}
+        title="Composite directional evidence of the regime engine, −100 to +100. A score, not a probability." />
+      <Gauge label="Regime confidence" value={conf == null ? null : Math.round(conf * 100) / 100} min={0} max={1} target={0.65}
+        zones={[{ to: 0.4, color: RED }, { to: 0.65, color: AMBER }, { to: 1, color: GREEN }]}
+        text={conf == null ? "N/A" : fmt(conf, 2)} sub={conf == null ? "" : conf >= 0.65 ? "above the 0.65 trading gate" : "below the 0.65 trading gate: no new trades"}
+        title="Confidence in the regime classification (not a probability of profit). The tick marks the 0.65 gate." />
+      <Gauge label="Best strategy score" value={best?.score ?? null} min={0} max={100} target={70}
+        zones={[{ to: 50, color: RED }, { to: 70, color: YELLOW }, { to: 80, color: BLUE }, { to: 100, color: GREEN }]}
+        text={best ? fmt(best.score, 0) : "N/A"} sub={best ? `${best.strategy_id} ${best.strategy_name} · ${String(best.state).replace(/_/g, " ").toLowerCase()}` : "no candidate scored"}
+        title="Highest candidate score at the last decision (0–100). Red < 50, yellow 50–70, blue 70–80, green > 80. Not an order." />
+      <Gauge label="Risk utilisation" value={ru?.meter == null ? null : Math.round(ru.meter * 100)} min={0} max={100} target={80}
+        zones={[{ to: 50, color: GREEN }, { to: 80, color: AMBER }, { to: 100, color: RED }]}
+        text={ru?.value ?? "N/A"} sub={ru?.sub ?? ""} title="Losses today plus open risk, against the daily loss limit (Risk Engine)." />
+      <Gauge label="Probability of success" value={null} min={0} max={100} zones={[{ to: 100, color: "var(--muted)" }]}
+        text="NOT COMPUTED" sub="VALIDATION PENDING: no calibrated model yet"
+        title="POP will mean target-before-stop within the holding period after costs, once calibrated out of sample." />
+    </div>
+  );
+}
+
 function CommandCenter({ focus, go }: { focus: string; go: Go }) {
   const { data: sg } = usePoll<any>("/api/strategy", 4000);
   const sel = (sg?.selections ?? []).find((s: any) => s.underlying === focus);
@@ -51,9 +93,65 @@ function CommandCenter({ focus, go }: { focus: string; go: Go }) {
   const extra = <>
     <div className="kpi info-tile"><span className="kl">Suggested strategy</span><span className="kv"><b className="txt">{sel?.decision === "SELECTED" && best ? best.strategy_name : best ? `${best.strategy_name} (not selected)` : "None yet"}</b></span>
       <span className="ks">{sel?.decision === "SELECTED" ? "selected · paper only" : sel?.no_trade_reasons?.length ? reasonText(sel.no_trade_reasons[0]) : "waiting for the 5-minute decision"}</span></div>
-    <div className="kpi na info-tile"><span className="kl">Probability of success</span><span className="kv"><b>N/A</b></span><span className="ks">NOT COMPUTED · no calibrated win-probability model yet</span></div>
   </>;
-  return <KpiPanel scope="panel:command" focus={focus} title={`AI Market Command Center · ${NAME[focus] ?? focus}`} className="c12 command" go={go} extra={extra} />;
+  return (
+    <Card title={`AI Market Command Center · ${NAME[focus] ?? focus}`} className="c12 command kpanel"
+      right={<button className="link" onClick={() => go("dashboard", "Metric verification")}>Verification status</button>}>
+      <Scorecard focus={focus} />
+      <KpiGrid scope="panel:command" focus={focus} go={go} extra={extra} />
+    </Card>
+  );
+}
+
+/** OI-derived exposure estimates, kept in a secondary tier with their method shown (spec v2.1 section 10E). */
+function AdvancedAnalytics({ focus, go }: { focus: string; go: Go }) {
+  const { data } = usePoll<any>(`/api/ribbon?scope=panel:advanced&underlying=${focus}`, 6000);
+  const items: any[] = data?.items ?? [];
+  return (
+    <Card title={`Advanced analytics · OI-derived exposure (ESTIMATED) · ${NAME[focus] ?? focus}`} className="c12">
+      <p className="small">Context only. Open interest does not show who is long or short, so these are <b>not dealer positioning</b> and are never used by the regime, strategy, risk or supervisory engines.</p>
+      {!items.length ? <Empty>Loading…</Empty> : <div className="adv-grid">{items.map((k) => {
+        const m = k.method;
+        if (!m) return <div key={k.key} className="adv-card"><h4>{k.label}</h4><span className="muted">{k.status}: {k.hint}</span></div>;
+        const tot = Math.abs(m.call) + Math.abs(m.put) || 1;
+        return (
+          <div key={k.key} className="adv-card">
+            <h4>{k.label} <Badge kind="warn">ESTIMATED</Badge></h4>
+            <div className="big">{k.value}</div>
+            <div className="pn" title="Call share vs put share of the gross"><i style={{ width: `${Math.abs(m.call) / tot * 100}%`, background: "var(--c2)" }} /><i style={{ width: `${Math.abs(m.put) / tot * 100}%`, background: "var(--c5)" }} /></div>
+            <div className="small">calls {fmtBig(m.call)} · puts {fmtBig(m.put)} · <b>net {fmtBig(m.net)}</b> if dealers are short calls and long puts ({fmtBig(-m.net)} under the mirror assumption)</div>
+            <div className="small muted" style={{ marginTop: 4 }}>Formula: {m.formula}<br />Greek input: {m.greek_source}<br />Multiplier: {m.multiplier} · coverage {m.coverage}<br />Source: {m.source}</div>
+          </div>);
+      })}</div>}
+      <p className="small muted"><button className="link" onClick={() => go("options", "Greeks Dashboard")}>Greeks by strike</button></p>
+    </Card>
+  );
+}
+const fmtBig = (x: number | null | undefined) => {
+  if (x == null) return "—";
+  const a = Math.abs(x);
+  for (const [d, s] of [[1e9, "B"], [1e6, "M"], [1e3, "K"]] as [number, string][]) if (a >= d) return `${x >= 0 ? "+" : "−"}${fmt(a / d, 1)}${s}`;
+  return `${x >= 0 ? "+" : "−"}${fmt(a, 0)}`;
+};
+
+/** Implementation status and validation status per metric, kept separately (spec v2.1 sections 18 and 24). */
+export function VerificationPanel() {
+  const { data } = usePoll<any>("/api/verification", 30000);
+  const cls = (v: string) => /^VERIFIED|REAL DHANHQ|RECORDED/.test(v) ? "vs-ok" : /PARTIAL|SIMULATED|UNIT/.test(v) ? "vs-part" : /NOT IMPLEMENTED|NOT VALIDATED|BLOCKED/.test(v) ? "vs-no" : "vs-na";
+  return (
+    <Card title="Metric verification · implementation and validation status" className="c12">
+      {!data ? <Empty>Loading…</Empty> : <>
+        <p className="small">This session's data: <b>{data.session_source}</b>. {data.note}</p>
+        <div className="table-wrap"><table className="verif">
+          <thead><tr><th>Metric</th><th>Tier</th><th>Shown as</th><th>Implementation</th><th>Validation</th><th>Evidence</th></tr></thead>
+          <tbody>{data.rows.map((r: any) => (
+            <tr key={r.metric}><td>{r.metric}</td><td>{r.tier}</td><td>{r.status}</td>
+              <td className={`st ${cls(r.implementation)}`}>{r.implementation}</td><td className={`st ${cls(r.validation)}`}>{r.validation}</td>
+              <td className="small muted">{r.evidence}</td></tr>))}</tbody>
+        </table></div>
+      </>}
+    </Card>
+  );
 }
 
 /* ---------- AI trade signal (from the last strategy decision; paper only) ---------- */
@@ -311,11 +409,37 @@ function Watchlist() {
   );
 }
 
+function OptionGauges({ focus, ch }: { focus: string; ch: any }) {
+  const { data } = usePoll<any>(`/api/ribbon?scope=panel:options&underlying=${focus}`, 5000);
+  const by: Record<string, any> = Object.fromEntries((data?.items ?? []).map((k: any) => [k.key, k]));
+  const ivr = by.iv_rank, pcr = ch?.pcr_oi;
+  const mp = ch?.max_pain != null && ch?.spot ? (ch.spot - ch.max_pain) / ch.spot * 100 : null;
+  return (
+    <div className="gauges">
+      <Gauge label="PCR (OI)" value={pcr ?? null} min={0} max={2} target={1}
+        zones={[{ to: 0.7, color: BLUE }, { to: 1.3, color: "var(--muted)" }, { to: 2, color: BLUE }]} text={pcr == null ? "N/A" : fmt(pcr, 2)}
+        sub="put OI ÷ call OI · read with price, not on its own" title="PCR is shown on a neutral scale: it is not bullish or bearish by itself (spec v2.1 10C)." />
+      <Gauge label="IV rank" value={ivr?.status === "DERIVED" ? Number(ivr.value) : null} min={0} max={100}
+        zones={[{ to: 20, color: GREEN }, { to: 50, color: "var(--muted)" }, { to: 80, color: AMBER }, { to: 100, color: RED }]}
+        text={ivr?.status === "DERIVED" ? ivr.value : "NOT COMPUTED"} sub={ivr?.sub ?? ""} title={ivr?.hint} />
+      <Gauge label="ATM IV" value={ch?.atm_iv ?? null} min={0} max={40} zones={[{ to: 12, color: GREEN }, { to: 20, color: "var(--muted)" }, { to: 40, color: AMBER }]}
+        text={ch?.atm_iv == null ? "N/A" : `${fmt(ch.atm_iv, 1)}%`} sub={`strike ${fmt(ch?.atm, 0)}`} title="Average of ATM call and put IV (DhanHQ)." />
+      <Gauge label="Spot vs max pain" value={mp == null ? null : Math.round(mp * 100) / 100} min={-2} max={2} target={0}
+        zones={[{ to: -0.5, color: BLUE }, { to: 0.5, color: "var(--muted)" }, { to: 2, color: BLUE }]}
+        text={mp == null ? "N/A" : `${mp >= 0 ? "+" : ""}${fmt(mp, 2)}%`} sub={ch?.max_pain ? `max pain ${fmt(ch.max_pain, 0)}` : ""} title="How far spot sits from the max-pain strike, in % of spot." />
+    </div>
+  );
+}
+
 function OptionRow({ focus, go }: { focus: string; go: Go }) {
   const { data: op } = usePoll<any>(`/api/options/${focus}`, 5000);
   const ch = op?.chains?.[0];
   return <div className="g12 dash v2">
-    <KpiPanel scope="panel:options" focus={focus} title={`Options intelligence center · ${NAME[focus] ?? focus}`} go={go} />
+    <Card title={`Options intelligence center · ${NAME[focus] ?? focus}`} className="c12 kpanel">
+      <ChainStamp ch={ch} />
+      <OptionGauges focus={focus} ch={ch} />
+      <KpiGrid scope="panel:options" focus={focus} go={go} />
+    </Card>
     <ChainMini focus={focus} go={go} ch={ch} op={op} />
     <OiCard focus={focus} ch={ch} op={op} />
     <GreeksCard ch={ch} op={op} />
@@ -344,6 +468,7 @@ export function execRows({ st, focus, go }: { st: any; focus: string; go: Go }):
     g("intel", <KpiPanel key="k" scope="panel:intel" focus={focus} title="Market intelligence" go={go} />),
     g("heat", <IndexHeatmap key="h" focus={focus} n={12} />),                                     // analytics layer
     <OptionRow key="opt" focus={focus} go={go} />,
+    g("adv", <AdvancedAnalytics key="a" focus={focus} go={go} />),
     g("risk", <KpiPanel key="r" scope="panel:risk" focus={focus} title="Risk center (paper)" go={go} className="c12 riskc" />),
     g("exec", <Candidates key="c" go={go} focus={focus} />, <NewsSummary key="n" go={go} />,      // execution layer
       <div key="p" className="c4 stack"><PortfolioCard go={go} /><Watchlist /></div>),

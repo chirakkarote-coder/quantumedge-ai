@@ -15,7 +15,7 @@ import { ScalpingEngine } from "./scalping";
 import { ChartPatterns } from "./patterns";
 import { OracleValidation } from "./oracle_validation";
 import { RegimeIntelligence } from "./regime_intel";
-import { ExecDashboard, execRows } from "./dash";
+import { ExecDashboard, VerificationPanel, execRows } from "./dash";
 import { CrossHeatmap, IndexHeatmap } from "./heatmap";
 import { AiCommandCentre, ChainPro, BacktestWorkspace, DataQualityWorkspace, OptionsWorkspace, PaperTradingWorkspace } from "./workspaces";
 import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
@@ -44,6 +44,7 @@ const NAV: Section[] = [
     { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, rows: (c) => execRows(c), split: true },
     { name: "Bull / Bear Heatmap", view: (c) => <div className="g12"><IndexHeatmap focus={c.focus} /></div>, split: true },
     { name: "NIFTY vs BANK NIFTY heatmap", view: () => <div className="g12"><CrossHeatmap /></div>, split: false },
+    { name: "Metric verification", view: () => <div className="g12"><VerificationPanel /></div>, split: false },
     { name: "Session Overview (classic)", view: (c) => <Dashboard {...c} /> },
     { name: "Live Commentary (all)", view: (c) => <AllCommentary focus={c.focus} /> },
     { name: "Glossary (codes explained)", view: () => <GlossaryPage /> },
@@ -174,6 +175,7 @@ const NAV: Section[] = [
   ] },
   { id: "system", n: "15", icon: "🖥", name: "System Health & Governance", items: [
     { name: "Data Quality Workspace", view: (c) => <DataQualityWorkspace go={c.go} /> },
+    { name: "Metric verification", view: () => <div className="g12"><VerificationPanel /></div>, split: false },
     { name: "System Health", view: () => <SystemHealth /> },
     { name: "Data Governance", view: () => <MarketWs sub="Data quality" /> },
     { name: "Operational Logs", view: () => <LogsPage /> },

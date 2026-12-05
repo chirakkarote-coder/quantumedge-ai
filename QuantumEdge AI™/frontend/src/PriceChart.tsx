@@ -123,7 +123,10 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
     chart.current?.applyOptions({ timeScale: { secondsVisible: iv < 60 } });
     const tick = async () => {
       try {
-        const [d, ind] = await Promise.all([get(`/api/candles/${underlying}?sec=${iv}`), get(`/api/indicators/${underlying}?sec=${iv}`)]);
+        // Candles first, so the price shows at once; indicators follow when they arrive.
+        const pInd = get(`/api/indicators/${underlying}?sec=${iv}`);
+        pInd.catch(() => null);
+        const d = await get(`/api/candles/${underlying}?sec=${iv}`);
         if (stop || !S.current.candles) return;
         const bt = d.bars.map((b: any) => b.start_ms);
         const pad = dayPad(bt, iv * 1000 || barLength(bt), cwRef.current);
@@ -132,6 +135,8 @@ export default function PriceChart({ underlying, forecasts }: { underlying: stri
         const key = `${iv}|${cwRef.current}|${bt.length ? Math.floor((bt[0] + 19800_000) / 864e5) : ""}`;
         if (bt.length && fitKey.current !== key) { chart.current?.timeScale().fitContent(); fitKey.current = key; }
         setInfo({ n: bt.length, asOf: d.as_of_ms, first: bt[0], lastT: d.bars.length ? d.bars[d.bars.length - 1].end_ms : undefined });
+        const ind = await pInd;
+        if (stop || !S.current.candles) return;
         const ser = (k: string) => (ind.t ?? []).map((t: number, i: number) => ind[k]?.[i] == null ? { time: T(t) } : { time: T(t), value: ind[k][i] });
         S.current.ema20.setData(ser("ema20")); S.current.ema50.setData(ser("ema50")); S.current.vwap.setData(ser("vwap"));
         S.current.bbu.setData(ser("bb_up")); S.current.bbl.setData(ser("bb_lo"));

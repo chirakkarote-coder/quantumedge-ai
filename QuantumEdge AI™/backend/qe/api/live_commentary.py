@@ -45,6 +45,24 @@ def L(label: str, text: str, tone: str = "neutral", ts: Any = None, codes: list[
 Src = Callable[[str], Any]
 
 
+_DQ_WORDS = {"DQ_NO_DATA": "no valid index tick has reached the engine in this session",
+             "DQ_STALE": "the last index tick is older than 5 seconds", "DQ_OFF_TICK_LTP": "prices off the tick grid",
+             "DQ_DUPLICATE": "duplicate ticks", "DQ_MISSING_PRICE": "ticks without a price",
+             "DQ_NONPOSITIVE_LTP": "zero or negative prices", "DQ_UNKNOWN_INSTRUMENT": "an instrument missing from the universe"}
+
+
+def _data_text(u: str, h: dict) -> str:
+    res = h.get("result", "—")
+    if res in ("PASS", "VALID"):
+        return f"Market data {res}; last update {_f(max(0.0, (h.get('age_ms') or 0) / 1000), 1)} s before the shown time."
+    why = "; ".join(_DQ_WORDS.get(r, r.replace("_", " ").lower()) + f" ({r})" for r in h.get("reasons") or []) or "no reason recorded"
+    txt = f"Market data {res} for {u}: {why}. Ticks accepted {h.get('ticks_accepted', 0):,}, rejected {h.get('ticks_rejected', 0):,}"
+    rr = h.get("reject_reasons") or {}
+    if rr:
+        txt += " (" + ", ".join(f"{k} {v:,}" for k, v in rr.items()) + ")"
+    return txt + ". No regime or trade is evaluated for this index until its data passes."
+
+
 def _regime(src: Src, u: str) -> tuple[list[dict], Any]:
     r = ((src("regime") or {}).get("regime") or {}).get(u)
     if not r:
@@ -336,8 +354,7 @@ def _market(src: Src, u: str) -> tuple[list[dict], Any]:
     out += rl[:1]
     h = (st.get("data_health") or {}).get(u) or {}
     if h:
-        out.append(L("Data", f"Market data {h.get('result', '—')}; last update {_f((h.get('age_ms') or 0) / 1000, 1)} s before the shown time.",
-                     "pos" if h.get("result") in ("VALID", "PASS") else "warn", ts))
+        out.append(L("Data", _data_text(u, h), "pos" if h.get("result") in ("VALID", "PASS") else "warn", ts))
     ck = (st.get("data_health") or {}).get("clock") or {}
     if ck.get("note"):
         out.append(L("Clock", ck["note"], "warn", ts))

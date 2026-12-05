@@ -1,7 +1,7 @@
 /* Summary ribbons (Master UI Specification v2.0, sections 2, 3.2, 15).
    Level 1 global ribbon (pinned), Level 2 tab ribbon, Level 3 subtab ribbon. The KPI values, units,
    provenance and definitions all come from /api/ribbon; this file only renders them. */
-import { useState } from "react";
+import React, { useState } from "react";
 import { istTime, post, usePoll } from "./api";
 
 export type Kpi = {
@@ -31,14 +31,31 @@ export function Spark({ pts, tone, w = 120, h = 22 }: { pts: number[]; tone?: st
   );
 }
 
+/** Whole-tile heatmap colour: green bullish / healthy, red bearish / at risk, amber caution; deeper = stronger. */
+export function tileHeat(k: Kpi): React.CSSProperties | undefined {
+  if (k.status === "UNAVAILABLE" || k.status === "NOT COMPUTED") return undefined;
+  const t = k.tone;
+  if (t !== "pos" && t !== "neg" && t !== "warn") return undefined;
+  let s = 0.55;
+  if (k.meter != null && Number.isFinite(k.meter)) {
+    const m = Math.max(0, Math.min(1, k.meter));
+    s = k.key === "regime_score" || k.key === "sentiment" ? Math.abs(m * 2 - 1) : t === "pos" && /risk_util|margin|exposure/.test(k.key) ? 1 - m : m;
+    s = 0.3 + 0.7 * s;
+  }
+  const pct = Math.round(18 + s * 52);
+  const v = t === "pos" ? "--pos" : t === "neg" ? "--neg" : "--warn";
+  return { background: `color-mix(in srgb, var(${v}) ${pct}%, var(--panel))`, borderColor: `color-mix(in srgb, var(${v}) ${pct + 15}%, var(--line))`,
+    ...(pct > 45 ? { ["--tile-ink" as any]: "#fff" } : {}) };
+}
+
 export function KpiTile({ k, onDrill, compact, active, onClick }: { k: Kpi; onDrill?: (d: string) => void; compact?: boolean; active?: boolean; onClick?: () => void }) {
   const na = k.status === "UNAVAILABLE" || k.status === "NOT COMPUTED";
   const tip = [k.label, k.hint, k.ts_ms ? `as of ${istTime(k.ts_ms)} IST` : "", `Source: ${k.status}`, k.stale ? "STALE: older than 15 s" : "",
     k.drill ? "Click for details" : ""].filter(Boolean).join("\n");
   const click = onClick ?? (k.drill && onDrill ? () => onDrill(k.drill!) : undefined);
   return (
-    <button type="button" className={`kpi ${k.tone ?? ""} ${na ? "na" : ""} ${k.stale ? "stale" : ""} ${compact ? "compact" : ""} ${active ? "on" : ""}`}
-      title={tip} onClick={click} disabled={!click}>
+    <button type="button" className={`kpi ${k.tone ?? ""} ${na ? "na" : ""} ${k.stale ? "stale" : ""} ${compact ? "compact" : ""} ${active ? "on" : ""} ${tileHeat(k) ? "heated" : ""}`}
+      title={tip} onClick={click} disabled={!click} style={tileHeat(k)}>
       <span className="kl">{k.label}{k.stale && <i className="st" aria-label="stale">●</i>}</span>
       <span className="kv">
         <b className={`${na ? "" : k.tone ?? ""} ${!na && (k.value ?? "").length > 11 && !/^[-+₹\d]/.test(k.value ?? "") ? "txt" : ""}`}>{na ? "N/A" : k.value}</b>{k.unit && !na ? <small> {k.unit}</small> : null}

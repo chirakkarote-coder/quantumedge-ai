@@ -627,3 +627,30 @@ table.heatgrid th.now, table.heatgrid td.now { width: 96px; font-size: 10.5px; f
 .split2 .kpanel-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 .cands li .why { grid-column: 1 / -1; display: block; width: 100%; padding-left: 18px; }
 .split2 .tiles.seven { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+
+/* ---------- 5 Dec (2): heatmap tiles, gauges, scorecards, verification ---------- */
+.kpi.heated .kv b, .kpi.heated .kv b.pos, .kpi.heated .kv b.neg, .kpi.heated .kv b.warn { color: var(--tile-ink, var(--ink)); }
+.kpi.heated .kl, .kpi.heated .ks, .kpi.heated .kv small { color: color-mix(in srgb, var(--tile-ink, var(--ink)) 80%, transparent); }
+.kpi.heated::before { background: color-mix(in srgb, var(--tile-ink, var(--ink)) 60%, transparent); }
+.kpi.na { background: repeating-linear-gradient(135deg, var(--panel2), var(--panel2) 6px, color-mix(in srgb, var(--muted) 8%, var(--panel2)) 6px, color-mix(in srgb, var(--muted) 8%, var(--panel2)) 12px); }
+.gauges { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.gauge-card { border: 1px solid var(--line); border-radius: 10px; padding: 8px 8px 6px; background: var(--panel2); text-align: center; }
+.gauge-card .gl { font-size: 10.5px; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
+.gauge-card svg { width: 100%; max-width: 190px; height: auto; display: block; margin: 0 auto; }
+.gauge-card .gv { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: -6px; }
+.gauge-card .gs { font-size: 11px; color: var(--muted); line-height: 1.3; }
+.gauge-card.na .gv { color: var(--muted); font-size: 14px; }
+.regline { margin-top: 4px; }
+table.verif { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.verif th, table.verif td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.verif td.st { white-space: nowrap; font-weight: 600; }
+.vs-ok { color: var(--pos); } .vs-part { color: var(--warn); } .vs-no { color: var(--neg); } .vs-na { color: var(--muted); }
+.adv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.adv-card { border: 1px dashed color-mix(in srgb, var(--warn) 55%, var(--line)); border-radius: 10px; padding: 10px; font-size: 12px; }
+.adv-card h4 { margin: 0 0 4px; font-size: 13px; } .adv-card .big { font-size: 20px; font-weight: 700; }
+.adv-card .pn { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin: 6px 0; background: var(--panel2); }
+.adv-card .pn i { display: block; height: 100%; }
+table.verif td:last-child { white-space: normal; min-width: 260px; }
+table.verif { table-layout: auto; }
+table.verif td:first-child { min-width: 200px; max-width: 280px; white-space: normal; }
+table.verif td.st { white-space: normal; min-width: 120px; }

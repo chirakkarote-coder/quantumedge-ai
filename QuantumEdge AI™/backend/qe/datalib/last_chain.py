@@ -40,8 +40,9 @@ def _tail_lines(path: Path) -> list[str]:
     import gzip
     if path.suffix == ".gz":
         try:
+            from collections import deque
             with gzip.open(path, "rt", encoding="utf-8") as f:
-                return f.read().splitlines()[-400:]
+                return list(deque(f, maxlen=400))
         except OSError:
             return []
     with open(path, "rb") as f:
@@ -69,6 +70,9 @@ class LastChains:
         self.fetching: set[str] = set()
         self.tried: dict[str, float] = {}
         self.last_error: dict[str, str] = {}
+        self.miss: dict[str, float] = {}
+        from .iv_history import IvHistory
+        self.iv = IvHistory(self.data_dir)
 
     # ------------------------------------------------------------------ saving from the engine
     def remember(self, snap: Any) -> None:
@@ -85,6 +89,7 @@ class LastChains:
 
     def _store(self, u: str, view: dict, ts_ms: int, source: str) -> None:
         rec = {"underlying": u, "as_of_ms": ts_ms, "source": source, "view": view}
+        self.iv.record(u, ts_ms, view.get("atm_iv"), view.get("expiry", ""), source)
         with self.lock:
             cur = self.mem.get(u)
             if cur and cur["as_of_ms"] > ts_ms:
@@ -106,6 +111,26 @@ class LastChains:
         except (OSError, ValueError):
             return None
 
+    def backfill_iv(self) -> int:
+        """Daily ATM IV from every recorded real session (last chain of each index per session)."""
+        from ..p01_acquisition.recorder_source import load_manifest
+        root = self.data_dir / "sessions"
+        n = 0
+        if not root.exists():
+            return 0
+        for sdir in sorted(d for d in root.iterdir() if d.is_dir()):
+            try:
+                if load_manifest(sdir).get("simulated"):
+                    continue
+            except (OSError, ValueError):
+                continue
+            for u in UNDERLYING_IDS:
+                r = self._last_in_session(sdir, u)
+                if r:
+                    self.iv.record(u, r["as_of_ms"], r["view"].get("atm_iv"), r["view"].get("expiry", ""), r["source"])
+                    n += 1
+        return n
+
     def _from_sessions(self, u: str) -> dict | None:
         from ..p01_acquisition.recorder_source import chain_from_record, load_manifest
         root = self.data_dir / "sessions"
@@ -117,24 +142,31 @@ class LastChains:
                     continue
             except (OSError, ValueError):
                 continue
-            for f in (sdir / "chain_snapshots.jsonl", sdir / "chain_snapshots.jsonl.gz"):
-                if not f.exists():
+            r = self._last_in_session(sdir, u)
+            if r:
+                return r
+        return None
+
+    def _last_in_session(self, sdir: Path, u: str) -> dict | None:
+        from ..p01_acquisition.recorder_source import chain_from_record
+        for f in (sdir / "chain_snapshots.jsonl", sdir / "chain_snapshots.jsonl.gz"):
+            if not f.exists():
+                continue
+            for line in reversed(_tail_lines(f)):
+                try:
+                    rec = json.loads(line)
+                except ValueError:
                     continue
-                for line in reversed(_tail_lines(f)):
-                    try:
-                        rec = json.loads(line)
-                    except ValueError:
-                        continue
-                    if rec.get("underlying") != u:
-                        continue
-                    try:
-                        snap = chain_from_record(rec)
-                    except (KeyError, ValueError, TypeError):
-                        continue
-                    if not snap.rows:
-                        continue
-                    return {"underlying": u, "as_of_ms": snap.captured_ms, "view": self.analytics(snap, snap.captured_ms),
-                            "source": f"DhanHQ option chain recorded in session {sdir.name}"}
+                if rec.get("underlying") != u:
+                    continue
+                try:
+                    snap = chain_from_record(rec)
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if not snap.rows:
+                    continue
+                return {"underlying": u, "as_of_ms": snap.captured_ms, "view": self.analytics(snap, snap.captured_ms),
+                        "source": f"DhanHQ option chain recorded in session {sdir.name}"}
         return None
 
     def get(self, u: str, now_ms: int | None = None) -> dict | None:
@@ -142,8 +174,10 @@ class LastChains:
         u = u.upper()
         with self.lock:
             rec = self.mem.get(u)
-        if rec is None:
+        if rec is None and self.clock() - self.miss.get(u, -1e9) > 120:
             cands = [x for x in (self._from_file(u), self._from_sessions(u)) if x]
+            if not cands:
+                self.miss[u] = self.clock()          # don't rescan the disk on every poll
             rec = max(cands, key=lambda x: x["as_of_ms"]) if cands else None
             if rec:
                 with self.lock:

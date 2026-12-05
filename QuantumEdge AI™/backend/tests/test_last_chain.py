@@ -27,7 +27,10 @@ def test_real_chain_is_saved_and_returned_with_stamp(tmp_path):
     assert "IST" in v["as_of"] and "DhanHQ" in v["source"]
     assert v["pcr_oi"] == 1.5 and v["max_pain"] is not None
     ex = v["exposures"]
-    assert ex["gex"]["net"] < 0 and ex["dex"]["net"] < 0 and "ESTIMATED" in ex["note"]   # more put OI than call OI
+    assert ex["gex"]["gross"] > 0 and ex["gex"]["net"] > 0 and "ESTIMATED" in ex["note"]  # dealers long the larger put OI
+    assert ex["vex"]["gross"] > 0 and "formula" in ex["vex"] and "not dealer positioning" in ex["assumption"]
+    from qe.datalib.iv_history import IvHistory
+    assert IvHistory(tmp_path).rank("NIFTY", 12.5)["status"] == "NOT COMPUTED"     # 1 day stored, needs 20
 
 
 def test_synthetic_chain_is_never_saved(tmp_path):

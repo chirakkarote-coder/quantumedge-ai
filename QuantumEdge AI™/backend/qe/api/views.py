@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..common.enums import Regime
 from ..p07_strategy.catalogue import CATALOGUE, PROHIBITED
@@ -21,6 +21,22 @@ ENTRY_OK = {"ENTRY_VALID", "APPROVED", "REDUCED", "AUTHORISED_FOR_PAPER"}
 def _sum_or_none(vals: list[Any]) -> float | None:
     xs = [v for v in vals if v is not None]
     return float(sum(xs)) if xs else None
+
+
+def _years_to_expiry(expiry: str, at_ms: int) -> float | None:
+    from datetime import datetime, timedelta, timezone
+    try:
+        ist = timezone(timedelta(hours=5, minutes=30))
+        exp = datetime.fromisoformat(expiry[:10]).replace(hour=15, minute=30, tzinfo=ist)
+        t = (exp.timestamp() * 1000 - at_ms) / (365 * 86400 * 1000)
+        return max(t, 1 / (365 * 24 * 12))
+    except ValueError:
+        return None
+
+
+def _ist(ms: int) -> str:
+    from datetime import datetime, timedelta, timezone
+    return datetime.fromtimestamp(ms / 1000, timezone(timedelta(hours=5, minutes=30))).strftime("%d %b %Y %H:%M:%S IST")
 
 
 def options_analytics(chain: Any, now_ms: int) -> dict[str, Any]:
@@ -74,29 +90,54 @@ def options_analytics(chain: Any, now_ms: int) -> dict[str, Any]:
     spreads = [x for x in (r.get("ce_spread_pct") for r in out_rows) if x is not None] + \
               [x for x in (r.get("pe_spread_pct") for r in out_rows) if x is not None]
 
-    # Exposure estimates (display only, ESTIMATED): dealer positioning is not known, so these use the common
-    # convention that dealers are short the calls and long the puts customers hold; the sign is that assumption.
-    def _expo(attr: str, scale: float) -> dict[str, float] | None:
-        c = [(getattr(r, attr), r.oi) for r in ce if getattr(r, attr) is not None and r.oi]
-        p = [(getattr(r, attr), r.oi) for r in pe if getattr(r, attr) is not None and r.oi]
-        if not c and not p:
-            return None
-        cs, ps = sum(a * o for a, o in c) * scale, sum(a * o for a, o in p) * scale
-        return {"call": round(cs, 1), "put": round(ps, 1)}
+    # OI-derived exposure estimates (display only, ESTIMATED; Master UI Spec v2.1 section 10E). Open interest does
+    # not say who is long or short, so the headline is GROSS (sign-free); the NET figure is shown only as a
+    # sensitivity under a stated assumption (dealers short calls, long puts) and its mirror.
     exposures: dict[str, Any] = {}
+    T = _years_to_expiry(chain.expiry, chain.captured_ms)
     if spot:
-        g = _expo("gamma", spot * spot * 0.01)       # change in delta-notional for a 1% move
-        d = _expo("delta", spot)                     # delta notional (put delta is already negative)
-        v = _expo("vega", 1.0)                       # premium change for 1 IV point
+        def _vanna(r: Any) -> float | None:
+            if not r.iv or not T or r.strike <= 0:
+                return None
+            import math
+            sig = r.iv / 100 if r.iv > 1 else r.iv
+            d1 = (math.log(spot / r.strike) + 0.5 * sig * sig * T) / (sig * math.sqrt(T))
+            d2 = d1 - sig * math.sqrt(T)
+            return -math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi) * d2 / sig / 100     # per 1 IV point
+
+        def _agg(f: Callable[[Any], float | None], scale: float) -> dict[str, Any] | None:
+            c = [(f(r), r.oi) for r in ce if r.oi]
+            p = [(f(r), r.oi) for r in pe if r.oi]
+            c = [(v, o) for v, o in c if v is not None]
+            p = [(v, o) for v, o in p if v is not None]
+            if not c and not p:
+                return None
+            cs, ps = sum(v * o for v, o in c) * scale, sum(v * o for v, o in p) * scale
+            n_ok, n_all = len(c) + len(p), sum(1 for r in rows if r.oi)
+            return {"call": round(cs, 1), "put": round(ps, 1), "coverage": f"{n_ok} of {n_all} contracts with OI"}
+        g = _agg(lambda r: r.gamma, spot * spot * 0.01)
+        d = _agg(lambda r: r.delta, spot)
+        v = _agg(_vanna, spot)
         if g:
-            exposures["gex"] = {**g, "net": round(g["call"] - g["put"], 1)}
+            exposures["gex"] = {**g, "gross": round(abs(g["call"]) + abs(g["put"]), 1), "net": round(g["put"] - g["call"], 1),
+                                "formula": "Σ gamma × OI × spot² × 1%  (delta-notional change for a 1% index move)",
+                                "greek_source": "DhanHQ option chain gamma"}
         if d:
-            exposures["dex"] = {**d, "net": round(d["call"] + d["put"], 1)}
+            exposures["dex"] = {**d, "gross": round(abs(d["call"]) + abs(d["put"]), 1), "net": round(-(d["call"] + d["put"]), 1),
+                                "formula": "Σ delta × OI × spot  (delta notional of open interest)",
+                                "greek_source": "DhanHQ option chain delta"}
         if v:
-            exposures["vex"] = {**v, "net": round(v["call"] - v["put"], 1)}
+            exposures["vex"] = {**v, "gross": round(abs(v["call"]) + abs(v["put"]), 1), "net": round(v["put"] - v["call"], 1),
+                                "formula": "Σ vanna × OI × spot, vanna = −φ(d1)·d2/σ per 1 IV point (Black-Scholes, r = 0)",
+                                "greek_source": "vanna computed by this app from DhanHQ IV, strike, spot and expiry"}
         if exposures:
-            exposures["note"] = ("ESTIMATED from DhanHQ Greeks x open interest (OI units as DhanHQ reports them). "
-                                 "Dealer positioning is unknown; the sign assumes dealers are short calls and long puts.")
+            exposures.update(
+                multiplier="none applied: OI as DhanHQ reports it",
+                assumption="Gross is sign-free. Net assumes dealers are short every call and long every put "
+                           "(the mirror assumption flips the sign). Open interest does not show who holds which side, "
+                           "so this is not dealer positioning.",
+                source=f"DhanHQ option chain, expiry {chain.expiry}, captured {_ist(chain.captured_ms)}",
+                note="ESTIMATED. Contextual only: never used by the regime, strategy, risk or supervisory engines.")
 
     def avail(field: str) -> bool:
         return any(getattr(r, field) is not None for r in rows)

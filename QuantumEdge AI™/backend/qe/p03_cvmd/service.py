@@ -48,6 +48,7 @@ class CVMD:
         self.gaps: list[dict] = []
         self.last_update: dict[str, int] = {}
         self.clock_lag: deque = deque(maxlen=300)      # receive_ms - exchange_ms (LTT) on index ticks
+        self.by_inst: dict[str, dict] = {}              # per instrument: ticks accepted / rejected and why
 
     # ---- validation -------------------------------------------------------
     def ingest(self, obs: Observation) -> Observation:
@@ -95,6 +96,13 @@ class CVMD:
         obs.quality = quality
         obs.quality_reasons = reasons
         self.counters[quality.value] += 1
+        st = self.by_inst.setdefault(obs.instrument_id, {"accepted": 0, "rejected": 0, "reasons": {}})
+        if quality in (Quality.VALID, Quality.DEGRADED):
+            st["accepted"] += 1
+        else:
+            st["rejected"] += 1
+            for r in reasons or [quality.value]:
+                st["reasons"][r] = st["reasons"].get(r, 0) + 1
         if quality in (Quality.VALID, Quality.DEGRADED):
             self.latest[obs.instrument_id] = obs
         return obs
@@ -178,7 +186,10 @@ class CVMD:
         out = {}
         for und in self.cfg.markets["underlyings"]:
             g = self.gate("DQ-04", f"NSE_IDX_{und}", now_ms)
-            out[und] = {"result": g.result.value, "age_ms": g.age_ms, "reasons": g.reasons}
+            st = self.by_inst.get(f"NSE_IDX_{und}") or {"accepted": 0, "rejected": 0, "reasons": {}}
+            out[und] = {"result": g.result.value, "age_ms": g.age_ms, "reasons": g.reasons,
+                        "ticks_accepted": st["accepted"], "ticks_rejected": st["rejected"],
+                        "reject_reasons": dict(sorted(st["reasons"].items(), key=lambda kv: -kv[1])[:5])}
         lag = sorted(self.clock_lag)
         med = lag[len(lag) // 2] if lag else None
         out["clock"] = {"median_lag_ms": med, "samples": len(lag),

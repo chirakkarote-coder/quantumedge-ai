@@ -58,9 +58,10 @@ class KpiContext:
     def __init__(self, p: Any, info: dict, u: str, breadth: Callable[[], dict] | None = None,
                  backtest: Callable[[], dict | None] | None = None, context: Callable[[], dict] | None = None,
                  last_chain: Callable[[str], dict | None] | None = None,
-                 news: Callable[[], dict] | None = None) -> None:
+                 news: Callable[[], dict] | None = None,
+                 iv_rank: Callable[[str, float | None], dict] | None = None) -> None:
         self.p, self.info, self.u = p, info or {}, u
-        self._last_chain, self._news = last_chain, news
+        self._last_chain, self._news, self._iv_rank = last_chain, news, iv_rank
         self.now = getattr(p, "now_ms", 0) or 0
         self._breadth, self._backtest, self._context = breadth, backtest, context
         self.live = self.info.get("mode") == "live"
@@ -327,28 +328,64 @@ class KpiContext:
                         sub=(f"±{pct:.2f}% to expiry" if pct else None),
                         hint="ATM straddle: the market-implied move to expiry (rough, not a probability band).")
 
-    def k_iv_rank(self) -> dict[str, Any]:
-        return _na("iv_rank", "IV rank", "Needs a year of daily ATM IV; DhanHQ history gives IV per day only from "
-                   "option-history days built so far", "NOT COMPUTED", drill="options:IV Analytics")
-
-    def _expo(self, key: str, label: str, unit_hint: str) -> dict[str, Any]:
+    def _ivr(self) -> dict:
         c = self.chain()
-        e = ((c or {}).get("exposures") or {}).get(key)
+        if not self._iv_rank:
+            return {"status": "NOT COMPUTED", "why": "IV history store not connected", "days": 0, "min_days": 20}
+        return self._iv_rank(self.u, (c or {}).get("atm_iv"))
+
+    def k_iv_rank(self) -> dict[str, Any]:
+        r = self._ivr()
+        if r.get("status") != "DERIVED" or r.get("iv_rank") is None:
+            k = _na("iv_rank", "IV rank", f"NOT COMPUTED — {r.get('why', 'historical IV series required')}. India VIX is "
+                    "never substituted.", "NOT COMPUTED", drill="options:IV Analytics")
+            k["sub"] = f"{r.get('days', 0)}/{r.get('min_days', 20)} days of IV"
+            return k
+        v = r["iv_rank"]
+        word = "cheap" if v < 20 else "normal" if v < 50 else "expensive" if v < 80 else "very expensive"
+        return self._ck("iv_rank", "IV rank", f"{v:.0f}", status="DERIVED", meter=v / 100,
+                        tone="pos" if v < 20 else "" if v < 50 else "warn" if v < 80 else "neg",
+                        sub=f"{word} · {r['lookback']}", drill="options:IV Analytics",
+                        hint=f"100 × (current − min) / (max − min) of daily ATM IV, {r['lookback']} ({r['first']} to "
+                             f"{r['last']}); min {r['min']:.1f}, max {r['max']:.1f}. {r['method']}. NOT VALIDATED.")
+
+    def k_iv_pctile(self) -> dict[str, Any]:
+        r = self._ivr()
+        if r.get("status") != "DERIVED":
+            k = _na("iv_pctile", "IV percentile", f"NOT COMPUTED — {r.get('why', '')}", "NOT COMPUTED", drill="options:IV Analytics")
+            k["sub"] = f"{r.get('days', 0)}/{r.get('min_days', 20)} days of IV"
+            return k
+        v = r["iv_percentile"]
+        return self._ck("iv_pctile", "IV percentile", f"{v:.0f}", status="DERIVED", meter=v / 100, sub=r["lookback"],
+                        hint=f"Share of stored days with ATM IV below today's. {r['method']}. NOT VALIDATED.")
+
+    def k_pop(self) -> dict[str, Any]:
+        return _na("pop", "Probability of success", "NOT COMPUTED — VALIDATION PENDING. Needs a model of target-before-stop "
+                   "outcomes, calibrated out of sample; strategy score and confidence are never used instead.", "NOT COMPUTED")
+
+    def _expo(self, key: str, label: str) -> dict[str, Any]:
+        c = self.chain()
+        ex = (c or {}).get("exposures") or {}
+        e = ex.get(key)
         if not e:
             return _na(key, label, "Needs a chain with Greeks and open interest", drill="options:Greeks Dashboard")
-        n = e["net"]
-        return self._ck(key, label, _big(n), status="ESTIMATED", tone=_tone(n),
-                        sub=f"call {_big(e['call'])} · put {_big(e['put'])}", raw=n, drill="options:Greeks Dashboard",
-                        hint=f"{unit_hint} {c['exposures'].get('note', '')}")
+        k = self._ck(key, label, _big(e["gross"]).lstrip("+"), status="ESTIMATED", raw=e["gross"], drill="options:Greeks Dashboard",
+                     sub=f"net {_big(e['net'])} if dealers short calls",
+                     hint=f"{e['formula']}. Inputs: OI and {e['greek_source']}; multiplier {ex.get('multiplier')}; "
+                          f"coverage {e.get('coverage')}. {ex.get('assumption')} Source: {ex.get('source')}. {ex.get('note')}")
+        k["method"] = {"formula": e["formula"], "greek_source": e["greek_source"], "multiplier": ex.get("multiplier"),
+                       "assumption": ex.get("assumption"), "source": ex.get("source"), "coverage": e.get("coverage"),
+                       "call": e["call"], "put": e["put"], "net": e["net"], "gross": e["gross"]}
+        return k
 
     def k_gex(self) -> dict[str, Any]:
-        return self._expo("gex", "GEX", "Gamma x OI x spot² x 1%: delta-notional change for a 1% move.")
+        return self._expo("gex", "OI-derived gross gamma exp.")
 
     def k_dex(self) -> dict[str, Any]:
-        return self._expo("dex", "DEX", "Delta x OI x spot: delta notional of open interest.")
+        return self._expo("dex", "OI-derived gross delta exp.")
 
     def k_vex(self) -> dict[str, Any]:
-        return self._expo("vex", "VEX", "Vega x OI: premium change for one IV point.")
+        return self._expo("vex", "OI-derived gross vanna exp.")
 
     def k_oi_conc(self) -> dict[str, Any]:
         c = self.chain()
@@ -606,14 +643,14 @@ def _extra(p: Any) -> list[dict]:
 
 
 # ---------------------------------------------------------------------- ribbons
-GLOBAL = ["px:NIFTY", "px:BANKNIFTY", "px:FINNIFTY", "px:MIDCPNIFTY", "vix", "pcr", "max_pain", "gex", "dex", "vex",
-          "regime_score", "risk", "paper_pnl", "margin", "sentiment", "regime", "confidence", "breadth", "data", "system"]
+GLOBAL = ["px:NIFTY", "px:BANKNIFTY", "px:FINNIFTY", "px:MIDCPNIFTY", "vix", "regime", "regime_score", "confidence",
+          "transition", "pcr", "max_pain", "iv_rank", "pop", "risk", "paper_pnl", "margin", "sentiment", "breadth", "data", "system"]
 
 TAB = {
     "dashboard": ["trend", "breadth", "vol_state", "liquidity", "regime", "transition", "oracle", "confidence", "risk", "paper_pnl"],
     "market": ["trend", "vwap", "breadth", "vix", "liquidity", "global", "regime", "vol_state"],
     "ai": ["confidence", "oracle", "regime", "transition", "regime_score", "eligibility", "risk", "forecast_error", "coverage"],
-    "options": ["pcr", "max_pain", "atm_iv", "iv_rank", "expected_move", "oi_conc", "gex", "dex", "vex", "liquidity"],
+    "options": ["pcr", "max_pain", "atm_iv", "iv_rank", "iv_pctile", "expected_move", "oi_conc", "liquidity"],
     "strategy": ["eligibility", "regime", "confidence", "risk", "trades", "win_rate", "expectancy", "pf"],
     "trading": ["paper_pnl", "open_pos", "exposure", "risk_util", "eligibility", "win_rate", "exec_quality", "risk"],
     "risk": ["capital", "paper_pnl", "risk_util", "exposure", "open_pos", "drawdown", "risk", "system"],
@@ -653,9 +690,10 @@ SUB: list[tuple[str, list[str]]] = [
 
 # Dashboard panels (Executive Overview, V2 layout): the same KPI definitions, grouped per panel.
 PANEL = {
-    "command": ["regime_score", "regime", "confidence", "eligibility", "oracle", "risk"],
+    "command": ["regime_score", "regime", "confidence", "transition", "eligibility", "oracle", "pop", "risk"],
     "intel": ["trend", "breadth", "sentiment", "liquidity", "vol_state", "vix", "global", "transition"],
-    "options": ["pcr", "max_pain", "atm_iv", "expected_move", "oi_conc", "gex", "dex", "vex", "iv_rank", "liquidity"],
+    "options": ["pcr", "max_pain", "atm_iv", "iv_rank", "iv_pctile", "expected_move", "oi_conc", "liquidity"],
+    "advanced": ["gex", "dex", "vex"],
     "risk": ["risk", "risk_util", "exposure", "margin", "paper_pnl", "open_pos", "capital", "data"],
 }
 
@@ -684,3 +722,65 @@ def ribbon(p: Any, info: dict, scope: str, u: str, **sources: Any) -> dict[str, 
     return {"scope": scope, "underlying": u, "now_ms": ctx.now, "generated_ms": int(time.time() * 1000),
             "items": items, "decision_use": False,
             "note": "Values come from the engines; UNAVAILABLE and NOT COMPUTED are shown as such, never as zero."}
+
+
+# Implementation and validation status per metric (Master UI Spec v2.1 sections 18 and 24), kept separately.
+# Validation is stated from evidence held in this repository, never upgraded by the UI. "Real DhanHQ" needs
+# reviewed evidence from a live or recorded DhanHQ day, which this list does not yet claim for any option metric.
+VERIFICATION: list[dict[str, str]] = [
+    {"metric": "Index price, VWAP, EMA, RSI, MACD, ADX, ATR, Supertrend", "tier": "Primary", "status": "REAL / DERIVED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "VALIDATED WITH RECORDED DATA",
+     "evidence": "Unit tests; replay of recorded DhanHQ sessions; Manoj's PC shows live values (5 Dec)"},
+    {"metric": "Regime score D, regime, confidence", "tier": "Primary", "status": "DERIVED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "VALIDATED WITH RECORDED DATA",
+     "evidence": "Regime engine tests and recorded-day replays; classification accuracy not yet measured"},
+    {"metric": "Transition intensity (early-transition engine)", "tier": "Primary", "status": "DERIVED · advisory",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "NOT VALIDATED",
+     "evidence": "Intensity, not a calibrated probability; precision/recall not measured"},
+    {"metric": "ORACLE forecasts (1M/5M/15M/30M, market open)", "tier": "Primary", "status": "DERIVED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "VALIDATED WITH RECORDED DATA",
+     "evidence": "ORACLE validation page: coverage, MAE, calibration on completed forecasts"},
+    {"metric": "Strategy score and selection", "tier": "Primary", "status": "DERIVED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "VALIDATED WITH SIMULATED DATA",
+     "evidence": "Strategy tests and backtests on modelled spreads; real paper outcomes still too few"},
+    {"metric": "Option chain (LTP, bid/ask, OI, volume, IV, Greeks)", "tier": "Primary", "status": "REAL",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "VALIDATED WITH SIMULATED DATA",
+     "evidence": "Parser tests on DhanHQ response format; real-response reconciliation pending"},
+    {"metric": "PCR (OI), max pain, ATM IV, expected move, OI walls", "tier": "Primary", "status": "DERIVED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "VALIDATED WITH SIMULATED DATA",
+     "evidence": "Unit tests; needs comparison against DhanHQ / NSE values for a real day"},
+    {"metric": "Last available option chain (stamped)", "tier": "Primary", "status": "REAL (time-stamped)",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "UNIT TESTED ONLY",
+     "evidence": "tests/test_last_chain.py; not yet seen on Manoj's PC"},
+    {"metric": "IV rank / IV percentile", "tier": "Primary", "status": "NOT COMPUTED until 20 days stored",
+     "implementation": "PARTIALLY IMPLEMENTED", "validation": "UNIT TESTED ONLY",
+     "evidence": "Daily ATM IV store (data/iv_history); lookback disclosed; India VIX never substituted"},
+    {"metric": "Probability of success (POP)", "tier": "Primary", "status": "NOT COMPUTED — VALIDATION PENDING",
+     "implementation": "NOT IMPLEMENTED", "validation": "NOT APPLICABLE",
+     "evidence": "Needs a calibrated target-before-stop model; no score is shown in its place"},
+    {"metric": "OI-derived gross gamma exposure", "tier": "Advanced analytics", "status": "ESTIMATED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "UNIT TESTED ONLY",
+     "evidence": "Formula, inputs and assumption shown on the tile; not dealer positioning; never a trade input"},
+    {"metric": "OI-derived gross delta exposure", "tier": "Advanced analytics", "status": "ESTIMATED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "UNIT TESTED ONLY", "evidence": "As above"},
+    {"metric": "OI-derived gross vanna exposure", "tier": "Advanced analytics", "status": "ESTIMATED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "UNIT TESTED ONLY",
+     "evidence": "Vanna computed by the app (Black-Scholes, r = 0) from DhanHQ IV; not dealer positioning"},
+    {"metric": "Market breadth (NIFTY 50)", "tier": "Primary", "status": "REAL",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "NOT VALIDATED",
+     "evidence": "Needs NIFTY 50 stock quotes; shows 0/0 when DhanHQ returns none (seen 5 Dec)"},
+    {"metric": "News tone", "tier": "Context", "status": "DERIVED (keyword list)",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "NOT VALIDATED",
+     "evidence": "Fixed word list, not a model; context only"},
+    {"metric": "Paper P&L, risk utilisation, capital used", "tier": "Primary", "status": "DERIVED",
+     "implementation": "VERIFIED IMPLEMENTED", "validation": "VALIDATED WITH SIMULATED DATA",
+     "evidence": "Risk engine tests; paper fills on simulated and recorded days"},
+]
+
+
+def verification(info: dict) -> dict[str, Any]:
+    mode = (info or {}).get("mode")
+    return {"rows": VERIFICATION, "session_source": {"live": "LIVE PROVIDER DATA", "replay": "RECORDED DATA",
+                                                     "simulate": "SIMULATED DATA"}.get(mode, "DATA UNAVAILABLE"),
+            "note": "Implementation and validation are separate. No metric is marked as validated with real DhanHQ "
+                    "data until reviewed evidence from a real day exists."}

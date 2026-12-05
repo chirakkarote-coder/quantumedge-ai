@@ -212,7 +212,7 @@ class Runner:
         try:
             for ts, kind, item in events:
                 n += 1
-                if p.catching_up and n % 400 == 0:
+                if p.catching_up and n % 150 == 0:
                     # Catch-up replays hundreds of thousands of morning records as fast as it can. Pause briefly
                     # so page requests waiting for the lock get a turn; otherwise the UI sits on "Loading".
                     time.sleep(0.002)
@@ -357,11 +357,13 @@ def _last_real_session() -> str | None:
     return rec[max(rec)] if rec else None
 
 
-def _start_day(day: str, speed: float = 0, auto: bool = False) -> dict:
+def _start_day(day: str, speed: float = 0, auto: bool = False, history_first: bool = False) -> dict:
     """Replay one past market day: the DhanHQ recording of that day when there is one (index, options,
     futures, depth), otherwise the day rebuilt from the local 1-minute index history (index only)."""
     from ..datalib import index_day
     rec = _recorded_sessions()
+    if history_first and index_day.last_day(DATA_DIR) == day:
+        rec = {}                     # the recording lacks an index: rebuild the day from DhanHQ history instead
     if day in rec:
         runner.start(RunRequest(mode="replay", session=rec[day], speed=speed))
         what = f"DhanHQ recording {rec[day]}"
@@ -428,12 +430,34 @@ def _lastday_watch(stop: threading.Event) -> None:
 _switch_lock = threading.Lock()
 
 
+def _index_missing() -> bool:
+    try:
+        with runner.lock:
+            p = runner.platform
+            if p is None:
+                return False
+            h = p.cvmd.health(p.now_ms)
+            return any("DQ_NO_DATA" in (h.get(u) or {}).get("reasons", []) for u in p.underlyings)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _maybe_lastday() -> bool:
     """Move an automatic (not user-chosen), not-live view to the newest real market day if there is a newer one.
     A simulated automatic view is always replaced as soon as any real DhanHQ day is on disk."""
     with _switch_lock:
         try:
             info = runner.info
+            if info.get("mode") == "live" and info.get("state") in ("STOPPED", "FINISHED") and _index_missing():
+                # A LIVE follow that ended with an index that never received data (seen 5 Dec: BANK NIFTY
+                # "DQ_NO_DATA" after the recording stopped) is replaced by the last full DhanHQ day.
+                new = _newest_day()
+                if new:
+                    _start_day(new, 0, auto=True, history_first=True)
+                    runner.info["label"] = ("An index received no data in the LIVE recording, so the app shows the last "
+                                            "full market day instead. " + runner.info.get("label", ""))
+                    return True
+                return False
             if not info.get("auto") or info.get("mode") == "live":
                 return False
             if info.get("state") == "RUNNING" and info.get("mode") != "simulate":
@@ -463,6 +487,7 @@ async def lifespan(_app: FastAPI):
         context.start()      # Yahoo, FRED and RSS polling (display only)
     if (env("QE_AUTOMATION", "1") or "1") != "0":
         automation.start()   # paper-only workflows (no action can touch an order)
+    threading.Thread(target=last_chains.backfill_iv, name="iv-backfill", daemon=True).start()
     if (env("QE_HISTORY_AUTO", "1") or "1") != "0":
         history_keeper.start()   # rolling 1-month DhanHQ 1-minute history, updated after each close
     if (env("QE_ORACLE_WEEKLY", "1") or "1") != "0":
@@ -737,7 +762,15 @@ def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
         return {"scope": scope, "underlying": u, "items": [kpis._na(k, k, "No session running") for k in keys]}
     with runner.lock:
         return kpis.ribbon(runner.p(), runner.info, scope, u, breadth=lambda: breadth,
-                           backtest=last_bt, context=lambda: cx, news=lambda: nw, last_chain=last_chains.get)
+                           backtest=last_bt, context=lambda: cx, news=lambda: nw, last_chain=last_chains.get,
+                           iv_rank=last_chains.iv.rank)
+
+
+@app.get("/api/verification")
+def verification_ep() -> dict:
+    """Implementation and validation status of every dashboard metric (spec v2.1 sections 18 and 24)."""
+    from . import kpis
+    return kpis.verification(runner.info)
 
 
 @app.get("/api/regime_intelligence")
