@@ -732,3 +732,28 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .msp-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
 @media (max-width: 900px) { .msp { grid-template-columns: 1fr; } .msr .msr-k:nth-of-type(n+3) { display: none; } }
 .osf-stats { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0; }
+/* global indices grouped by time zone, west (left) to east (right) */
+.gzones { display: flex; gap: 6px; padding-bottom: 4px; }
+@media (max-width: 1100px) { .gzones { flex-wrap: wrap; } }
+.gzone { display: flex; flex-direction: column; gap: 4px; flex: 1 0 auto; min-width: 104px; flex-basis: 0; }
+.gzone.home .gz-head { outline: 1px solid var(--accent, #6366f1); }
+.gz-head { display: flex; flex-direction: column; align-items: center; border-radius: 6px; padding: 3px 6px; font-size: 12px;
+  background: var(--panel2, var(--panel)); border: 1px solid var(--line); line-height: 1.25; }
+.gz-head .mono { font-size: 14px; font-weight: 600; }
+.gz-head.open { background: color-mix(in srgb, #22a06b 22%, var(--panel)); }
+.gz-head.pre, .gz-head.lunch { background: color-mix(in srgb, #d99a1e 20%, var(--panel)); }
+.gz-tiles { display: flex; gap: 6px; }
+.gz-tiles .gtile { min-width: 0; flex: 1 1 0; padding-left: 6px; padding-right: 6px; overflow: hidden; }
+.gz-tiles .gtile > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gz-head > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.gz-tiles .gtile > .gt-val { font-size: 13px; overflow: visible; text-overflow: clip; letter-spacing: -0.2px; }
+.gz-tiles .gtile { padding-left: 5px; padding-right: 4px; }
+.gz-head { min-width: 0; }
+.gz-st { font-weight: 600; letter-spacing: 0.3px; }
+.hz-board { display: flex; flex-direction: column; gap: 6px; }
+.hz-row { display: grid; grid-template-columns: 96px repeat(7, minmax(0, 1fr)); gap: 6px; align-items: stretch; }
+.hz-u { align-self: center; font-size: 12px; }
+@media (max-width: 900px) { .hz-row { grid-template-columns: repeat(4, minmax(0, 1fr)); } .hz-u { grid-column: 1 / -1; } }
+.dq-heat { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 4px; margin-bottom: 8px; }
+.dq-heat .gtile { padding: 4px 6px; min-width: 0; }
+.dq-heat .gtile > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

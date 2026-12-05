@@ -92,3 +92,16 @@ def test_stop_writes_stop_file(tmp_path, monkeypatch):
     assert (tmp_path / "data" / "recorder.stop").exists()
     st["t"] += 10_000
     assert sup.tick() == "FAILED" and not st["spawned"]       # not restarted by itself after a stop
+
+
+def test_restarts_recorder_in_fo_extension_until_record_stop(tmp_path, monkeypatch):
+    """F&O trades to 15:45 from 7 Dec 2026; the recorder runs to 15:50. A start at 15:38 must go ahead."""
+    monkeypatch.delenv("QE_RECORD_UNTIL", raising=False)
+    sup, st = make(tmp_path, monkeypatch, when=datetime(2026, 12, 7, 15, 38, tzinfo=IST))
+    assert sup.tick() == "STARTING"
+
+
+def test_closed_after_record_stop(tmp_path, monkeypatch):
+    monkeypatch.delenv("QE_RECORD_UNTIL", raising=False)
+    sup, st = make(tmp_path, monkeypatch, when=datetime(2026, 12, 7, 15, 51, tzinfo=IST))
+    assert sup.tick() == "MARKET CLOSED" and not st["spawned"]

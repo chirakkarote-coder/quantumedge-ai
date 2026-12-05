@@ -71,3 +71,36 @@ export function OracleSessionFan({ u }: { u: string }) {
     </div>
   );
 }
+
+/* AI Research (5 Dec review): live scorecard of the ORACLE 1M–60M heads for both indices as heat tiles, plus the
+ * walk-forward research card. Tiles: green when the measured rate beats its reference (direction > 1/3 for three
+ * classes; P10–P90 coverage within 70–90% of the nominal 80%), red when below, grey striped with no checked windows. */
+export function HeadsScoreboard() {
+  const n = usePoll<any>(`/api/oracle_windows/NIFTY`, 15000).data;
+  const b = usePoll<any>(`/api/oracle_windows/BANKNIFTY`, 15000).data;
+  const row = (u: string, d: any) => (
+    <div className="hz-row" key={u}>
+      <b className="hz-u">{u === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY 50"}</b>
+      {H.map((h) => {
+        const s = d?.horizons?.[h.k];
+        const n = s?.checked ?? 0;
+        const hit = n ? s.hits / n : null, cov = n ? s.inside_band / n : null;
+        const tone = hit == null ? "na" : hit > 1 / 3 + 0.05 ? "up" : hit < 1 / 3 - 0.05 ? "down" : "flat";
+        const covOk = cov == null ? null : cov >= 0.7 && cov <= 0.9;
+        return (
+          <div key={h.k} className={`gtile ${tone}`} title={`${h.k} ${s?.model ?? ""}: ${n} windows checked today. Direction right ${pct(s?.hits ?? 0, n)} (chance ≈ 33%). Close inside P10–P90 ${pct(s?.inside_band ?? 0, n)} (nominal 80%).`}>
+            <span className="gt-name">{h.label} {s?.model ? `· ${s.model}` : ""}</span>
+            <b className="gt-val">{hit == null ? "N/A" : pct(s.hits, n)}</b>
+            <span className="gt-chg small">{n ? <>band {pct(s.inside_band, n)} <span className={covOk ? "ok" : "bad"}>{covOk ? "✓" : "✗"}</span> · n={n}</> : "no windows checked"}</span>
+          </div>);
+      })}
+    </div>);
+  const status = n?.status ?? b?.status ?? "…";
+  return (
+    <div className="hz-board">
+      <div className="osf-ctl"><b>Live ORACLE heads · today's windows</b><span className="spacer" />
+        <Badge kind={status === "READY" ? "info" : "warn"}>{status === "READY" ? "NOT VALIDATED · display only" : `HEADS ${status}`}</Badge></div>
+      {row("NIFTY", n)}{row("BANKNIFTY", b)}
+      <p className="small muted">Big number: share of today's windows where the forecast class (UP, DOWN, RANGE) was right; chance for three classes is about 33%. "band": share of closes inside P10–P90 (nominal 80%; ✓ when 70–90%). Measured on today's session only, so small samples swing a lot. This is not the walk-forward validation below and does not unlock any trading use.</p>
+    </div>);
+}

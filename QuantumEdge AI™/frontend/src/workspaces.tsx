@@ -515,6 +515,12 @@ export function DataQualityWorkspace({ go }: { go: Go }) {
   return (
     <div className="g12 ws">
       <Card title="Source overview" className="c12" right={<span className="small muted">{rows.length} sources · {fresh} fresh (≤15 s) · {unavailable} unavailable</span>}>
+        {rows.length > 0 && <div className="dq-heat" role="list" aria-label="Source status heatmap">{rows.map((r, i) => {
+          const tone = r.prov === "UNAVAILABLE" ? "na" : String(r.valid).match(/^(PASS|OK)$/) ? (r.age != null && r.age <= 15 ? "up" : "flat") : "down";
+          return <div key={i} role="listitem" className={`gtile ${tone}`} title={`${r.src}\n${r.prov} · ${r.valid}${r.age != null ? ` · ${fmt(r.age, 1)} s old` : ""}`}>
+            <span className="gt-name">{r.src.replace(/^(DhanHQ (feed|index)|Context) · /, "")}</span>
+            <span className="gt-chg small">{r.prov === "UNAVAILABLE" ? "UNAVAILABLE" : r.age != null ? `${fmt(r.age, 0)} s` : String(r.valid)}</span></div>;
+        })}</div>}
         {!rows.length ? <Empty>No sources in this session yet.</Empty> : <Table dense cols={[
           { k: "src", label: "Source" },
           { k: "s", label: "Source time", r: (r) => r.src_ms ? istTime(r.src_ms) : "—" },

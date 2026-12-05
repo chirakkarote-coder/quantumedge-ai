@@ -34,6 +34,27 @@ RETRY_S = 180
 LIVE_STATES = ("OPEN", "PRE-OPEN")
 
 
+def _record_until() -> tuple[int, int]:
+    raw = os.environ.get("QE_RECORD_UNTIL", "15:50")
+    try:
+        h, m = raw.strip().split(":")[:2]
+        return int(h), int(m)
+    except ValueError:
+        return 15, 50
+
+
+def live_window(mkt: dict[str, Any], now: datetime) -> bool:
+    """True while the recorder should run: pre-open/open, and on a trading day after 15:30 until the
+    recorder's own stop time (QE_RECORD_UNTIL, default 15:50), because NSE F&O trades to 15:45 from
+    7 Dec 2026. Without this a recorder that died at 15:35 was never restarted ("MARKET CLOSED")."""
+    if mkt.get("state") in LIVE_STATES:
+        return True
+    if mkt.get("reason", "").startswith("After the close"):
+        n = now.astimezone(mh.IST)
+        return (n.hour, n.minute) < _record_until()
+    return False
+
+
 def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -148,7 +169,7 @@ class LiveSupervisor:
                 return self._set("WAITING", f"Recorder is starting; {err}")
             return self._set("RECORDING", "A DhanHQ recording is running, but you picked another session. "
                                           "Choose LIVE in Session to follow it.")
-        if mkt["state"] not in LIVE_STATES:
+        if not live_window(mkt, self.now()):
             return self._set("MARKET CLOSED", f"{mkt['reason']}. Live data starts automatically at 09:00 IST on trading days.")
         if not self.has_token():
             return self._set("NO TOKEN", "No DhanHQ client ID and access token in .env. Add them in Administration › DhanHQ.")

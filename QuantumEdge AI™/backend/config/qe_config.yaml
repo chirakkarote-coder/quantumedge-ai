@@ -149,12 +149,14 @@ data_outage:
   unknown_ms: 10000
   frozen_ms: 30000
 
-# Charges table (versioned, spec 5.2). PLACEHOLDER RATES: they must be set from
-# Dhan's and NSE's published schedules before any result is trusted.
+# Charges table (versioned, spec 5.2). STT is the statutory rate on the sale of an option
+# (premium) from 1 Apr 2026 (Finance Act 2026: 0.1% -> 0.15%; NSE circular FATAX73524).
+# Brokerage, exchange, SEBI and stamp rates are still PLACEHOLDERS until checked against
+# Dhan's and NSE's current published schedules.
 costs:
-  version: costs-PLACEHOLDER-2026-12
+  version: costs-2026-04-STT0.15-PARTIAL
   brokerage_per_order: 20.0
-  stt_sell_pct: 0.1
+  stt_sell_pct: 0.15
   exchange_txn_pct: 0.03503
   sebi_fee_per_crore: 10.0
   stamp_buy_pct: 0.003

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { GlossaryPage, Reg } from "./glossary";
 import { fmt, inr, istTime, post, usePoll } from "./api";
-import { Badge, Codes, GapStatus, Unavailable } from "./ui";
+import { Badge, Card, Codes, GapStatus, Unavailable } from "./ui";
 import {
   AnalyticsWs, ExecutionWs, LearningWs, MarketWs, RegimeWs, RunPanel, SettingsView, StrategyWs, pickFeatured,
 } from "./views";
@@ -13,7 +13,8 @@ import {
 import { IndicatorStudio } from "./studio";
 import { ScalpingEngine } from "./scalping";
 import { ChartPatterns } from "./patterns";
-import { OracleValidation } from "./oracle_validation";
+import { OracleValidation, OracleHorizons } from "./oracle_validation";
+import { HeadsScoreboard } from "./oracle_session";
 import { RegimeIntelligence } from "./regime_intel";
 import { ExecDashboard, OptionScorecard, VerificationPanel, execRows } from "./dash";
 import { CrossHeatmap, IndexHeatmap } from "./heatmap";
@@ -167,7 +168,9 @@ const NAV: Section[] = [
   ] },
   { id: "research", n: "13", icon: "🔬", name: "Research Lab", items: [
     { name: "Quant Research", view: () => <SignalValidationPage /> },
-    { name: "AI Research", view: NA("AI research", "Model training infrastructure.", "Phase 3", undefined, "NEEDS AI MODEL") },
+    { name: "AI Research", view: () => <div className="grid">
+      <Card title="ORACLE 1M–60M heads · live scorecard" className="span2"><HeadsScoreboard /></Card>
+      <OracleHorizons u="NIFTY" /><OracleHorizons u="BANKNIFTY" /></div> },
     { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Trade Research", view: () => <div className="grid two"><TradeResearch /></div> },
     { name: "Research Governance", view: () => <ResearchGovernance /> },
