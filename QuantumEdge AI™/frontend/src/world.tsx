@@ -108,7 +108,7 @@ export function MarketClocks({ compact }: { compact?: boolean }) {
     return { ...s, state: st, label: secs != null ? `${nse.time_to_close_seconds != null ? "closes" : "opens"} in ${dur(Math.round(secs / 60))}` : nse.session_name };
   };
   return (
-    <Card title="Market clocks · west to east">
+    <Card title="Market clocks">
       <div className={`clocks ${compact ? "compact" : ""}`}>
         {eastToWest(EXCHANGES).map((ex) => {
           const s = ex.code === "IST" ? nseState(exState(ex, now, nseHoliday)) : exState(ex, now, nseHoliday);
@@ -158,47 +158,6 @@ function StripTile({ t }: { t: Tile }) {
         : <span className="gt-chg">{t.chg == null ? "—" : `${t.chg >= 0 ? "▲ +" : "▼ "}${fmt(t.chg, 2)}%`}</span>}
       {!na && t.spark && t.spark.length > 1 && <Spark pts={t.spark} w={70} h={16} />}
     </div>
-  );
-}
-
-const ZONE: Record<string, string> = {
-  "America/New_York": "New York", "Europe/London": "London", "Europe/Paris": "Paris", "Europe/Berlin": "Frankfurt",
-  "Asia/Kolkata": "Mumbai", "Asia/Singapore": "Singapore", "Asia/Hong_Kong": "Hong Kong", "Asia/Shanghai": "Shanghai",
-  "Asia/Seoul": "Seoul", "Asia/Tokyo": "Tokyo", "Australia/Sydney": "Sydney",
-};
-const EX_BY_TZ: Record<string, string> = { "America/New_York": "NY", "Europe/London": "LON", "Europe/Berlin": "FRA", "Europe/Paris": "PAR", "Asia/Kolkata": "IST",
-  "Asia/Seoul": "SEL", "Asia/Shanghai": "SHA",
-  "Asia/Singapore": "SGP", "Asia/Hong_Kong": "HKG", "Asia/Tokyo": "TYO", "Australia/Sydney": "SYD" };
-
-/** Index tiles grouped by UTC offset, west to east, with the cities, local time and offset above each group.
- * Cities that share an offset now (Frankfurt/Paris, Hong Kong/Shanghai/Singapore, Tokyo/Seoul) share one header,
- * so the whole world fits on one row; each city's exchange state is listed in the header. */
-function ZoneStrip({ tiles }: { tiles: Tile[] }) {
-  const now = useNow(1000);
-  const groups: { off: number; tzs: string[]; tiles: Tile[] }[] = [];
-  tiles.forEach((t) => {
-    const tz = t.tz ?? "UTC";
-    const off = utcOffsetMin(tz, now);
-    const g = groups[groups.length - 1];
-    if (g && g.off === off) { g.tiles.push(t); if (!g.tzs.includes(tz)) g.tzs.push(tz); }
-    else groups.push({ off, tzs: [tz], tiles: [t] });
-  });
-  return (
-    <div className="gzones">{groups.map((g) => {
-      const sts = g.tzs.map((tz) => { const ex = EXCHANGES.find((e) => e.code === EX_BY_TZ[tz]); return { tz, ex, st: ex ? exState(ex, now) : null }; });
-      const kinds = sts.map((x) => (x.st ? stKind(x.st.state) : "")).filter(Boolean);
-      const tint = kinds.includes("open") ? "open" : kinds.find((k) => k === "pre" || k === "lunch") ?? "";
-      const states = [...new Set(sts.map((x) => x.st?.state).filter(Boolean))];
-      const stText = states.length <= 1 ? (states[0] ?? "") : sts.filter((x) => x.st).map((x) => `${x.ex!.exch} ${x.st!.state}`).join(" · ");
-      return (
-        <div key={g.off} className={`gzone ${g.tzs.includes("Asia/Kolkata") ? "home" : ""}`} style={{ flexGrow: g.tiles.length }}>
-          <div className={`gz-head ${tint}`} title={sts.map((x) => `${x.tz}${x.st ? ` · ${x.ex!.exch} ${x.st.state}, ${x.st.label}` : ""}`).join("\n")}>
-            <b>{g.tzs.map((tz) => ZONE[tz] ?? tz).join(" · ")}</b><span className="mono">{partsIn(g.tzs[0], now).hhmm}</span>
-            <span className="small">{offText(g.off)}</span>{stText && <span className="small gz-st">{stText}</span>}
-          </div>
-          <div className="gz-tiles">{g.tiles.map((t) => <StripTile key={t.key} t={t} />)}</div>
-        </div>);
-    })}</div>
   );
 }
 
@@ -255,8 +214,8 @@ export function GlobalStrip({ tabs = true }: { tabs?: boolean }) {
   return (
     <Card title="Global markets" right={<Badge kind="warn">CONTEXT ONLY</Badge>} className="gstrip-card">
       {tabs && <div className="seg sm gtabs" role="tablist">{TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t}</button>)}</div>}
-      {!data ? <Empty>Loading…</Empty> : tab === "Indices" ? <ZoneStrip tiles={tiles} /> : <div className="gstrip">{tiles.map((t) => <StripTile key={t.key} t={t} />)}</div>}
-      <p className="small muted">{tab === "Indices" ? "Grouped by UTC offset, west on the left and east on the right (New York first, Sydney last; on a narrow screen the row wraps and continues on the next line). Above each group: the cities in that zone, the exchange state, the current UTC offset (daylight saving from your browser's time-zone database) and the local time now. India from DhanHQ. " : ""}
+      {!data ? <Empty>Loading…</Empty> : <div className="gstrip">{tiles.map((t) => <StripTile key={t.key} t={t} />)}</div>}
+      <p className="small muted">{tab === "Indices" ? "India from DhanHQ. Exchange times are on the Market clocks panel. " : ""}
         Change is against the previous close. Yahoo Finance is delayed and for personal information only; DhanHQ futures are the nearest contract. Never used by the regime, strategy or risk engines.</p>
     </Card>
   );

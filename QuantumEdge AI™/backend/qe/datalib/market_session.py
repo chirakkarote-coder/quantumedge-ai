@@ -20,6 +20,7 @@ tzdata package) those markets report UNKNOWN instead of guessing an offset (spec
 from __future__ import annotations
 
 import json
+import copy
 import threading
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -54,9 +55,20 @@ def _t(s: str | None) -> time | None:
     return time(int(h), int(m))
 
 
+_YAML_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
+
+
 def _load_yaml(p: Path) -> dict:
+    """Parsed YAML, re-read only when the file changes (modification time and size). One status call reads the
+    same file about 20 times; parsing it each time took ~90 ms per call. Callers get a deep copy, as before."""
     try:
-        return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        st = p.stat()
+        key, sig = str(p), (st.st_mtime_ns, st.st_size)
+        hit = _YAML_CACHE.get(key)
+        if hit is None or hit[0] != sig:
+            hit = (sig, yaml.safe_load(p.read_text(encoding="utf-8")) or {})
+            _YAML_CACHE[key] = hit
+        return copy.deepcopy(hit[1])
     except (OSError, yaml.YAMLError):
         return {}
 

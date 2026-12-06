@@ -539,8 +539,11 @@ ul.comps b { font-weight: 600; }
 @media (max-width: 640px) { .ribbon { flex-direction: column; align-items: stretch; } .ribbon > header { flex-direction: row; width: auto; gap: 8px; align-items: center; } }
 
 /* ---------- Mirrored NIFTY | BANK NIFTY layout, hideable menu, heatmaps (4 Dec) ---------- */
-.shell.nav-hidden .body { grid-template-columns: 0 minmax(0, 1fr); }
-.shell.nav-hidden.with-copilot .body { grid-template-columns: 0 minmax(0, 1fr) 320px; }
+/* Hidden menu: the sidebar is display:none, so it takes no grid cell; a 0-wide first column would hold <main>
+   instead and leave the page blank (seen 6 Dec with "Hide menu" on). */
+.shell.nav-hidden .body { grid-template-columns: minmax(0, 1fr); }
+.shell.nav-hidden.with-copilot .body { grid-template-columns: minmax(0, 1fr) 320px; }
+@media (max-width: 1280px) { .shell.nav-hidden.with-copilot .body { grid-template-columns: minmax(0, 1fr); } }
 .shell.nav-hidden .sidebar { display: none; }
 .crumb { align-items: center; }
 .navtoggle { white-space: nowrap; }

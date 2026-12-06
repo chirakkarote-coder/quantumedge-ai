@@ -28,20 +28,27 @@ class Journal:
 
     def __init__(self) -> None:
         self.by_corr: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._n = 0                                   # records so far (the journal is append-only)
+        self._fp: tuple[int, str] | None = None       # fingerprint cached for that count
 
     def record(self, corr: str, stage: str, doc: dict[str, Any]) -> None:
         self.by_corr[corr].append({"stage": stage, **doc})
+        self._n += 1
 
     def lifecycle(self, corr: str) -> list[dict[str, Any]]:
         return self.by_corr.get(corr, [])
 
     def fingerprint(self) -> str:
-        """Hash of every decision, for replay determinism checks (spec 14.1)."""
+        """Hash of every decision, for replay determinism checks (spec 14.1). Polled every few seconds by the
+        Learning panel, so the hash is recomputed only after a new record arrives."""
+        if self._fp is not None and self._fp[0] == self._n:
+            return self._fp[1]
         h = hashlib.sha256()
         for corr in sorted(self.by_corr):
             for rec in self.by_corr[corr]:
                 h.update(json.dumps(_strip(rec), sort_keys=True, default=str).encode())
-        return h.hexdigest()
+        self._fp = (self._n, h.hexdigest())
+        return self._fp[1]
 
 
 def _strip(rec: dict[str, Any]) -> dict[str, Any]:

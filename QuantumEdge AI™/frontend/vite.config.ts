@@ -7,4 +7,6 @@ export default defineConfig({
   plugins: [react()],
   base: "/",
   server: { port: 5173, proxy: { "/api": "http://127.0.0.1:8000" } },
+  // Libraries in their own files: an app update then re-downloads only the app's own code.
+  build: { rollupOptions: { output: { manualChunks: { react: ["react", "react-dom"], charts: ["lightweight-charts"] } } } },
 });
