@@ -116,12 +116,43 @@ def chain_from_record(rec: dict[str, Any], simulated: bool = False) -> ChainSnap
                 theta=_f(g.get("theta")), vega=_f(g.get("vega")),
                 security_id=str(s.get("security_id")) if s.get("security_id") else None,
             ))
-    return ChainSnapshot(
+    snap = ChainSnapshot(
         snapshot_id=rec["snapshot_id"], underlying=rec["underlying"], expiry=rec["expiry"],
         captured_ms=int(rec.get("captured_ms") or rec.get("request_ms")),
         spot=_f(data.get("last_price")), rows=rows,
         provenance=Provenance.SYNTHETIC if simulated else Provenance(rec.get("provenance", "REAL")),
     )
+    if rows and all(r.delta is None for r in rows) and snap.provenance == Provenance.ESTIMATED:
+        model_greeks(snap)
+    return snap
+
+
+def model_greeks(snap: ChainSnapshot) -> None:
+    """History days have no Greeks from DhanHQ: compute them with Black-76 from DhanHQ's IV (or the IV implied
+    by the option's close when IV is missing), spot as the forward and time to 15:30 IST on expiry day.
+    The snapshot is marked greeks_source = MODELLED so panels say so."""
+    from datetime import datetime, timedelta, timezone
+
+    from ..p04_features import black76
+    if not snap.spot or not snap.expiry:
+        return
+    try:
+        e = datetime.fromisoformat(snap.expiry[:10]).replace(hour=15, minute=30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    except ValueError:
+        return
+    T = max((e.timestamp() * 1000 - snap.captured_ms) / (365.0 * 86_400_000), 1e-6)
+    done = 0
+    for r in snap.rows:
+        sig = (r.iv / 100 if r.iv > 1 else r.iv) if r.iv else None
+        if not sig and r.ltp:
+            sig = black76.implied_vol(r.ltp, snap.spot, r.strike, T, r.kind)
+        if not sig or sig <= 0:
+            continue
+        g = black76.greeks(snap.spot, r.strike, T, sig, r.kind)
+        r.delta, r.gamma, r.theta, r.vega = g["delta"], g["gamma"], g["theta"], g["vega"]
+        done += 1
+    if done:
+        snap.greeks_source = "MODELLED"
 
 
 def iter_session(session_dir: str | Path) -> Iterator[tuple[int, str, Any]]:

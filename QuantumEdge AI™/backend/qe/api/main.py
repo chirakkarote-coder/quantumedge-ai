@@ -15,7 +15,7 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,7 @@ from ..board.board import Board
 from ..board.rest_board import RestBoardService
 from ..analytics.chain_history import ChainHistory
 from ..datalib.last_chain import LastChains
+from ..datalib import replay_calendar
 from ..research import backtest as bt
 from ..research import rules as user_rules
 from ..p07_strategy.payoff import payoff_profile
@@ -72,6 +73,8 @@ class RunRequest(BaseModel):
     seed: int = 7
     session: str | None = None      # folder name under <data>/sessions for replay
     speed: float = 120.0            # x real time; 0 = as fast as possible
+    paused: bool = False            # replay: start paused (play / step from the Replay controls)
+    start_at_ms: int | None = None  # replay: run straight to this moment (as fast as possible), then pause or play
 
 
 chain_history = ChainHistory()
@@ -125,6 +128,7 @@ class Runner:
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.info: dict[str, Any] = {"state": "IDLE"}
+        self.ctl: dict[str, Any] = {"paused": False, "speed": 0.0, "target_ms": None, "after_target": "pause", "epoch": 0}
         self.session_dir: Path | None = None     # recorder session behind the run (None when simulated)
         self.board: Board | None = None
         self.feed: dict[str, Any] = {}           # follow-mode counters (live_source.follow_session fills it)
@@ -204,18 +208,64 @@ class Runner:
         self.rate = FeedRate()
         self.info = {"state": "RUNNING", "label": label, "mode": req.mode, "speed": req.speed,
                      "started_wall": time.time()}
+        # Replay controls (play / pause / speed / step / jump). Live follows real time and ignores them.
+        self.ctl = {"paused": bool(req.paused) and req.mode != "live", "speed": req.speed, "target_ms": None,
+                    "after_target": "pause", "epoch": 0}
+        if req.start_at_ms and req.mode != "live":
+            self.ctl.update(target_ms=int(req.start_at_ms), after_target="pause" if req.paused else "play", paused=False)
         self.thread = threading.Thread(target=self._loop, args=(events, req.speed), daemon=True)
         self.thread.start()
         return self.info
 
+    def control(self, action: str, speed: float | None = None, target_ms: int | None = None) -> dict[str, Any]:
+        """Replay controls: play, pause, speed, step / seek (run as fast as possible up to target_ms, then
+        pause after a step, or carry on playing after a seek from play). Forward only: going back is a
+        restart of the day (the caller handles that)."""
+        c = self.ctl
+        if action == "pause":
+            c["paused"] = True
+        elif action == "play":
+            c["paused"] = False
+        elif action == "speed":
+            c["speed"] = max(0.0, float(speed or 0))
+            self.info["speed"] = c["speed"]
+        elif action in ("step", "seek"):
+            if target_ms is None:
+                raise ValueError("target time missing")
+            c["after_target"] = "pause" if (action == "step" or c["paused"]) else "play"
+            c["target_ms"] = int(target_ms)
+            c["paused"] = False
+        else:
+            raise ValueError("action must be play, pause, speed, step or seek")
+        c["epoch"] += 1
+        return dict(c)
+
+    def _wait_paused(self) -> None:
+        while self.ctl.get("paused") and not self.stop_flag.is_set():
+            self.info["paused"] = True
+            time.sleep(0.05)
+        self.info["paused"] = False
+
     def _loop(self, events, speed: float) -> None:
         p = self.platform
         first_ts = wall0 = None
+        epoch = self.ctl.get("epoch", 0)
         n = 0
         try:
             for ts, kind, item in events:
                 n += 1
-                if p.catching_up and n % 150 == 0:
+                c = self.ctl
+                tgt = c.get("target_ms")
+                if tgt is not None and ts >= tgt:          # reached a step / jump target
+                    c["target_ms"] = None
+                    c["paused"] = c.get("after_target") == "pause"
+                    c["epoch"] += 1
+                if c.get("paused"):
+                    self._wait_paused()
+                if c.get("epoch", 0) != epoch:             # speed changed, paused or jumped: re-anchor the clock
+                    epoch, first_ts = c.get("epoch", 0), None
+                speed = 0.0 if c.get("target_ms") is not None else float(c.get("speed", speed) or 0)
+                if (p.catching_up or c.get("target_ms") is not None) and n % 150 == 0:
                     # Catch-up replays hundreds of thousands of morning records as fast as it can. Pause briefly
                     # so page requests waiting for the lock get a turn; otherwise the UI sits on "Loading".
                     time.sleep(0.002)
@@ -236,9 +286,16 @@ class Runner:
                     if first_ts is None:
                         first_ts, wall0 = ts, time.monotonic()
                     due = wall0 + (ts - first_ts) / 1000 / speed
-                    delay = due - time.monotonic()
-                    if delay > 0:
-                        time.sleep(min(delay, 1.0))
+                    # Sleep in short slices so pause, speed, step and stop take effect at once.
+                    while not self.stop_flag.is_set():
+                        delay = due - time.monotonic()
+                        if delay <= 0 or self.ctl.get("epoch", 0) != epoch:
+                            break
+                        time.sleep(min(delay, 0.2))
+                    if self.ctl.get("paused"):
+                        self._wait_paused()
+                    if self.ctl.get("epoch", 0) != epoch:
+                        epoch, first_ts = self.ctl.get("epoch", 0), None
                 with self.lock:
                     p.step(ts, kind, item)
                 if kind == "chain":
@@ -360,7 +417,8 @@ def _last_real_session() -> str | None:
     return rec[max(rec)] if rec else None
 
 
-def _start_day(day: str, speed: float = 0, auto: bool = False, history_first: bool = False) -> dict:
+def _start_day(day: str, speed: float = 0, auto: bool = False, history_first: bool = False,
+               paused: bool = False, start_at_ms: int | None = None) -> dict:
     """Replay one past market day: the DhanHQ recording of that day when there is one (index, options,
     futures, depth), otherwise the day rebuilt from the local 1-minute index history (index only)."""
     from ..datalib import index_day
@@ -368,7 +426,7 @@ def _start_day(day: str, speed: float = 0, auto: bool = False, history_first: bo
     if history_first and index_day.last_day(DATA_DIR) == day:
         rec = {}                     # the recording lacks an index: rebuild the day from DhanHQ history instead
     if day in rec:
-        runner.start(RunRequest(mode="replay", session=rec[day], speed=speed))
+        runner.start(RunRequest(mode="replay", session=rec[day], speed=speed, paused=paused, start_at_ms=start_at_ms))
         what = f"DhanHQ recording {rec[day]}"
         runner.info["day_source"] = "RECORDED"
     else:
@@ -376,7 +434,7 @@ def _start_day(day: str, speed: float = 0, auto: bool = False, history_first: bo
             sdir = index_day.build_day(DATA_DIR, day)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
-        runner.start(RunRequest(mode="replay", session=sdir.name, speed=speed))
+        runner.start(RunRequest(mode="replay", session=sdir.name, speed=speed, paused=paused, start_at_ms=start_at_ms))
         content = load_manifest(sdir).get("content") or {}
         if "OPTION_HISTORY" in content.values():
             what = "DhanHQ history (" + ", ".join(f"{u}: {'options' if v == 'OPTION_HISTORY' else 'index only'}"
@@ -389,6 +447,7 @@ def _start_day(day: str, speed: float = 0, auto: bool = False, history_first: bo
     runner.info["label"] = (f"{'Market closed: last market day' if auto else 'Replay of'} {shown} from {what}"
                             + (", replayed to its end." if not speed else f", at {speed:g}x."))
     runner.info["replay_day"] = day
+    runner.info["fidelity"] = replay_calendar.fidelity_of(runner.info.get("day_source"))
     runner.info["last_available"] = auto
     runner.info["auto"] = auto
     return runner.info
@@ -1952,6 +2011,204 @@ def datalib_history_days(body: HistoryDaysIn) -> dict:
 @app.get("/api/datalib/history_days")
 def datalib_history_days_list() -> dict:
     return {"jobs": history_days.list()}
+
+
+# ---- Replay session: any past market day, bar by bar, with play / pause / speed / step / jump ----
+_IST_TZ = timezone(timedelta(hours=5, minutes=30))
+_replay_pending: dict[str, Any] = {}
+
+
+def _ist_ms(day: str, hhmm: str) -> int:
+    h, m = (int(x) for x in hhmm.split(":")[:2])
+    if not (0 <= h < 24 and 0 <= m < 60):
+        raise ValueError("time must be HH:MM")
+    d = date.fromisoformat(day)
+    return int(datetime(d.year, d.month, d.day, h, m, tzinfo=_IST_TZ).timestamp() * 1000)
+
+
+class ReplayStartIn(BaseModel):
+    day: str
+    speed: float = 60.0
+    paused: bool = True            # open the day paused at start_at (or 09:15) so the user presses Play
+    start_at: str | None = None    # "HH:MM" IST: jump straight to this time first
+    fetch: bool = True             # fetch DhanHQ option history for the day when none is on disk
+    underlyings: list[str] = ["NIFTY", "BANKNIFTY"]
+
+
+class ReplayControlIn(BaseModel):
+    action: str                    # play | pause | speed | step | seek | restart
+    speed: float | None = None
+    minutes: float | None = None   # step size (default 1 minute)
+    time: str | None = None        # seek target "HH:MM" IST
+
+
+def _replay_launch(day: str, speed: float, paused: bool, start_at: str | None, note: str | None = None) -> dict:
+    tgt = _ist_ms(day, start_at) if start_at else None
+    info = _start_day(day, speed, paused=paused, start_at_ms=tgt)
+    if note:
+        info["replay_note"] = note
+    return info
+
+
+def _replay_wait_and_launch(job_id: str, day: str, speed: float, paused: bool, start_at: str | None) -> None:
+    while True:
+        j = next((x for x in history_days.list() if x["id"] == job_id), None)
+        if j is None or j["state"] != "RUNNING":
+            break
+        _replay_pending.update(done=j["done"], total=j["total"])
+        time.sleep(0.5)
+    errs = (j or {}).get("errors") or []
+    _replay_pending.update(state="BUILDING", errors=errs[-6:])
+    try:
+        try:
+            csv_exporter.run_once()       # CSV copy of the fetched history days (data/csv/sessions)
+        except Exception:  # noqa: BLE001
+            logging.getLogger("qe.api").exception("csv export after replay fetch")
+        note = None
+        if (j or {}).get("state") == "FAILED":
+            note = f"DhanHQ fetch failed ({j.get('error')}); replaying what is on disk."
+        _replay_launch(day, speed, paused, start_at, note)
+        _replay_pending.update(state="STARTED")
+    except HTTPException as e:
+        _replay_pending.update(state="FAILED", error=str(e.detail))
+    except Exception as e:  # noqa: BLE001
+        _replay_pending.update(state="FAILED", error=str(e))
+
+
+@app.get("/api/replay/sources")
+def replay_sources() -> dict:
+    """What data each source can give a replayed day (shown on the Replay page)."""
+    return {"sources": replay_calendar.SOURCES, "lookback_days": replay_calendar.LOOKBACK_DAYS,
+            "requests_per_day_per_index": history_days.requests_per_day(),
+            "token": bool(dhan_credentials.read_env(ENV_FILE).get("DHAN_ACCESS_TOKEN"))}
+
+
+@app.get("/api/replay/calendar")
+def replay_calendar_month(month: str | None = None) -> dict:
+    from ..datalib.market_hours import IST
+    today = datetime.now(IST).date()
+    try:
+        return replay_calendar.month(DATA_DIR, month or today.strftime("%Y-%m"), today, _recorded_sessions())
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.post("/api/replay/start")
+def replay_start(body: ReplayStartIn) -> dict:
+    """Open a past market day for replay. A day with no recording and no option history on disk is
+    fetched from DhanHQ first (index + ATM±10 options + futures where listed), saved, then opened."""
+    from ..datalib import index_day
+    from ..datalib.market_hours import IST, is_trading_day
+    try:
+        d = date.fromisoformat(body.day)
+        if body.start_at:
+            _ist_ms(body.day, body.start_at)
+    except ValueError as e:
+        raise HTTPException(400, f"{e}") from None
+    today = datetime.now(IST).date()
+    rec = _recorded_sessions()
+    if d >= today and body.day not in rec:
+        raise HTTPException(422, "Pick a past day: today and later days have nothing to replay yet.")
+    if not is_trading_day(d):
+        raise HTTPException(422, f"{d.strftime('%a %d %b %Y')} is not an NSE trading day (weekend or holiday).")
+    if _replay_pending.get("state") in ("FETCHING", "BUILDING"):
+        raise HTTPException(409, f"Still preparing {_replay_pending.get('day')}; wait for it or cancel it.")
+    speed = max(0.0, body.speed)
+    us = [u.upper() for u in body.underlyings if u.upper() in index_day.UNDERLYINGS] or list(index_day.UNDERLYINGS)
+    have = index_day.hist_days(DATA_DIR).get(body.day, {})
+    missing = [u for u in us if u not in have]
+    if body.day not in rec and missing and body.fetch:
+        try:
+            job = history_days.start(missing, body.day, body.day)
+        except ValueError as e:
+            on_disk = any(x["day"] == body.day for x in index_day.available_days(DATA_DIR))
+            if not on_disk:
+                raise HTTPException(422, f"Nothing on disk for {body.day} and DhanHQ could not be asked: {e}") from None
+            info = _replay_launch(body.day, speed, body.paused, body.start_at,
+                                  f"Options not fetched ({e}); replaying the index history on disk.")
+            return {"started": True, "run": info}
+        _replay_pending.clear()
+        _replay_pending.update(day=body.day, state="FETCHING", job=job["id"], done=0, total=job["total"],
+                               underlyings=missing, eta_min=job.get("eta_min"), started=time.time())
+        threading.Thread(target=_replay_wait_and_launch, args=(job["id"], body.day, speed, body.paused, body.start_at),
+                         daemon=True, name="replay-fetch").start()
+        return {"started": False, "pending": dict(_replay_pending)}
+    info = _replay_launch(body.day, speed, body.paused, body.start_at)
+    return {"started": True, "run": info}
+
+
+@app.post("/api/replay/cancel")
+def replay_cancel() -> dict:
+    if _replay_pending.get("job"):
+        history_days.stop(_replay_pending["job"])
+    _replay_pending.update(state="CANCELLED")
+    return dict(_replay_pending)
+
+
+@app.post("/api/replay/control")
+def replay_control(body: ReplayControlIn) -> dict:
+    info = runner.info
+    day = info.get("replay_day")
+    if info.get("mode") != "replay" or not day:
+        raise HTTPException(409, "No replayed day is open. Pick a day on the Replay page first.")
+    now_ms = runner.platform.now_ms if runner.platform is not None else 0
+    now_ms = now_ms or _ist_ms(day, "09:15") - 1        # nothing played yet: the clock stands at the open
+    finished = info.get("state") in ("FINISHED", "STOPPED", "FAILED")
+    try:
+        if body.action == "restart":
+            _start_day(day, float(runner.ctl.get("speed") or info.get("speed") or 0), paused=True)
+            return replay_state()
+        if body.action in ("step", "seek"):
+            if body.action == "step":
+                tgt = now_ms + int(max(0.1, body.minutes or 1.0) * 60_000)
+                tgt -= tgt % 60_000             # end of the next whole minute bar
+                tgt += 59_999
+            else:
+                if not body.time:
+                    raise ValueError("time (HH:MM) is required to jump")
+                tgt = _ist_ms(day, body.time)
+            if tgt < now_ms or finished:
+                # Replays run forward only: going back (or past the end) re-opens the day at that time.
+                _start_day(day, float(runner.ctl.get("speed") or info.get("speed") or 0), paused=True,
+                           start_at_ms=tgt)
+                return replay_state()
+            runner.control(body.action, target_ms=tgt)
+        elif body.action == "play" and finished:
+            raise ValueError("The day has finished. Press Restart or jump to a time.")
+        else:
+            runner.control(body.action, speed=body.speed)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return replay_state()
+
+
+@app.get("/api/replay/state")
+def replay_state() -> dict:
+    """Replay clock, progress, controls and the fidelity of the open day."""
+    info = runner.info
+    day = info.get("replay_day")
+    out: dict[str, Any] = {"pending": dict(_replay_pending) if _replay_pending else None,
+                           "active": info.get("mode") == "replay" and bool(day), "state": info.get("state"),
+                           "label": info.get("label"), "mode": info.get("mode")}
+    if not out["active"]:
+        return out
+    p = runner.platform
+    now_ms = p.now_ms if p is not None else 0
+    o, c = _ist_ms(day, "09:15"), _ist_ms(day, "15:30")
+    man = load_manifest(runner.session_dir) if runner.session_dir is not None else {}
+    ctl = runner.ctl
+    out.update(day=day, fidelity=info.get("fidelity") or replay_calendar.fidelity_of(info.get("day_source")),
+               day_source=info.get("day_source"), clock_ms=now_ms or None,
+               clock_ist=ist_iso(now_ms) if now_ms else None,
+               progress=round(min(1.0, max(0.0, (now_ms - o) / (c - o))), 4) if now_ms else 0.0,
+               paused=bool(ctl.get("paused")),
+               seeking=ctl.get("target_ms") is not None,
+               speed=ctl.get("speed", info.get("speed")), session=runner.session_dir.name if runner.session_dir else None,
+               modelled_spreads=bool(man.get("modelled_spreads")), content=man.get("content"),
+               notes=man.get("notes") or [], note=info.get("replay_note"),
+               greeks="DhanHQ" if info.get("day_source") == "RECORDED" else "MODELLED (Black-76 from DhanHQ IV)",
+               bid_ask="REAL (recorded)" if info.get("day_source") == "RECORDED" else "MODELLED")
+    return out
 
 
 from ..datalib.keeper import HistoryKeeper  # noqa: E402

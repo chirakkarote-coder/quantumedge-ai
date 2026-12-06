@@ -27,6 +27,7 @@ import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { DataLibrary, LiveCard, LiveStrip } from "./datalib";
+import { ReplayBar, ReplayPage } from "./replay";
 import { ChartWindowToggle } from "./charts";
 import { AllCommentary, COMMENTARY_TOPIC, LiveCommentary, SECTION_TOPIC } from "./commentary";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
@@ -46,6 +47,7 @@ const stack = (...xs: React.ReactNode[]) => <div className="stack">{xs.map((x, i
 const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
     { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, rows: (c) => execRows(c), split: true, top: () => <GlobalTop /> },
+    { name: "Replay Session", view: (c) => <ReplayPage go={c.go} />, split: false },
     { name: "Bull / Bear Heatmap", view: (c) => <div className="g12"><IndexHeatmap focus={c.focus} /></div>, split: true },
     { name: "NIFTY vs BANK NIFTY heatmap", view: () => <div className="g12"><CrossHeatmap /></div>, split: false },
     { name: "Metric verification", view: () => <div className="g12"><VerificationPanel /></div>, split: false },
@@ -174,6 +176,7 @@ const NAV: Section[] = [
     { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Trade Research", view: () => <div className="grid two"><TradeResearch /></div> },
     { name: "Research Governance", view: () => <ResearchGovernance /> },
+    { name: "Replay Session (any past day)", view: (c) => <ReplayPage go={c.go} />, split: false },
     { name: "Replay & Saved Data", view: () => <DataLibrary /> },
   ] },
   { id: "admin", n: "14", icon: "⚙", name: "Administration", items: [
@@ -231,6 +234,7 @@ export default function App() {
       {st?.run?.mode === "simulate" && <SimNotice />}
       <GlobalRibbon focus={focus} setFocus={setFocus} onDrill={drill} />
       <LiveStrip />
+      <ReplayBar go={go} />
       <div className="body">
         <nav className={`sidebar ${menu ? "open" : ""}`} aria-label="Sections">
           {NAV.map((s) => (

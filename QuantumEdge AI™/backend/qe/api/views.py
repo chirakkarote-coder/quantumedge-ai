@@ -95,6 +95,8 @@ def options_analytics(chain: Any, now_ms: int) -> dict[str, Any]:
     # sensitivity under a stated assumption (dealers short calls, long puts) and its mirror.
     exposures: dict[str, Any] = {}
     T = _years_to_expiry(chain.expiry, chain.captured_ms)
+    gsrc = ("MODELLED Black-76 (history day: DhanHQ gives no historical Greeks)"
+            if getattr(chain, "greeks_source", "DHANHQ") == "MODELLED" else "DhanHQ option chain")
     if spot:
         def _vanna(r: Any) -> float | None:
             if not r.iv or not T or r.strike <= 0:
@@ -121,11 +123,11 @@ def options_analytics(chain: Any, now_ms: int) -> dict[str, Any]:
         if g:
             exposures["gex"] = {**g, "gross": round(abs(g["call"]) + abs(g["put"]), 1), "net": round(g["put"] - g["call"], 1),
                                 "formula": "Σ gamma × OI × spot² × 1%  (delta-notional change for a 1% index move)",
-                                "greek_source": "DhanHQ option chain gamma"}
+                                "greek_source": gsrc + " gamma"}
         if d:
             exposures["dex"] = {**d, "gross": round(abs(d["call"]) + abs(d["put"]), 1), "net": round(-(d["call"] + d["put"]), 1),
                                 "formula": "Σ delta × OI × spot  (delta notional of open interest)",
-                                "greek_source": "DhanHQ option chain delta"}
+                                "greek_source": gsrc + " delta"}
         if v:
             exposures["vex"] = {**v, "gross": round(abs(v["call"]) + abs(v["put"]), 1), "net": round(v["put"] - v["call"], 1),
                                 "formula": "Σ vanna × OI × spot, vanna = −φ(d1)·d2/σ per 1 IV point (Black-Scholes, r = 0)",
@@ -144,7 +146,8 @@ def options_analytics(chain: Any, now_ms: int) -> dict[str, Any]:
 
     return {
         "underlying": chain.underlying, "expiry": chain.expiry, "spot": spot, "age_ms": now_ms - chain.captured_ms,
-        "provenance": chain.provenance.value, "atm": atm, "strike_step": step, "rows": out_rows,
+        "provenance": chain.provenance.value, "greeks_source": getattr(chain, "greeks_source", "DHANHQ"),
+        "atm": atm, "strike_step": step, "rows": out_rows,
         "totals": {"oi_ce": oi_ce, "oi_pe": oi_pe, "volume_ce": vol_ce, "volume_pe": vol_pe},
         "pcr_oi": round(oi_pe / oi_ce, 3) if oi_ce and oi_pe is not None else None,
         "pcr_volume": round(vol_pe / vol_ce, 3) if vol_ce and vol_pe is not None else None,
