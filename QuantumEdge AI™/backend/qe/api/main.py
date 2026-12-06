@@ -164,6 +164,8 @@ class Runner:
                                 deterministic_seed=f"replay/{req.session}",
                                 allow_synthetic=bool(manifest.get("simulated")),
                                 allow_modelled=bool(manifest.get("modelled_spreads")))
+            from ..research.replay_analysis import ReplayAnalysis
+            platform.study = ReplayAnalysis(cfg, platform.strategy, d.isoformat())   # complete trade analysis (research)
             events = iter_session(sdir)
             if not manifest.get("simulated") and "_HIST_" not in sdir.name and not sdir.name.endswith(("_DAY", "_INDEX")):
                 events = _with_morning(events, d, load_universe(sdir))
@@ -307,6 +309,11 @@ class Runner:
             with self.lock:
                 p.end_of_session()
             self.info["state"] = "STOPPED" if self.stop_flag.is_set() else "FINISHED"
+            if self.info.get("replay_day") and self.info["state"] == "FINISHED" and not self.info.get("auto"):
+                try:
+                    _export_replay_analysis()
+                except Exception:  # noqa: BLE001
+                    log.exception("replay analysis CSV export failed")
         except Exception as exc:  # noqa: BLE001
             log.exception("run failed")
             self.info.update(state="FAILED", error=str(exc))
@@ -2180,6 +2187,35 @@ def replay_control(body: ReplayControlIn) -> dict:
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     return replay_state()
+
+
+def _replay_analysis() -> dict:
+    from ..research import replay_analysis as ra
+    info = runner.info
+    if info.get("mode") != "replay" or not info.get("replay_day") or runner.platform is None:
+        raise HTTPException(409, "No replayed day is open. Pick a day on the Replay page first.")
+    with runner.lock:
+        return ra.analyse(runner.platform, info["replay_day"],
+                          info.get("fidelity") or replay_calendar.fidelity_of(info.get("day_source")))
+
+
+def _export_replay_analysis() -> dict:
+    from ..research import replay_analysis as ra
+    res = _replay_analysis()
+    folder = DATA_DIR / "csv" / "replay" / res["day"]
+    files = ra.export_csv(res, folder)
+    return {"folder": str(folder), "files": files}
+
+
+@app.get("/api/replay/analysis")
+def replay_analysis() -> dict:
+    """Complete trade analysis of the replayed day up to the replay clock (UNVALIDATED research)."""
+    return _replay_analysis()
+
+
+@app.post("/api/replay/analysis/export")
+def replay_analysis_export() -> dict:
+    return _export_replay_analysis()
 
 
 @app.get("/api/replay/state")

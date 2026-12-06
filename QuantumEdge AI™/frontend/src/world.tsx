@@ -108,7 +108,7 @@ export function MarketClocks({ compact }: { compact?: boolean }) {
     return { ...s, state: st, label: secs != null ? `${nse.time_to_close_seconds != null ? "closes" : "opens"} in ${dur(Math.round(secs / 60))}` : nse.session_name };
   };
   return (
-    <Card title="Market clocks · west to east" right={<span className="small muted">local time</span>}>
+    <Card title="Market clocks · west to east">
       <div className={`clocks ${compact ? "compact" : ""}`}>
         {eastToWest(EXCHANGES).map((ex) => {
           const s = ex.code === "IST" ? nseState(exState(ex, now, nseHoliday)) : exState(ex, now, nseHoliday);
@@ -269,7 +269,7 @@ export function EventRadar({ limit = 6, compact }: { limit?: number; compact?: b
   const { data } = usePoll<any>("/api/context/radar", 60000);
   const items: any[] = (data?.items ?? []).filter((e: any) => (e.at_ms ?? 0) + 86400000 > now.getTime()).slice(0, limit);
   return (
-    <Card title="Economic event radar" right={<span className="small muted">official schedules</span>}>
+    <Card title="Economic event radar">
       {!data ? <Empty>Loading…</Empty> : !items.length ? <Empty>No scheduled events in the next 30 days in the calendar file.</Empty> :
         <div className="radar">{items.map((e, i) => {
           const left = Math.round(((e.at_ms ?? 0) - now.getTime()) / 60000);
@@ -379,5 +379,5 @@ export function IndiaIndexRow() {
 
 /** Top of the Executive Overview: global markets, market clocks and the event radar side by side. */
 export function GlobalTop() {
-  return <div className="gtop"><GlobalStrip /><MarketClocks compact /><EventRadar limit={4} compact /></div>;
+  return <div className="gtop"><GlobalStrip /><MarketClocks compact /><EventRadar limit={6} compact /></div>;
 }

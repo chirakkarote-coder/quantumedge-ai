@@ -794,3 +794,14 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .rp-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: -2px; border: 1px solid var(--line); }
 .rp-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid var(--line); text-align: left; }
 .rp-tile span { font-size: 12px; opacity: .85; } .rp-tile b { font-size: 13px; }
+/* Event radar sits in its own full-width panel under the clocks (Manoj, 6 Dec) */
+.gtop { grid-template-columns: minmax(0, 2.1fr) minmax(0, 1.25fr); }
+.gtop > .card:nth-child(3) { grid-column: 1 / -1; }
+.gtop .radar { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+@media (max-width: 1300px) { .gtop { grid-template-columns: 1fr; } }
+.heat-neg { background: var(--bad-bg) !important; } .heat-neg b { color: var(--bad); }
+.tiles small { display: block; font-size: 11px; margin-top: 2px; }
+.ra-bars > div { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 40px; gap: 8px; align-items: center; font-size: 12px; padding: 2px 0; }
+.ra-bars i { display: block; height: 10px; border-radius: 3px; background: linear-gradient(90deg, var(--bad), var(--warn)); }
+.ra-bars b { text-align: right; }
+.ra-scroll { max-height: 520px; overflow: auto; }

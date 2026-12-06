@@ -119,6 +119,20 @@ def test_fetch_on_demand_builds_and_opens_the_day(tmp_path, monkeypatch):
         row = next(x for x in a["rows"] if x.get("ce_delta") is not None)
         assert 0 < row["ce_delta"] < 1 and row["pe_delta"] < 0
         assert (tmp_path / "sessions" / "2026-12-02_HIST_NIFTY" / "manifest.json").exists()
+        # complete trade analysis of the replayed day
+        an = c.get("/api/replay/analysis").json()
+        assert an["status"] == "UNVALIDATED" and an["fidelity"] == "HISTORICAL-RECONSTRUCTED" and an["available"]
+        pt = an["possible_trades"]
+        assert len(pt) >= 20 and all(r["verdict"] for r in pt), an["skipped"]
+        assert {r["u"] for r in pt} == {"NIFTY"} and all(r["entry"] >= "09:30" for r in pt)    # opened at 09:30
+        closed = [r for r in pt if r["net"] is not None]
+        assert closed and all(r["exit"] for r in closed)
+        assert an["summary"]["possible"]["n"] == len(closed) and an["by_strategy"]
+        assert an["summary"]["decisions"] > 0 and an["method"]
+        assert any(r["verdict"] == "BLOCKED" and r["reasons"] for r in pt) or any(r["verdict"] != "BLOCKED" for r in pt)
+        csvd = tmp_path / "csv" / "replay" / "2026-12-02"
+        assert (csvd / "possible_trades.csv").exists() and (csvd / "README.txt").exists()       # saved at the end
+        assert c.post("/api/replay/analysis/export").json()["files"]["possible_trades.csv"] == len(pt)
         # second open of the same day is immediate: nothing to fetch
         r = c.post("/api/replay/start", json={"day": day.isoformat(), "underlyings": ["NIFTY"], "speed": 0}).json()
         assert r["started"]

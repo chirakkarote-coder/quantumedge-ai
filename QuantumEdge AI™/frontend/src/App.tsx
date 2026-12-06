@@ -28,6 +28,7 @@ import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValida
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { DataLibrary, LiveCard, LiveStrip } from "./datalib";
 import { ReplayBar, ReplayPage } from "./replay";
+import { ReplayTradeAnalysis } from "./replay_analysis";
 import { ChartWindowToggle } from "./charts";
 import { AllCommentary, COMMENTARY_TOPIC, LiveCommentary, SECTION_TOPIC } from "./commentary";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
@@ -48,6 +49,7 @@ const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
     { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, rows: (c) => execRows(c), split: true, top: () => <GlobalTop /> },
     { name: "Replay Session", view: (c) => <ReplayPage go={c.go} />, split: false },
+    { name: "Replay Trade Analysis", view: () => <div className="grid two"><ReplayTradeAnalysis /></div>, split: false },
     { name: "Bull / Bear Heatmap", view: (c) => <div className="g12"><IndexHeatmap focus={c.focus} /></div>, split: true },
     { name: "NIFTY vs BANK NIFTY heatmap", view: () => <div className="g12"><CrossHeatmap /></div>, split: false },
     { name: "Metric verification", view: () => <div className="g12"><VerificationPanel /></div>, split: false },
@@ -62,7 +64,7 @@ const NAV: Section[] = [
     { name: "Daily Activity", view: (c) => <DailyActivity focus={c.focus} />, split: true },
   ] },
   { id: "market", n: "02", icon: "📊", name: "Market Intelligence", items: [
-    { name: "Global Markets", view: () => stack(<GlobalStrip />, <div className="grid two"><MarketClocks /><EventRadar limit={8} /></div>,
+    { name: "Global Markets", view: () => stack(<GlobalStrip />, <MarketClocks />, <EventRadar limit={8} />,
         <div className="grid two"><CorrelationPanel /><SmartMoneyPanel compact /></div>,
         <GlobalMarkets title="Global markets · detail" />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
     { name: "Indian Markets", view: (c) => stack(<IndiaIndexRow />, <div className="grid two"><MarketHealth focus={c.focus} go={c.go} /><SectorHeatmap /></div>,

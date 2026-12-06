@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { post, usePoll } from "./api";
 import { Badge, Card, Empty, Table } from "./ui";
 import type { Go } from "./pages";
+import { ReplayTradeAnalysis } from "./replay_analysis";
 
 /* Replay session: any past market day, bar by bar, through every dashboard, ORACLE, the strategy engine
    and paper trading. Days come from DhanHQ recordings (RECORDED) or DhanHQ history (HISTORICAL-RECONSTRUCTED). */
@@ -99,6 +100,7 @@ export function ReplayBar({ go }: { go?: Go }) {
       <span className="small muted">{s.state === "FINISHED" ? "finished" : s.paused ? "paused" : s.seeking ? "jumping…" : `playing ${speedTxt(s.speed ?? 0)}`}</span>
       <ReplayControls s={s} reload={reload} compact />
       {go && <button className="link small" onClick={() => go("dashboard", "Replay Session")}>Replay page ›</button>}
+      {go && <button className="link small" onClick={() => go("dashboard", "Replay Trade Analysis")}>Trade analysis ›</button>}
     </div>
   );
 }
@@ -240,6 +242,7 @@ export function ReplayPage({ go }: { go: Go }) {
           </div>
         )}
       </Card>
+      {s?.active && <ReplayTradeAnalysis />}
       <Card title="Pick a day">
         <Calendar month={month} setMonth={setMonth} pick={setPicked} picked={picked?.day} />
       </Card>
