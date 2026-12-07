@@ -22,7 +22,7 @@ import { AiCommandCentre, ChainPro, BacktestWorkspace, DataQualityWorkspace, Opt
 import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
 import { SectionGauges } from "./gauge";
 import { DealTables, HolidayCalendar, MarketStatusPanel, MarketStatusRibbon, ScheduleVersions, SessionEvents, SessionSegments, SmartMoneyPanel, SourceRegister } from "./session";
-import { CorrelationPanel, EventRadar, GlobalStrip, GlobalTop, IndiaIndexRow, MarketClocks, MarketHealth, SectorHeatmap } from "./world";
+import { CorrelationPanel, EventRadar, GlobalStrip, GlobalTop, IndiaIndexRow, MarketHealth, SectorHeatmap } from "./world";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
@@ -64,7 +64,7 @@ const NAV: Section[] = [
     { name: "Daily Activity", view: (c) => <DailyActivity focus={c.focus} />, split: true },
   ] },
   { id: "market", n: "02", icon: "📊", name: "Market Intelligence", items: [
-    { name: "Global Markets", view: () => stack(<GlobalStrip />, <MarketClocks />, <EventRadar limit={8} />,
+    { name: "Global Markets", view: () => stack(<GlobalStrip />, <EventRadar limit={8} />,
         <div className="grid two"><CorrelationPanel /><SmartMoneyPanel compact /></div>,
         <GlobalMarkets title="Global markets · detail" />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
     { name: "Indian Markets", view: (c) => stack(<IndiaIndexRow />, <div className="grid two"><MarketHealth focus={c.focus} go={c.go} /><SectorHeatmap /></div>,

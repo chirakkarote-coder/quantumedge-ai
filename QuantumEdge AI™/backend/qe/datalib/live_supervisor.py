@@ -8,7 +8,9 @@ Rules:
 - Never starts a second recorder: skips while a recording is in progress or while a recorder's
   pid file (data/recorder.pid) points at a live process.
 - Only switches the screens to LIVE when the current run was started automatically (or nothing
-  is running). A replay or simulation the user picked is left alone.
+  is running). A replay or simulation the user picked today is left alone; one picked before
+  09:00 IST that day (e.g. left open overnight) gives way to live.
+- With run.bat option 2 it waits OPTION2_GRACE_S for that window's recorder, then starts one itself.
 - The recorder runs as its own background process, logs to data/logs/recorder_<date>.log, and
   stops itself at 15:50 IST (F&O to 15:45 from 7 Dec 2026); it keeps recording if the app window is closed. "Stop recorder"
   writes data/recorder.stop, which the recorder sees and then saves and exits.
@@ -31,6 +33,7 @@ from . import market_hours as mh
 
 MAX_ATTEMPTS = 3
 RETRY_S = 180
+OPTION2_GRACE_S = 150     # run.bat option 2 opens its own recorder window; after this the app starts one itself
 LIVE_STATES = ("OPEN", "PRE-OPEN")
 
 
@@ -116,6 +119,7 @@ class LiveSupervisor:
         self.reason = ""
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.born = clock()
 
     # ------------------------------------------------------------------ helpers
     def enabled(self) -> bool:
@@ -162,7 +166,7 @@ class LiveSupervisor:
             if live_now:
                 return self._set("LIVE", f"Following the DhanHQ recording {rec.name} in real time.")
             if info.get("auto") or info.get("state") in (None, "IDLE", "FAILED", "STOPPED") or (
-                    info.get("state") == "FINISHED" and info.get("mode") != "replay"):
+                    info.get("state") == "FINISHED" and info.get("mode") != "replay") or self._picked_before_open(info):
                 err = self.follow()
                 if err is None:
                     return self._set("LIVE", f"Switched to the DhanHQ recording {rec.name} (real time).")
@@ -175,10 +179,13 @@ class LiveSupervisor:
             return self._set("NO TOKEN", "No DhanHQ client ID and access token in .env. Add them in Administration › DhanHQ.")
         if not self.recorder_available():
             return self._set("NO RECORDER", "The recorder folder is missing. Extract the full QuantumEdge AI zip.")
-        if os.environ.get("QE_AUTOSTART", "").strip().lower() == "live":
-            return self._set("WAITING", "run.bat option 2 is starting the recorder in its own window.")
         if self.proc_alive() or recorder_pid(self.data_dir):
             return self._set("WAITING", "The DhanHQ recorder is connecting; the screens switch to LIVE when it writes data.")
+        if (os.environ.get("QE_AUTOSTART", "").strip().lower() == "live"
+                and self.clock() - self.born < OPTION2_GRACE_S):
+            # 7 Dec 2026: with option 2 the app waited for the recorder window for ever; when that window
+            # failed or was closed, no live data came all day. Now it waits a short while, then starts one itself.
+            return self._set("WAITING", "run.bat option 2 is starting the recorder in its own window.")
         day = self.now().date().isoformat()
         if self.attempts.get(day, 0) >= MAX_ATTEMPTS:
             return self._set("FAILED", f"The recorder failed to start {MAX_ATTEMPTS} times today. {self.last_error or ''} "
@@ -210,7 +217,17 @@ class LiveSupervisor:
         day = self.now().date().isoformat()
         self.attempts[day] = 0
         self.last_attempt = 0.0
+        self.born = self.clock() - OPTION2_GRACE_S         # a press of Start recorder does not wait for option 2
         return self.tick()
+
+    def _picked_before_open(self, info: dict[str, Any]) -> bool:
+        """A replay or simulation picked before today's 09:00 IST (e.g. left open overnight) is not a choice
+        for today's session: on 7 Dec 2026 a replay picked the evening before hid the live market all morning."""
+        w = info.get("started_wall")
+        if not w:
+            return False
+        n = self.now().astimezone(mh.IST)
+        return datetime.fromtimestamp(w, mh.IST) < n.replace(hour=9, minute=0, second=0, microsecond=0)
 
     def _set(self, state: str, reason: str) -> str:
         self.state, self.reason = state, reason

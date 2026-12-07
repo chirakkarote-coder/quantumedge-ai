@@ -798,8 +798,7 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .rp-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid var(--line); text-align: left; }
 .rp-tile span { font-size: 12px; opacity: .85; } .rp-tile b { font-size: 13px; }
 /* Event radar sits in its own full-width panel under the clocks (Manoj, 6 Dec) */
-.gtop { grid-template-columns: minmax(0, 2.1fr) minmax(0, 1.25fr); }
-.gtop > .card:nth-child(3) { grid-column: 1 / -1; }
+.gtop { grid-template-columns: minmax(0, 1fr); }
 .gtop .radar { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
 @media (max-width: 1300px) { .gtop { grid-template-columns: 1fr; } }
 .heat-neg { background: var(--bad-bg) !important; } .heat-neg b { color: var(--bad); }
@@ -808,3 +807,15 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .ra-bars i { display: block; height: 10px; border-radius: 3px; background: linear-gradient(90deg, var(--bad), var(--warn)); }
 .ra-bars b { text-align: right; }
 .ra-scroll { max-height: 520px; overflow: auto; }
+
+/* 7 Dec: clock on each global index tile (code + local time + state on top, the index below) */
+.gtile.withclock { gap: 2px; }
+.gt-clock { display: flex; align-items: baseline; gap: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.gt-clock b { color: var(--text-primary); }
+.gt-clock .gt-time { font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.gt-st { margin-left: auto; font-size: 9px; font-weight: 700; letter-spacing: .05em; padding: 0 4px; border-radius: 4px; }
+.gt-st.open { background: color-mix(in srgb, #22a06b 45%, transparent); color: #d1fae5; }
+.gt-st.pre { background: color-mix(in srgb, #f59e0b 40%, transparent); color: #fef3c7; }
+.gt-st.lunch { background: color-mix(in srgb, #3b82f6 40%, transparent); color: #dbeafe; }
+.gt-st.closed { background: color-mix(in srgb, #8a94a6 30%, transparent); }
+.gtop .gstrip { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }

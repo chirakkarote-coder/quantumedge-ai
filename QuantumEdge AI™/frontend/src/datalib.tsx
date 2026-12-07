@@ -291,14 +291,15 @@ export function DataLibrary() {
 export function LiveStrip() {
   const { data: s, reload } = usePoll<any>("/api/live_status", 10000);
   const [msg, setMsg] = useState<string | null>(null);
-  if (!s || ["LIVE", "MARKET CLOSED", "DISABLED"].includes(s.state)) return null;
+  const open = ["OPEN", "PRE-OPEN"].includes(s?.market?.state);
+  if (!s || s.state === "LIVE" || s.state === "MARKET CLOSED" || (s.state === "DISABLED" && !open)) return null;
   const act = async (path: string) => { try { await post(path, {}); setMsg(null); reload(); } catch (e) { setMsg(errText(e)); } };
   const kind = ["STARTING", "WAITING"].includes(s.state) ? "info" : "warn";
   return (
     <div className={`livestrip ${kind}`} role="status">
       <b>Live DhanHQ data: {s.state}</b> · {s.reason}
       {s.state === "RECORDING" && <button className="chip" onClick={() => act("/api/live/follow")}>Follow live</button>}
-      {(s.state === "FAILED" || s.state === "ERROR") && s.token && <button className="chip" onClick={() => act("/api/live/recorder/start")}>Start recorder</button>}
+      {(s.state === "FAILED" || s.state === "ERROR" || (s.state === "WAITING" && !s.recorder_running)) && s.token && <button className="chip" onClick={() => act("/api/live/recorder/start")}>Start recorder</button>}
       {msg && <span className="neg"> {msg}</span>}
     </div>
   );

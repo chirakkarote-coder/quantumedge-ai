@@ -96,7 +96,8 @@ function useNow(ms = 1000) {
 
 const stKind = (s: string) => s === "OPEN" ? "open" : s === "PRE-OPEN" || s === "AFTER HOURS" || s === "OPEN*" || s === "UNKNOWN" ? "pre" : s === "LUNCH" ? "lunch" : "closed";
 
-export function MarketClocks({ compact }: { compact?: boolean }) {
+/** Clock state of each exchange now; NSE (IST) from the app's session engine. Ticks every second. */
+function useExStates() {
   const now = useNow(1000);
   const { data: ms } = usePoll<any>("/api/market_status", 30000);
   const { data: nse } = usePoll<any>("/api/market/status?segment=NSE_EQUITY_CASH", 15000);
@@ -107,14 +108,22 @@ export function MarketClocks({ compact }: { compact?: boolean }) {
     const secs = nse.time_to_close_seconds ?? nse.time_to_open_seconds;
     return { ...s, state: st, label: secs != null ? `${nse.time_to_close_seconds != null ? "closes" : "opens"} in ${dur(Math.round(secs / 60))}` : nse.session_name };
   };
+  const of = (ex: Ex) => ex.code === "IST" ? nseState(exState(ex, now, nseHoliday)) : exState(ex, now, nseHoliday);
+  return { now, of };
+}
+
+const hoursText = (ex: Ex, now: Date) => `${ex.city} · ${ex.exch} · ${offText(utcOffsetMin(ex.tz, now))}. Regular hours ${ex.sess.map(([a, b]) => `${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}–${String(Math.floor(b / 60)).padStart(2, "0")}:${String(b % 60).padStart(2, "0")}`).join(", ")} local.`;
+
+export function MarketClocks({ compact }: { compact?: boolean }) {
+  const { now, of } = useExStates();
   return (
     <Card title="Market clocks">
       <div className={`clocks ${compact ? "compact" : ""}`}>
         {eastToWest(EXCHANGES).map((ex) => {
-          const s = ex.code === "IST" ? nseState(exState(ex, now, nseHoliday)) : exState(ex, now, nseHoliday);
+          const s = of(ex);
           const label = s.label;
           return (
-            <div key={ex.code} className={`clock ${stKind(s.state)} ${ex.code === "IST" ? "home" : ""}`} title={`${ex.city} · ${ex.exch} · ${offText(utcOffsetMin(ex.tz, now))}. Regular hours ${ex.sess.map(([a, b]) => `${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}–${String(Math.floor(b / 60)).padStart(2, "0")}:${String(b % 60).padStart(2, "0")}`).join(", ")} local.`}>
+            <div key={ex.code} className={`clock ${stKind(s.state)} ${ex.code === "IST" ? "home" : ""}`} title={hoursText(ex, now)}>
               <span className="ck-code">{ex.code}</span>
               <b className="ck-time">{s.local}</b>
               <span className="ck-state">{s.state}</span>
@@ -145,13 +154,15 @@ const SHORT: Record<string, string> = {
 const TABS = ["Indices", "Futures", "Currencies", "Commodities", "Bonds", "Crypto"] as const;
 type Tab = typeof TABS[number];
 
-type Tile = { key: string; name: string; value?: number | null; chg?: number | null; unit?: string; spark?: number[]; src: string; note?: string; home?: boolean; tz?: string };
+type Tile = { key: string; name: string; value?: number | null; chg?: number | null; unit?: string; spark?: number[]; src: string; note?: string; home?: boolean; tz?: string;
+              clock?: { code: string; time: string; state: string; title: string } };
 
 function StripTile({ t }: { t: Tile }) {
   const na = t.value == null;
   const tone = na ? "na" : (t.chg ?? 0) > 0.05 ? "up" : (t.chg ?? 0) < -0.05 ? "down" : "flat";
   return (
-    <div className={`gtile ${tone} ${t.home ? "home" : ""}`} title={`${t.name} · ${t.src}${t.note ? "\n" + t.note : ""}`}>
+    <div className={`gtile ${tone} ${t.home ? "home" : ""} ${t.clock ? "withclock" : ""}`} title={`${t.name} · ${t.src}${t.note ? "\n" + t.note : ""}${t.clock ? "\n" + t.clock.title : ""}`}>
+      {t.clock && <span className="gt-clock"><b>{t.clock.code}</b> <b className="gt-time">{t.clock.time}</b><span className={`gt-st ${stKind(t.clock.state)}`}>{t.clock.state}</span></span>}
       <span className="gt-name">{t.name}</span>
       {na ? <span className="gt-val muted">N/A</span> : <b className="gt-val">{fmt(t.value, Math.abs(t.value!) < 20 ? 3 : 2)}{t.unit ?? ""}</b>}
       {na ? <span className="gt-chg small muted">{t.note ?? "UNAVAILABLE"}</span>
@@ -185,6 +196,7 @@ export function GlobalStrip({ tabs = true }: { tabs?: boolean }) {
   const { data } = usePoll<any>("/api/context/markets", 15000);
   const { data: bd } = usePoll<any>("/api/board/markets", 30000);
   const india = useIndia();
+  const ex = useExStates();
   const rows: any[] = data?.markets ?? [];
   const y = (sym: string): Tile => {
     const r = rows.find((x) => x.symbol === sym);
@@ -199,10 +211,17 @@ export function GlobalStrip({ tabs = true }: { tabs?: boolean }) {
   };
   let tiles: Tile[] = [];
   if (tab === "Indices") {
-    const glob = Object.keys(IDX_TZ).filter((s) => s !== "^NDX").map(y);
-    const ordered = [...glob.map((t) => ({ ...t, off: utcOffsetMin(t.tz!) })), ...india.map((t) => ({ ...t, tz: "Asia/Kolkata", off: utcOffsetMin("Asia/Kolkata") }))]
-      .sort((a, b) => a.off - b.off);
-    tiles = ordered;
+    // Manoj (7 Dec): each tile is one market, east to west: exchange code and local time on top, the index below.
+    const byCode: Record<string, Tile[]> = {
+      SYD: [y("^AXJO")], TYO: [y("^N225")], SEL: [y("^KS11")], SHA: [y("000001.SS")], HKG: [y("^HSI")], SGP: [y("^STI")],
+      GIFT: [{ key: "gift", name: "GIFT NIFTY", value: null, src: "", note: "no permitted source" }],
+      IST: india, FRA: [y("^GDAXI")], PAR: [y("^FCHI")], LON: [y("^FTSE")],
+      NY: [y("^DJI"), y("^GSPC"), y("^IXIC")], CHI: [{ ...y("ES=F"), name: "S&P 500 FUT" }],
+    };
+    tiles = [...EXCHANGES].sort((a, b) => utcOffsetMin(b.tz, ex.now) - utcOffsetMin(a.tz, ex.now)).flatMap((e) => {
+      const st = ex.of(e);
+      return (byCode[e.code] ?? []).map((t) => ({ ...t, clock: { code: e.code, time: st.local, state: st.state, title: `${hoursText(e, ex.now)} ${st.label ?? ""}` } }));
+    });
   } else if (tab === "Futures") tiles = ["ES=F", "NQ=F", "YM=F", "^VIX"].map(y);
   else if (tab === "Currencies") tiles = [dh(bd?.fx, "USDINR", "USDINR FUT"), y("INR=X"), y("DX-Y.NYB"), y("EURUSD=X"), y("JPY=X"), dh(bd?.fx, "EURINR", "EURINR FUT")];
   else if (tab === "Commodities") tiles = [dh(bd?.mcx, "GOLD", "MCX GOLD"), dh(bd?.mcx, "CRUDEOIL", "MCX CRUDE"), dh(bd?.mcx, "SILVER", "MCX SILVER"), y("GC=F"), y("BZ=F"), y("CL=F"), y("SI=F"), y("NG=F")];
@@ -215,7 +234,7 @@ export function GlobalStrip({ tabs = true }: { tabs?: boolean }) {
     <Card title="Global markets" right={<Badge kind="warn">CONTEXT ONLY</Badge>} className="gstrip-card">
       {tabs && <div className="seg sm gtabs" role="tablist">{TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t}</button>)}</div>}
       {!data ? <Empty>Loading…</Empty> : <div className="gstrip">{tiles.map((t) => <StripTile key={t.key} t={t} />)}</div>}
-      <p className="small muted">{tab === "Indices" ? "India from DhanHQ. Exchange times are on the Market clocks panel. " : ""}
+      <p className="small muted">{tab === "Indices" ? "Markets run east to west: each tile shows the exchange, its local time and state, then the index. India from DhanHQ; NSE state from the app's session engine, other exchanges regular hours only (their holidays are not loaded). " : ""}
         Change is against the previous close. Yahoo Finance is delayed and for personal information only; DhanHQ futures are the nearest contract. Never used by the regime, strategy or risk engines.</p>
     </Card>
   );
@@ -336,7 +355,7 @@ export function IndiaIndexRow() {
   return <Card title="Indian indices" right={<Badge kind="info">DhanHQ</Badge>}><div className="gstrip">{all.map((t) => <StripTile key={t.key} t={t} />)}</div></Card>;
 }
 
-/** Top of the Executive Overview: global markets, market clocks and the event radar side by side. */
+/** Top of the Executive Overview: global markets (with each exchange's clock) and the event radar below. */
 export function GlobalTop() {
-  return <div className="gtop"><GlobalStrip /><MarketClocks compact /><EventRadar limit={6} compact /></div>;
+  return <div className="gtop"><GlobalStrip /><EventRadar limit={6} compact /></div>;
 }
