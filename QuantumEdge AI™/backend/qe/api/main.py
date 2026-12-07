@@ -257,6 +257,7 @@ class Runner:
         first_ts = wall0 = None
         epoch = self.ctl.get("epoch", 0)
         n = 0
+        yielded = time.monotonic()
         try:
             for ts, kind, item in events:
                 n += 1
@@ -271,10 +272,13 @@ class Runner:
                 if c.get("epoch", 0) != epoch:             # speed changed, paused or jumped: re-anchor the clock
                     epoch, first_ts = c.get("epoch", 0), None
                 speed = 0.0 if c.get("target_ms") is not None else float(c.get("speed", speed) or 0)
-                if (p.catching_up or c.get("target_ms") is not None) and n % 150 == 0:
-                    # Catch-up replays hundreds of thousands of morning records as fast as it can. Pause briefly
-                    # so page requests waiting for the lock get a turn; otherwise the UI sits on "Loading".
-                    time.sleep(0.002)
+                if (p.catching_up or c.get("target_ms") is not None or speed <= 0) and time.monotonic() - yielded > 0.05:
+                    # Catch-up, jumps and Max speed replay records as fast as they can. Python's lock is not fair:
+                    # without a pause the replay re-takes it at once and page requests waiting for it never get a
+                    # turn, so panels sit on "Loading" (catch-up 5 Dec; Max-speed replay 7 Dec). Pause at least
+                    # 20 times a second so every waiting request gets the lock.
+                    time.sleep(0.003)
+                    yielded = time.monotonic()
                 if self.stop_flag.is_set():
                     break
                 if kind == "catchup":           # live mode started mid-session: replaying the morning
@@ -313,6 +317,8 @@ class Runner:
             with self.lock:
                 p.end_of_session()
             self.info["state"] = "STOPPED" if self.stop_flag.is_set() else "FINISHED"
+            if self.info["state"] == "FINISHED" and isinstance(self.info.get("label"), str):
+                self.info["label"] = self.info["label"].replace("replaying to its end at Max speed.", "replayed to its end.")
             if self.info.get("replay_day") and self.info["state"] == "FINISHED" and not self.info.get("auto"):
                 try:
                     _export_replay_analysis()
@@ -456,7 +462,7 @@ def _start_day(day: str, speed: float = 0, auto: bool = False, history_first: bo
             runner.info["day_source"] = "INDEX_HISTORY"
     shown = date.fromisoformat(day).strftime("%a %d %b %Y")
     runner.info["label"] = (f"{'Market closed: last market day' if auto else 'Replay of'} {shown} from {what}"
-                            + (", replayed to its end." if not speed else f", at {speed:g}x."))
+                            + (", replaying to its end at Max speed." if not speed else f", at {speed:g}x."))
     runner.info["replay_day"] = day
     runner.info["fidelity"] = replay_calendar.fidelity_of(runner.info.get("day_source"))
     runner.info["last_available"] = auto
@@ -2455,7 +2461,8 @@ def oracle_hz_start(body: HorizonsIn) -> dict:
 
 @app.get("/api/oracle_research/horizons")
 def oracle_hz_list() -> dict:
-    from ..p06_oracle.horizons import BUILD_ORDER, RESEARCH_RANGE, _lgbm
+    import importlib.util
+    from ..p06_oracle.horizons import BUILD_ORDER, RESEARCH_RANGE
     runs = []
     if HZ_ROOT.exists():
         for d in sorted(HZ_ROOT.iterdir(), reverse=True)[:20]:
@@ -2480,7 +2487,10 @@ def oracle_hz_list() -> dict:
             runs.append(row)
     return {"runs": runs, "build_order": [f"{h}M" for h in BUILD_ORDER],
             "research_range_pct": {f"{h}M": v for h, v in RESEARCH_RANGE.items()},
-            "lightgbm": "installed" if _lgbm() else "NOT INSTALLED (awaiting approval)", "decision_use": False}
+            # find_spec only looks for the package: importing LightGBM (and scikit-learn for its OpenMP DLL) on a
+            # page poll took over 20 s on Manoj's PC while a replay ran (7 Dec 2026). Training imports it as before.
+            "lightgbm": "installed" if importlib.util.find_spec("lightgbm") else "NOT INSTALLED (awaiting approval)",
+            "decision_use": False}
 
 
 @app.get("/api/oracle_research/registry")

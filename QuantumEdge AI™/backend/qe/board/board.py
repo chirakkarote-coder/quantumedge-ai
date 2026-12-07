@@ -5,6 +5,7 @@ import gzip
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,11 @@ UNAVAILABLE_NOTE = ("No segment data in this session. During market hours the ap
 
 
 BOARD_TAIL_BYTES = 48 * 1024 * 1024
+# Most time one page request spends reading the recording (7 Dec 2026: a Max-speed replay of a 2.2 GB day made the
+# first board read parse millions of lines while holding the lock; the ribbon and board requests queued behind it,
+# used up the browser's connections, and the journal and commentary sat on "Loading"). The rest is read by the next
+# requests, so the board catches up over a few polls instead of blocking.
+ADVANCE_BUDGET_S = 0.4
 
 
 class Board:
@@ -35,6 +41,9 @@ class Board:
         self._meta_mtime = 0.0
         self.idx: dict[str, str] = {}          # index name -> key, from universe.json
         self.lock = threading.RLock()          # held while reading the file and while building a view
+        self._reading = threading.Lock()       # one reader at a time; others skip reading
+        self._gz = None                        # open .gz reader (seeking a gzip file means decompressing again)
+        self._pending: bytes | None = None     # a .gz line read past the replay clock, used on the next call
 
     # ---------------------------------------------------------------- reading
     def _load_meta(self) -> None:
@@ -54,63 +63,84 @@ class Board:
             except (OSError, ValueError, KeyError, TypeError):
                 pass
 
-    def advance(self, now_ms: int | None = None) -> None:
-        with self.lock:
-            self._advance(now_ms)
+    def advance(self, now_ms: int | None = None, budget_s: float | None = ADVANCE_BUDGET_S) -> None:
+        """Read new records up to now_ms, for at most budget_s seconds (None: to the end). When another request
+        is already reading, return at once: the views show what has been read so far."""
+        if not self._reading.acquire(blocking=False):
+            return
+        try:
+            with self.lock:
+                self._advance(now_ms, budget_s)
+        finally:
+            self._reading.release()
 
-    def _advance(self, now_ms: int | None) -> None:
+    def _advance(self, now_ms: int | None, budget_s: float | None = None) -> None:
         self._load_meta()
         plain, gz = self.dir / "observations.jsonl", self.dir / "observations.jsonl.gz"
         if plain.exists():
-            fh = open(plain, "rb")
+            with open(plain, "rb") as fh:
+                self._read(fh, plain, now_ms, budget_s)
         elif gz.exists():
-            fh = gzip.open(gz, "rb")
-        else:
-            return
-        with fh:
-            if self.offset == 0 and now_ms is None and plain.exists():
-                # Opened mid-session on a large file: the board shows latest quotes only, so start near
-                # the end instead of parsing the whole morning (that made the first page load take minutes).
-                size = plain.stat().st_size
-                if size > BOARD_TAIL_BYTES:
-                    # Previous close / previous OI arrive once per instrument when the recorder subscribes,
-                    # so they sit in the skipped part: pick just those lines up first (a substring check).
-                    stop = size - BOARD_TAIL_BYTES
-                    for line in fh:
-                        if fh.tell() > stop:
-                            break
-                        if b'"prev_close"' in line or b'"prev_oi"' in line:
-                            try:
-                                rec = json.loads(line)
-                            except ValueError:
-                                continue
-                            cur = self.latest.setdefault(f"{rec.get('segment')}:{rec.get('security_id')}", {})
-                            for f in ("prev_close", "prev_oi"):
-                                if rec.get(f) is not None:
-                                    cur[f] = rec[f]
-                    fh.seek(size - BOARD_TAIL_BYTES)
-                    fh.readline()                 # skip to the start of a whole line
-                    self.offset = fh.tell()
+            if self._gz is None:
+                self._gz = gzip.open(gz, "rb")
+                self._gz.seek(self.offset)
+            self._read(self._gz, None, now_ms, budget_s)
+
+    def _read(self, fh, plain: Path | None, now_ms: int | None, budget_s: float | None) -> None:
+        deadline = None if budget_s is None else time.monotonic() + budget_s
+        n = 0
+        if self.offset == 0 and now_ms is None and plain is not None:
+            # Opened mid-session on a large file: the board shows latest quotes only, so start near
+            # the end instead of parsing the whole morning (that made the first page load take minutes).
+            size = plain.stat().st_size
+            if size > BOARD_TAIL_BYTES:
+                # Previous close / previous OI arrive once per instrument when the recorder subscribes,
+                # so they sit in the skipped part: pick just those lines up first (a substring check).
+                stop = size - BOARD_TAIL_BYTES
+                for line in fh:
+                    if fh.tell() > stop:
+                        break
+                    if b'"prev_close"' in line or b'"prev_oi"' in line:
+                        try:
+                            rec = json.loads(line)
+                        except ValueError:
+                            continue
+                        cur = self.latest.setdefault(f"{rec.get('segment')}:{rec.get('security_id')}", {})
+                        for f in ("prev_close", "prev_oi"):
+                            if rec.get(f) is not None:
+                                cur[f] = rec[f]
+                fh.seek(size - BOARD_TAIL_BYTES)
+                fh.readline()                 # skip to the start of a whole line
+                self.offset = fh.tell()
+        if plain is not None:
             fh.seek(self.offset)
-            while True:
+        while True:
+            n += 1
+            if deadline is not None and n % 2000 == 0 and time.monotonic() > deadline:
+                break             # the next request reads on from here
+            if self._pending is not None:
+                line, self._pending = self._pending, None
+            else:
                 line = fh.readline()
-                if not line or not line.endswith(b"\n"):
-                    break             # end of file, or a line the recorder is still writing
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    self.offset += len(line)
-                    continue
-                if now_ms is not None and int(rec.get("receive_ms") or 0) > now_ms:
-                    break
+            if not line or not line.endswith(b"\n"):
+                break             # end of file, or a line the recorder is still writing
+            try:
+                rec = json.loads(line)
+            except ValueError:
                 self.offset += len(line)
-                k = f"{rec.get('segment')}:{rec.get('security_id')}"
-                cur = self.latest.setdefault(k, {})
-                for f in _FIELDS:
-                    v = rec.get(f)
-                    if v is not None:
-                        cur[f] = v
-                cur["t"] = rec.get("receive_ms")
+                continue
+            if now_ms is not None and int(rec.get("receive_ms") or 0) > now_ms:
+                if plain is None:
+                    self._pending = line      # a .gz reader cannot cheaply step back
+                break
+            self.offset += len(line)
+            k = f"{rec.get('segment')}:{rec.get('security_id')}"
+            cur = self.latest.setdefault(k, {})
+            for f in _FIELDS:
+                v = rec.get(f)
+                if v is not None:
+                    cur[f] = v
+            cur["t"] = rec.get("receive_ms")
 
     # ---------------------------------------------------------------- helpers
     def has_segments(self) -> bool:

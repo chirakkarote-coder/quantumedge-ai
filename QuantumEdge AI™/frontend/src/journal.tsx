@@ -75,9 +75,9 @@ function TradeDetail({ tr }: { tr: any }) {
 }
 
 export function TradeJournal() {
-  const { data: j } = usePoll<any>("/api/journal", 5000);
+  const { data: j, error } = usePoll<any>("/api/journal", 5000);
   const [open, setOpen] = useState<string | null>(null);
-  if (!j) return <Card title="Trading journal"><Empty>Loading…</Empty></Card>;
+  if (!j) return <Card title="Trading journal"><Empty>{error ? `Journal unavailable: ${error}` : "Loading…"}</Empty></Card>;
   const trades: any[] = j.trades ?? [];
   const sel = trades.find((x) => x.trade_id === open) ?? trades[trades.length - 1];
   const tot = j.totals ?? {};

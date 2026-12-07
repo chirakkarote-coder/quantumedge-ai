@@ -249,3 +249,32 @@ def test_tail_start_still_finds_previous_close(tmp_path, monkeypatch):
     b.advance()
     q = b._quote("NSE_EQ:2885")
     assert q["prev_close"] == 1500.0 and q["ltp"] == 1709.0
+
+
+def test_board_read_is_time_boxed_and_never_blocks_a_request(tmp_path):
+    """7 Dec 2026: a Max-speed replay of a 2.2 GB day made one board read parse millions of lines while other
+    requests waited, which filled the browser's connections and left the journal on "Loading"."""
+    import gzip
+    import time as _t
+    d = tmp_path / "big"
+    d.mkdir()
+    lines = "".join(json.dumps({"segment": "NSE_EQ", "security_id": f"S{i % 50}", "ltp": float(i), "receive_ms": i})
+                    + "\n" for i in range(60_000))
+    for name, write in (("observations.jsonl", lambda p: p.write_text(lines)),
+                        ("observations.jsonl.gz", lambda p: p.write_bytes(gzip.compress(lines.encode())))):
+        for f in d.glob("observations*"):
+            f.unlink()
+        write(d / name)
+        b = B.Board(d)
+        b.advance(now_ms=10**9, budget_s=0.0)       # reads one batch, then leaves the rest for the next request
+        assert 0 < b.offset < len(lines), name
+        b._reading.acquire()                         # another request is reading: return at once, no waiting
+        t0 = _t.monotonic()
+        b.advance(now_ms=10**9)
+        assert _t.monotonic() - t0 < 0.05
+        b._reading.release()
+        b.advance(now_ms=30_000, budget_s=None)      # stops at the replay clock ...
+        assert b.latest["NSE_EQ:S0"]["ltp"] == 30_000.0
+        assert max(v["t"] for v in b.latest.values()) == 30_000
+        b.advance(now_ms=None, budget_s=None)        # ... and reads on from there to the end
+        assert max(v["t"] for v in b.latest.values()) == 59_999, name
