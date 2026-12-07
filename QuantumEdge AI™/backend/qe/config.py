@@ -27,6 +27,9 @@ def load_dotenv(path: Path = APP_ROOT / ".env") -> None:
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
+from .datalib.install_carry import carry_over as _carry_over  # noqa: E402
+
+CARRY_NOTES = _carry_over(APP_ROOT)   # new build in a new folder: bring .env and data along (7 Dec 2026)
 load_dotenv()
 
 

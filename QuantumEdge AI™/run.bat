@@ -193,7 +193,7 @@ if errorlevel 1 (
   goto :fail
 )
 echo.
-echo  DhanHQ recorder starting. Data goes to %APP%data\sessions
+echo  DhanHQ recorder starting. Data goes to the app's data folder ^(data\sessions, or ..\QuantumEdge-data\sessions for a zip build^)
 echo  Keep this window open until 15:50 IST (F&O trades to 15:45 from 7 Dec). Ctrl+C stops early and still saves.
 echo.
 "%RPY%" "%APP%tools\record.py" %ARGS%

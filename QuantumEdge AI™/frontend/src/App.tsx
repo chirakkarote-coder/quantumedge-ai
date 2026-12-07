@@ -26,7 +26,7 @@ import { CorrelationPanel, EventRadar, GlobalFlow, GlobalStrip, GlobalTop, India
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
-import { DataLibrary, LiveCard, LiveStrip } from "./datalib";
+import { DataFreshness, DataLibrary, LiveCard, LiveStrip } from "./datalib";
 import { ReplayBar, ReplayPage } from "./replay";
 import { ReplayTradeAnalysis } from "./replay_analysis";
 import { ChartWindowToggle } from "./charts";
@@ -185,7 +185,7 @@ const NAV: Section[] = [
     { name: "User Management", view: () => <UserManagement /> },
     { name: "Data Library", view: () => <DataLibrary /> },
     { name: "Broker Integration", view: (c) => <DhanHQ st={c.st} admin /> },
-    { name: "DhanHQ Administration", view: (c) => stack(<LiveCard />, <DhanHQ st={c.st} />) },
+    { name: "DhanHQ Administration", view: (c) => stack(<LiveCard />, <DataFreshness />, <DhanHQ st={c.st} />) },
     { name: "Context Data Sources", view: () => <ContextSources /> },
     { name: "Market Session", view: () => stack(<ScheduleVersions />, <div className="grid two"><HolidayCalendar /><SourceRegister /></div>) },
     { name: "API Management", view: () => <ApiList /> },
@@ -194,6 +194,7 @@ const NAV: Section[] = [
   { id: "system", n: "15", icon: "🖥", name: "System Health & Governance", items: [
     { name: "Data Quality Workspace", view: (c) => <DataQualityWorkspace go={c.go} /> },
     { name: "Metric verification", view: () => <div className="g12"><VerificationPanel /></div>, split: false },
+    { name: "Data Freshness", view: () => <DataFreshness /> },
     { name: "System Health", view: () => <SystemHealth /> },
     { name: "Data Governance", view: () => <MarketWs sub="Data quality" /> },
     { name: "Operational Logs", view: () => <LogsPage /> },

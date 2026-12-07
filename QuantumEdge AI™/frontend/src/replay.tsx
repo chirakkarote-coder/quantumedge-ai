@@ -93,7 +93,9 @@ export function ReplayBar({ go }: { go?: Go }) {
   if (!s.active) return null;
   return (
     <div className="livestrip rp-bar" role="status">
-      <b>⏯ Replay {dayTxt(s.day, { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</b>
+      {s.auto
+        ? <b title="Every figure, chart, signal and paper trade on screen is from this day. At the market open the app follows today's live DhanHQ data and starts the day fresh.">📅 Last market day {dayTxt(s.day, { weekday: "short", day: "2-digit", month: "short", year: "numeric" })} · shown until today's live data starts</b>
+        : <b>⏯ Replay {dayTxt(s.day, { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</b>}
       <FidelityBadge f={s.fidelity} />
       <span className="mono">{hm(s.clock_ms)} IST</span>
       <span className="rp-mini"><span style={{ width: `${(s.progress ?? 0) * 100}%` }} /></span>

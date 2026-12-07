@@ -2,7 +2,7 @@
 
 The recorder lives in the `recorder` folder next to this app (shipped in the
 zip). It reads DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN from the app's .env, writes
-sessions to <app>/data/sessions, and never places orders. It also subscribes
+sessions to the app's data folder (<app>/data, or ../QuantumEdge-data for a zip build), and never places orders. It also subscribes
 the extra display-only indices in extra_indices.py (set QE_EXTRA_INDICES=0 to skip)
 and the display-only segments in extra_segments.py: NIFTY 50 stocks, ETFs, MCX
 futures, monthly index options and stock options (set QE_EXTRA_SEGMENTS=0 to skip).
@@ -17,7 +17,11 @@ if not (SRC / "qe_recorder").is_dir():
     sys.exit(f"Recorder not found at {SRC}. Extract the full QuantumEdge AI zip (it contains the recorder folder).")
 sys.path.insert(0, str(SRC))
 os.chdir(APP)                                   # the recorder reads .env from the current folder
-os.environ.setdefault("QE_DATA_DIR", str(APP / "data"))
+# Same data folder as the app: <app>/data when it holds sessions, else for a zip build (QuantumEdge-AI-*
+# folder) the shared <parent>/QuantumEdge-data that each new build keeps using (7 Dec 2026).
+_shared = APP.parent / "QuantumEdge-data"
+os.environ.setdefault("QE_DATA_DIR", str(APP / "data" if (APP / "data" / "sessions").is_dir() or not APP.name.startswith("QuantumEdge-AI")
+                                         else _shared))
 # DhanHQ sends last-trade time as a real UTC epoch on this account: with the recorder's IST
 # wall-clock reading every trade time came out 5 h 30 m early (measured 4 Dec 2026).
 os.environ.setdefault("QE_LTT_IST_WALLCLOCK", "false")

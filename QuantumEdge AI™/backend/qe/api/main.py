@@ -53,14 +53,17 @@ FRONTEND_DIST = APP_ROOT / "frontend" / "dist"
 
 
 def _data_dir() -> Path:
-    """Where recorded sessions live: QE_DATA_DIR, else the first existing of
-    <app>/data, <app>/../data, <app>/../recorder/data."""
+    """Where recorded sessions live: QE_DATA_DIR, else the first with a sessions folder of
+    <app>/data, <app>/../QuantumEdge-data, <app>/../data, <app>/../recorder/data."""
     if env("QE_DATA_DIR"):
         return Path(env("QE_DATA_DIR"))
-    for c in (APP_ROOT / "data", APP_ROOT.parent / "data", APP_ROOT.parent / "recorder" / "data"):
+    from ..datalib import install_carry
+    shared = install_carry.shared_data(APP_ROOT)
+    for c in (APP_ROOT / "data", shared, APP_ROOT.parent / "data", APP_ROOT.parent / "recorder" / "data"):
         if (c / "sessions").is_dir():
             return c
-    return APP_ROOT / "data"
+    # A zip build (QuantumEdge-AI-* folder) keeps its data beside the builds, so the next build finds it.
+    return shared if install_carry.is_build_folder(APP_ROOT) else APP_ROOT / "data"
 
 
 DATA_DIR = _data_dir()
@@ -2225,7 +2228,7 @@ def replay_state() -> dict:
     day = info.get("replay_day")
     out: dict[str, Any] = {"pending": dict(_replay_pending) if _replay_pending else None,
                            "active": info.get("mode") == "replay" and bool(day), "state": info.get("state"),
-                           "label": info.get("label"), "mode": info.get("mode")}
+                           "label": info.get("label"), "mode": info.get("mode"), "auto": bool(info.get("auto"))}
     if not out["active"]:
         return out
     p = runner.platform
@@ -2520,7 +2523,9 @@ live_supervisor = LiveSupervisor(APP_ROOT, DATA_DIR, ENV_FILE, lambda: runner.in
 @app.get("/api/live_status")
 def live_status_ep() -> dict:
     """Why the app is or is not on real-time DhanHQ data, and the recorder it runs."""
-    return {**live_supervisor.status(), "run": {k: runner.info.get(k) for k in ("mode", "state", "label", "auto")}}
+    from ..config import CARRY_NOTES
+    return {**live_supervisor.status(), "run": {k: runner.info.get(k) for k in ("mode", "state", "label", "auto")},
+            "data_dir": str(DATA_DIR), "install_notes": CARRY_NOTES}
 
 
 @app.post("/api/live/recorder/start", dependencies=[Depends(_local_only)])
@@ -2608,3 +2613,75 @@ if FRONTEND_DIST.is_dir():
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(FRONTEND_DIST / "index.html")
+
+
+@app.get("/api/freshness")
+def freshness_ep() -> dict:
+    """How current each data source is that the screens use (7 Dec 2026: "ensure the latest info is used").
+    One row per source: what it feeds, when it last updated, how old that is, and OK / STALE / OLD DAY / OFF."""
+    from ..datalib.market_hours import IST, is_trading_day
+    now = time.time()
+    now_ist = datetime.now(IST)
+    today = now_ist.date().isoformat()
+    session_open = is_trading_day(now_ist.date()) and (9, 15) <= (now_ist.hour, now_ist.minute) < (15, 30)
+    info = runner.info
+    mode = info.get("mode")
+    live = mode == "live" and info.get("state") in ("RUNNING", "WAITING")
+    rows: list[dict[str, Any]] = []
+
+    def add(source: str, feeds: str, ms: int | None, limit_s: float | None, note: str = "", status: str | None = None) -> None:
+        age = round(now - ms / 1000, 1) if ms else None
+        if status is None:
+            if ms is None:
+                status = "NO DATA"
+            elif datetime.fromtimestamp(ms / 1000, IST).date().isoformat() != today and session_open:
+                status = "OLD DAY"
+            elif limit_s is not None and session_open and age is not None and age > limit_s:
+                status = "STALE"
+            else:
+                status = "OK"
+        rows.append({"source": source, "feeds": feeds, "last_ms": ms, "last_ist": ist_iso(ms) if ms else None,
+                     "age_s": age, "status": status, "note": note})
+
+    day_shown = info.get("replay_day") or (today if live else None)
+    screens = ("LIVE (today)" if live else f"{'last market day' if info.get('auto') else 'replay'} {day_shown}" if mode == "replay"
+               else (mode or "nothing").upper())
+    f = feed()
+    add("Screens (engine session)", "every chart, signal, strategy, ORACLE and paper trade", f.get("last_data_ms"),
+        60 if live else None, screens + (f" · catching up {f.get('catchup_pct')}%" if f.get("catching_up") else ""),
+        status=("OK" if live and not f.get("catching_up") else "CATCHING UP" if live else "OLD DAY" if session_open else "OK"))
+    p = runner.platform
+    if p is not None:
+        with runner.lock:
+            h = p.cvmd.health(p.now_ms)
+            chains = dict(p.cvmd.chains)
+        for u in p.underlyings:
+            age = (h.get(u) or {}).get("age_ms")
+            add(f"{u} index ticks", "charts, indicators, regime, features",
+                int(p.now_ms - age) if age is not None and p.now_ms else None, 30 if live else None,
+                ", ".join((h.get(u) or {}).get("reasons") or []))
+            cs = [c for (uu, _e), c in chains.items() if uu == u]
+            last = max((c.captured_ms for c in cs), default=None)
+            add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", last, 120 if live else None,
+                f"{len(cs)} expiries" if cs else "")
+    q = dhan_quotes.cache or {}
+    add("DhanHQ REST quotes", "India tiles (NIFTY, BANK NIFTY, SENSEX, VIX)", q.get("fetched_ms") if q.get("status") == "OK" else q.get("saved_ms"),
+        180, q.get("message") or q.get("status") or "not fetched yet", status=None if q.get("status") in ("OK", "SAVED") else ("OFF" if q else "NO DATA"))
+    ctx = context.markets_view()
+    ym = [r.get("received_ms") for r in ctx.get("markets", []) if r.get("received_ms")]
+    add("Yahoo Finance (global markets)", "timezone dashboard, futures, currencies, commodities (context only)",
+        max(ym) if ym else None, 600, f"{len(ym)} of {len(ctx.get('markets', []))} symbols", status=None if ym else "NO DATA")
+    try:
+        hk = history_keeper.status()
+        lasts = [x.get("last") for x in hk.get("files", []) if x.get("last")]
+        last = max(lasts) if lasts else None
+        rows.append({"source": "Rolling 1-minute history (DhanHQ)", "feeds": "last-market-day view, backtests, ORACLE training",
+                     "last_ms": None, "last_ist": last, "age_s": None, "note": "updated after each close (15:45 IST)",
+                     "status": "OK" if last else "NO DATA"})
+    except Exception:  # noqa: BLE001
+        pass
+    worst = next((s for s in ("OLD DAY", "STALE", "CATCHING UP", "NO DATA") if any(r["status"] == s for r in rows)), "OK")
+    return {"now_ist": ist_iso(int(now * 1000)), "session_open": session_open, "screens": screens, "overall": worst, "rows": rows,
+            "rule": "During market hours every engine source must be from today: OLD DAY means the screens still show an earlier "
+                    "day (live data not followed yet); STALE means no update within the limit shown. Outside market hours "
+                    "the last market day is shown until the next open."}
