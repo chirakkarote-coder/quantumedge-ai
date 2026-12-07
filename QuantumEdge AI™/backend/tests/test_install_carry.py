@@ -41,3 +41,9 @@ def test_other_folder_names_untouched(tmp_path):
     _build(tmp_path, "QuantumEdge-AI-a", env="A=1\n", sessions=True)
     dev = _build(tmp_path, "QuantumEdge AI™")
     assert ic.carry_over(dev) == [] and not (dev / ".env").exists()
+
+
+def test_falls_back_to_previous_data_when_the_move_is_not_possible(tmp_path):
+    old = _build(tmp_path, "QuantumEdge-AI-a", sessions=True)
+    new = _build(tmp_path, "QuantumEdge-AI-b")
+    assert ic.previous_data(new) == old / "data"

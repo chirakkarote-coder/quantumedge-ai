@@ -59,7 +59,8 @@ def _data_dir() -> Path:
         return Path(env("QE_DATA_DIR"))
     from ..datalib import install_carry
     shared = install_carry.shared_data(APP_ROOT)
-    for c in (APP_ROOT / "data", shared, APP_ROOT.parent / "data", APP_ROOT.parent / "recorder" / "data"):
+    prev = install_carry.previous_data(APP_ROOT) if install_carry.is_build_folder(APP_ROOT) else None
+    for c in (APP_ROOT / "data", shared, *([prev] if prev else []), APP_ROOT.parent / "data", APP_ROOT.parent / "recorder" / "data"):
         if (c / "sessions").is_dir():
             return c
     # A zip build (QuantumEdge-AI-* folder) keeps its data beside the builds, so the next build finds it.

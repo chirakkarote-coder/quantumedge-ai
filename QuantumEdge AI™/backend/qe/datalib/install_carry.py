@@ -68,3 +68,13 @@ def carry_over(app_root: Path) -> list[str]:
                                 "close the old app and recorder, then start this one again")
                 break
     return done
+
+
+def previous_data(app_root: Path) -> Path | None:
+    """The newest earlier build's data folder that holds sessions (used when the move above could not
+    happen, e.g. its recorder is still writing: the new app then follows that recorder instead of
+    starting a second one)."""
+    for s in _siblings(Path(app_root)):
+        if (s / "data" / "sessions").is_dir():
+            return s / "data"
+    return None
