@@ -134,8 +134,43 @@ class BacktestJobs:
         self.data_dir = data_dir
         self.jobs: dict[str, dict[str, Any]] = {}
         self.lock = threading.Lock()
+        self._load()
 
-    def start(self, sessions: list[str], sims: list[dict]) -> dict[str, Any]:
+    # Finished backtests are kept on disk (data/research/backtests) so the Research Lab still has them after a
+    # restart or a new build (7 Dec 2026: Research Lab showed N/A because no backtest survived a restart).
+    def _dir(self) -> Path:
+        return Path(self.data_dir) / "research" / "backtests"
+
+    def _save(self, job: dict) -> None:
+        import json
+        try:
+            self._dir().mkdir(parents=True, exist_ok=True)
+            keep = {k: v for k, v in job.items() if not k.startswith("_")}
+            (self._dir() / f"{job['id']}.json").write_text(json.dumps(keep, default=str), encoding="utf-8")
+            olds = sorted(self._dir().glob("*.json"), key=lambda f: f.stat().st_mtime)[:-MAX_JOBS]
+            for f in olds:
+                f.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _load(self) -> None:
+        import json
+        try:
+            files = sorted(self._dir().glob("*.json"), key=lambda f: f.stat().st_mtime)[-MAX_JOBS:]
+        except OSError:
+            return
+        for f in files:
+            try:
+                j = json.loads(f.read_text(encoding="utf-8"))
+                j["_stop"] = False
+                self.jobs[j["id"]] = j
+            except (OSError, ValueError, KeyError):
+                continue
+
+    def running(self) -> dict[str, Any] | None:
+        return next((j for j in self.jobs.values() if j.get("state") == "RUNNING"), None)
+
+    def start(self, sessions: list[str], sims: list[dict], auto: bool = False) -> dict[str, Any]:
         root = self.data_dir / "sessions"
         for s in sessions:
             if "/" in s or "\\" in s or ".." in s or not (root / s).is_dir():
@@ -147,7 +182,7 @@ class BacktestJobs:
             raise ValueError("pick at least one recorded session or simulated day")
         jid = uuid.uuid4().hex[:10]
         job = {"id": jid, "state": "RUNNING", "started": time.time(), "sessions": sessions, "sims": sims,
-               "done": 0, "total": len(sessions) + len(sims), "runs": [], "error": None, "_stop": False}
+               "done": 0, "total": len(sessions) + len(sims), "runs": [], "error": None, "_stop": False, "auto": auto}
         with self.lock:
             self.jobs[jid] = job
             for old in sorted(self.jobs, key=lambda k: self.jobs[k]["started"])[:-MAX_JOBS]:
@@ -202,6 +237,8 @@ class BacktestJobs:
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)
         job["finished"] = time.time()
+        if job["state"] == "FINISHED":
+            self._save(job)
 
     def stop(self, jid: str) -> None:
         if jid in self.jobs:
@@ -233,7 +270,8 @@ class BacktestJobs:
         return self.public(j, full) if j else None
 
     def list(self) -> list[dict[str, Any]]:
-        return [{"id": j["id"], "state": j["state"], "started": j["started"], "done": j["done"], "total": j["total"]}
+        return [{"id": j["id"], "state": j["state"], "started": j["started"], "done": j["done"], "total": j["total"],
+                 "auto": bool(j.get("auto"))}
                 for j in sorted(self.jobs.values(), key=lambda j: -j["started"])]
 
     def trades(self) -> list[dict]:

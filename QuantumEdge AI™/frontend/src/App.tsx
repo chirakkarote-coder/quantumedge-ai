@@ -27,6 +27,7 @@ import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { DataFreshness, DataLibrary, LiveCard, LiveStrip } from "./datalib";
+import { TradeJournal } from "./journal";
 import { ReplayBar, ReplayPage } from "./replay";
 import { ReplayTradeAnalysis } from "./replay_analysis";
 import { ChartWindowToggle } from "./charts";
@@ -111,6 +112,7 @@ const NAV: Section[] = [
   ] },
   { id: "trading", n: "06", icon: "💹", name: "Trading", items: [
     { name: "Paper Trading Workspace", view: (c) => <PaperTradingWorkspace focus={c.focus} go={c.go} /> },
+    { name: "Trading Journal", view: () => <TradeJournal />, split: false },
     { name: "Execution Overview", view: (c) => <ExecutionOverview st={c.st} /> },
     { name: "Order Management", view: (c) => <ExecutionWs sub="Orders" st={c.st} /> },
     { name: "AI Entry", view: (c) => <ExecutionWs sub="Decisions" dtype="ENTRY" st={c.st} /> },

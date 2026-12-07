@@ -564,12 +564,15 @@ async def lifespan(_app: FastAPI):
     if (env("QE_HISTORY_AUTO", "1") or "1") != "0":
         history_keeper.start()   # rolling 1-month DhanHQ 1-minute history, updated after each close
     threading.Thread(target=_session_loop, args=(_session_stop,), name="market-session", daemon=True).start()
+    if (env("QE_AUTO_BACKTEST", "1") or "1") != "0":
+        threading.Thread(target=_auto_backtest_loop, args=(_auto_bt_stop,), name="auto-backtest", daemon=True).start()
     if (env("QE_ORACLE_WEEKLY", "1") or "1") != "0":
         threading.Thread(target=_learning_loop, args=(_learning_stop,), name="oracle-weekly", daemon=True).start()
     yield
     _session_stop.set()
     _learning_stop.set()
     _lastday_stop.set()
+    _auto_bt_stop.set()
     history_keeper.stop()
     live_supervisor.stop()
     csv_exporter.stop()
@@ -832,7 +835,14 @@ def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
 
     def last_bt():
         done = [j for j in backtests.jobs.values() if j.get("state") == "FINISHED"]
-        return backtests.public(max(done, key=lambda j: j["started"])) if done else None
+        if done:
+            return backtests.public(max(done, key=lambda j: j["started"]))
+        r = backtests.running()
+        n_days = len(_research_days())
+        return {"_none": (f"Research backtest running: {r['done']} of {r['total']} days" if r else
+                          f"No backtest yet. One runs by itself after the close (15:50 IST) over the newest {min(n_days, AUTO_BT_DAYS)} "
+                          f"real days on disk, or start one in Strategy Research" if n_days else
+                          "No real market day on disk yet to backtest; the first recorded or history day makes one possible")}
     if runner.platform is None:
         return {"scope": scope, "underlying": u, "items": [kpis._na(k, k, "No session running") for k in keys]}
     with runner.lock:
@@ -1048,6 +1058,53 @@ backtests = bt.BacktestJobs(DATA_DIR)
 class BacktestIn(BaseModel):
     sessions: list[str] = []
     sims: list[dict] = []
+
+
+AUTO_BT_DAYS = int(env("QE_AUTO_BACKTEST_DAYS", "10") or "10")
+_auto_bt_stop = threading.Event()
+
+
+def _research_days(n: int = AUTO_BT_DAYS) -> list[str]:
+    """The newest n real market days on disk as session folders: the DhanHQ recording of a day when there is
+    one, else the day built from DhanHQ history (<day>_DAY). Oldest first."""
+    from ..datalib import index_day
+    root = DATA_DIR / "sessions"
+    rec = _recorded_sessions()
+    days = dict(rec)
+    if root.is_dir():
+        for d in root.iterdir():
+            if d.is_dir() and d.name.endswith(index_day.SUFFIX) and d.name[:10] not in days and (d / "universe.json").exists():
+                days[d.name[:10]] = d.name
+    return [days[k] for k in sorted(days)[-n:]]
+
+
+def _auto_backtest_once() -> dict | None:
+    """Outside market hours, keep a research backtest of the newest real days up to date (Research Lab KPIs)."""
+    from ..datalib.market_hours import IST, is_trading_day
+    n = datetime.now(IST)
+    if is_trading_day(n.date()) and (9, 0) <= (n.hour, n.minute) < (15, 50):
+        return None                                   # never compete with the live session for CPU
+    if backtests.running():
+        return None
+    days = _research_days()
+    if not days:
+        return None
+    done = [j for j in backtests.jobs.values() if j.get("state") == "FINISHED"]
+    if any(sorted(j.get("sessions") or []) == sorted(days) and not j.get("sims") for j in done):
+        return None
+    return backtests.start(days, [], auto=True)
+
+
+def _auto_backtest_loop(stop: threading.Event) -> None:
+    if stop.wait(120):                                 # let the app settle first
+        return
+    while True:
+        try:
+            _auto_backtest_once()
+        except Exception:  # noqa: BLE001
+            logging.getLogger("qe.api").exception("auto backtest")
+        if stop.wait(600):
+            return
 
 
 @app.post("/api/backtest")
@@ -2686,3 +2743,78 @@ def freshness_ep() -> dict:
             "rule": "During market hours every engine source must be from today: OLD DAY means the screens still show an earlier "
                     "day (live data not followed yet); STALE means no update within the limit shown. Outside market hours "
                     "the last market day is shown until the next open."}
+
+
+@app.get("/api/journal")
+def journal_ep() -> dict:
+    """Trading journal (7 Dec 2026): every paper trade of the running session with entry and exit times and prices,
+    stop, target, each ratchet step, gross P&L, costs and net P&L, and the 10-second marks for its chart."""
+    with runner.lock:
+        p = runner.p()
+        rat: dict[str, list[dict]] = {}
+        for e in p.bus.latest("qe.ratchet.event.v1", 100_000):
+            pl = e["payload"]
+            rat.setdefault(pl["trade_id"], []).append(pl)
+        rows = []
+        for t in p.trades.values():
+            pos = t.position
+            if pos is None:
+                continue
+            rec = t.record or {}
+            fills = p.ledger.for_trade(t.trade_id)
+            ent = [f for f in fills if f["purpose"] == "ENTRY"]
+            ext = [f for f in fills if f["purpose"] == "EXIT"]
+            qty = pos.legs[0]["qty"] if pos.legs else 0
+            sign = {"BUY": 1, "SELL": -1}
+
+            def per_unit(fs: list[dict]) -> float | None:
+                if not fs:
+                    return None
+                by: dict[str, list[dict]] = {}
+                for f in fs:
+                    by.setdefault(f["instrument_id"], []).append(f)
+                v = 0.0
+                for iid, xs in by.items():
+                    q = sum(x["qty"] for x in xs)
+                    avg = sum(x["price"] * x["qty"] for x in xs) / q if q else 0.0
+                    leg = next((l for l in pos.legs if l["instrument_id"] == iid), None)
+                    side = (leg or {}).get("side") or xs[0]["side"]
+                    v += sign.get(side, 1) * avg       # value of the position per unit, as the entry_value is defined
+                return round(v, 2)
+
+            costs = (rec.get("costs") or {})
+            steps = [{"t": ist_iso(r["ts_ms"]), "ms": r["ts_ms"], "from": r["from_state"], "to": r["to_state"],
+                      "stop_from": r["previous_stop"], "stop_to": r["new_stop"], "value": r["reference_value"],
+                      "locked_pnl": round((r["new_stop"] - pos.entry_value) * qty, 2), "reason": r["reason"]}
+                     for r in sorted(rat.get(t.trade_id, []), key=lambda r: r["ts_ms"])]
+            c = t.candidate
+            rows.append({
+                "trade_id": t.trade_id, "underlying": pos.underlying, "status": t.status,
+                "strategy": f"{pos.strategy_id} · {pos.engine_id}",
+                "legs": [f"{l['side']} {l['instrument_id'].replace('NSE_OPT_', '')} × {l['qty']}" for l in pos.legs],
+                "qty": qty, "entry_trigger": rec.get("entry_trigger"),
+                "entry_ms": ent[0]["fill_ms"] if ent else pos.opened_ms, "entry_ist": ist_iso(ent[0]["fill_ms"] if ent else pos.opened_ms),
+                "exit_ms": rec.get("closed_ms") or (ext[-1]["fill_ms"] if ext else None),
+                "exit_ist": ist_iso(rec.get("closed_ms") or ext[-1]["fill_ms"]) if (rec.get("closed_ms") or ext) else None,
+                "held_min": rec.get("held_min"),
+                "entry_value": round(pos.entry_value, 2), "exit_value": per_unit(ext),
+                "initial_stop": round(pos.initial_stop, 2), "final_stop": round(pos.stop, 2), "target": round(pos.target, 2),
+                "R": round(pos.R, 2), "last_value": pos.last_value,
+                "gross_pnl": rec.get("gross_pnl"), "costs": costs.get("total") if isinstance(costs, dict) else None,
+                "cost_detail": costs if isinstance(costs, dict) else None, "net_pnl": rec.get("net_pnl"),
+                "open_pnl": round((pos.last_value - pos.entry_value) * qty, 2) if t.status in ("OPEN", "EXITING") and pos.last_value is not None else None,
+                "exit_reason": pos.exit_reason, "exit_label": pos.exit_label, "ratchet_final": pos.ratchet,
+                "mfe": round(pos.mfe, 2), "mae": round(pos.mae, 2),
+                "ratchet_steps": steps,
+                "marks": [{"t": m["t"], "value": m["value"], "stop": round(m["stop"], 2), "target": m.get("target")} for m in pos.marks],
+                "score": getattr(c, "score", None),
+            })
+        rows.sort(key=lambda r: r["entry_ms"] or 0)
+        closed = [r for r in rows if r["net_pnl"] is not None]
+        tot = {"trades": len(rows), "closed": len(closed), "wins": sum(1 for r in closed if r["net_pnl"] > 0),
+               "gross": round(sum(r["gross_pnl"] or 0 for r in closed), 2), "costs": round(sum(r["costs"] or 0 for r in closed), 2),
+               "net": round(sum(r["net_pnl"] for r in closed), 2)}
+        return {"session": runner.info.get("label"), "mode": runner.info.get("mode"), "day": runner.info.get("replay_day"),
+                "totals": tot, "trades": rows, "decision_use": False,
+                "note": "Paper trades only. Values are per unit of the position (premium, net of legs); P&L is in rupees for the "
+                        "filled quantity. Locked P&L = (ratchet stop − entry) × quantity, before costs."}

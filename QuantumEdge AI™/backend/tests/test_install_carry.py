@@ -47,3 +47,14 @@ def test_falls_back_to_previous_data_when_the_move_is_not_possible(tmp_path):
     old = _build(tmp_path, "QuantumEdge-AI-a", sessions=True)
     new = _build(tmp_path, "QuantumEdge-AI-b")
     assert ic.previous_data(new) == old / "data"
+
+
+def test_finished_backtests_survive_a_restart(tmp_path):
+    from qe.research.backtest import BacktestJobs
+    b = BacktestJobs(tmp_path)
+    job = {"id": "abc", "state": "FINISHED", "started": 1.0, "sessions": ["2026-12-07_114142"], "sims": [], "done": 1,
+           "total": 1, "runs": [], "error": None, "_stop": False, "auto": True}
+    b._save(job)
+    again = BacktestJobs(tmp_path)
+    assert again.jobs["abc"]["state"] == "FINISHED" and again.jobs["abc"]["auto"] is True
+    assert again.list()[0]["auto"] is True and again.running() is None

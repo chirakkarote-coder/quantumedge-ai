@@ -857,3 +857,5 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .gf-score { flex: 1 1 120px; border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; border: 1px solid var(--line); }
 .gf-score b { font-size: 20px; font-variant-numeric: tabular-nums; }
 .gf-score.net { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
+/* 7 Dec: trading journal */
+.jr-detail h4 { margin: 12px 0 4px; }

@@ -553,14 +553,61 @@ class KpiContext:
 
     def _btk(self, key: str, label: str, f: Callable[[dict], tuple[str, str]]) -> dict[str, Any]:
         j = self._bt()
-        if not j:
-            return _na(key, label, "No finished backtest yet", "NOT COMPUTED", drill="strategy:Backtesting")
+        if not j or j.get("_none"):
+            return _na(key, label, (j or {}).get("_none") or "No finished backtest yet", "NOT COMPUTED", drill="strategy:Backtesting")
         s = ((j.get("summary") or {}).get("analytics") or {}).get("portfolio") or {}
         if not s.get("closed_trades"):
-            return _na(key, label, f"Backtest {j['id']} closed no trades", "NOT COMPUTED", drill="strategy:Backtesting")
+            st = self._study(j)
+            if st is None:
+                return _na(key, label, f"Backtest {j['id']} ({j.get('total', '?')} days): the engine took no trade and the "
+                           "strategy study found no testable trade either", "NOT COMPUTED", drill="strategy:Backtesting")
+            if key == "bt_dd":
+                return _na(key, label, "The engine took no trade in the backtest; drawdown needs a trade sequence "
+                           "(the strategy-study totals are per strategy)", "NOT COMPUTED", drill="strategy:Backtesting")
+            v, tone = f(st)
+            return _k(key, label, v, status="ESTIMATED", tone=tone,
+                      sub=f"strategy study · {st['days']} days · engine 0 trades", drill="strategy:Backtesting",
+                      hint=f"The engine took no trade in backtest {j['id']}, so this pools the strategy study: every enabled "
+                           f"strategy's possible trades in its own regimes on {self.u} (research only, before the engine's "
+                           "other gates; ESTIMATED where spreads were modelled). Not evidence of an edge under 30 trades.")
         v, tone = f(s)
-        return _k(key, label, v, status="DERIVED", tone=tone, sub=f"backtest {j['id']}", drill="strategy:Backtesting",
+        return _k(key, label, v, status="DERIVED", tone=tone, sub=f"{'auto ' if j.get('auto') else ''}backtest {j['id']} · {j.get('total', '?')} days", drill="strategy:Backtesting",
                   hint="Last finished backtest (ESTIMATED where spreads were modelled).")
+
+    def _study(self, j: dict) -> dict[str, Any] | None:
+        """Pool of the strategy study (each strategy in its eligible regimes) for this underlying."""
+        ss = ((j.get("summary") or {}).get("strategy_study") or {})
+        n = wins = 0
+        tot = gain = loss = 0.0
+        for st in ss.get("strategies") or []:
+            if not st.get("testable") or st.get("variant"):
+                continue
+            for un in st.get("units") or []:
+                if un.get("underlying") != self.u:
+                    continue
+                e = un.get("eligible") or {}
+                k = int(e.get("n") or 0)
+                if not k:
+                    continue
+                n += k
+                wins += round(k * (e.get("win_pct") or 0) / 100)
+                t = float(e.get("total") or 0)
+                tot += t
+                pf = e.get("profit_factor")
+                # profit factor = gains / losses; rebuild both from total and PF where possible
+                if pf is None:
+                    gain += max(t, 0.0)
+                elif pf > 0 and pf != 1:
+                    lo = t / (pf - 1)
+                    gain += pf * lo
+                    loss += lo
+                elif pf == 0:
+                    loss += -t
+        if not n:
+            return None
+        return {"closed_trades": n, "sample": "OK" if n >= 30 else "INSUFFICIENT_SAMPLE", "win_rate": wins / n,
+                "profit_factor": (gain / loss) if loss > 0 else None, "expectancy": tot / n, "max_drawdown": 0.0,
+                "days": len(ss.get("days") or [])}
 
     def k_bt_n(self) -> dict[str, Any]:
         return self._btk("bt_n", "Sample size", lambda s: (str(s["closed_trades"]), "" if s["sample"] == "OK" else "warn"))
