@@ -191,8 +191,9 @@ function useIndia(): Tile[] {
   return [one("NIFTY", "NIFTY 50"), one("BANKNIFTY", "BANK NIFTY"), one("SENSEX", "SENSEX"), one("INDIAVIX", "INDIA VIX")];
 }
 
-export function GlobalStrip({ tabs = true }: { tabs?: boolean }) {
-  const [tab, setTab] = useState<Tab>("Indices");
+export function GlobalStrip({ tabs = true, noIndices = false }: { tabs?: boolean; noIndices?: boolean }) {
+  const [tab, setTab] = useState<Tab>(noIndices ? "Futures" : "Indices");
+  const shownTabs = noIndices ? TABS.filter((t) => t !== "Indices") : TABS;
   const { data } = usePoll<any>("/api/context/markets", 15000);
   const { data: bd } = usePoll<any>("/api/board/markets", 30000);
   const india = useIndia();
@@ -231,8 +232,8 @@ export function GlobalStrip({ tabs = true }: { tabs?: boolean }) {
     tiles = [y("^TNX"), ...fy, { key: "inbond", name: "INDIA 10Y", value: null, src: "", note: "no permitted source (not a DhanHQ segment)" }];
   } else tiles = [y("BTC-USD")];
   return (
-    <Card title="Global markets" right={<Badge kind="warn">CONTEXT ONLY</Badge>} className="gstrip-card">
-      {tabs && <div className="seg sm gtabs" role="tablist">{TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t}</button>)}</div>}
+    <Card title={noIndices ? "Global futures, currencies, commodities, bonds and crypto" : "Global markets"} right={<Badge kind="warn">CONTEXT ONLY</Badge>} className="gstrip-card">
+      {tabs && <div className="seg sm gtabs" role="tablist">{shownTabs.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t}</button>)}</div>}
       {!data ? <Empty>Loading…</Empty> : <div className="gstrip">{tiles.map((t) => <StripTile key={t.key} t={t} />)}</div>}
       <p className="small muted">{tab === "Indices" ? "Markets run east to west: each tile shows the exchange, its local time and state, then the index. India from DhanHQ; NSE state from the app's session engine, other exchanges regular hours only (their holidays are not loaded). " : ""}
         Change is against the previous close. Yahoo Finance is delayed and for personal information only; DhanHQ futures are the nearest contract. Never used by the regime, strategy or risk engines.</p>
@@ -355,7 +356,126 @@ export function IndiaIndexRow() {
   return <Card title="Indian indices" right={<Badge kind="info">DhanHQ</Badge>}><div className="gstrip">{all.map((t) => <StripTile key={t.key} t={t} />)}</div></Card>;
 }
 
-/** Top of the Executive Overview: global markets (with each exchange's clock) and the event radar below. */
+/* ---------- Global market timezone dashboard (Manoj, 7 Dec) ----------
+ * One panel, WEST to EAST: Americas | Europe | India (centre) | Asia | Oceania. Each column is one exchange:
+ * city, local time and state on top, its indices below. Layer 3 is a regional influence score.
+ * Display only: never used by the regime, strategy or risk engines. */
+type FlowRow = Tile & { inScore: boolean };
+type Region = { name: string; sub: string; codes: string[]; home?: boolean };
+const REGIONS: Region[] = [
+  { name: "Americas", sub: "past influence", codes: ["NY"] },
+  { name: "Europe", sub: "past influence", codes: ["LON", "FRA", "PAR"] },
+  { name: "India", sub: "current focus", codes: ["GIFT", "IST"], home: true },
+  { name: "Asia", sub: "next influence", codes: ["SHA", "HKG", "SGP", "TYO", "SEL"] },
+  { name: "Oceania", sub: "next influence", codes: ["SYD"] },
+];
+/** Influence score: average % change of the region's equity indices x 50, capped at +/-100. */
+export const SCORE_K = 50;
+export const influence = (pcts: number[]) => pcts.length ? Math.max(-100, Math.min(100, Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length * SCORE_K))) : null;
+export const tone5 = (score: number | null) => score == null ? "na" : score >= 50 ? "s-bull" : score >= 15 ? "bull" : score > -15 ? "neutral" : score > -50 ? "bear" : "s-bear";
+const TONE_TEXT: Record<string, string> = { "s-bull": "Strong bull", bull: "Bull", neutral: "Neutral", bear: "Bear", "s-bear": "Strong bear", na: "No data" };
+
+export function GlobalFlow() {
+  const ex = useExStates();
+  const { data } = usePoll<any>("/api/context/markets", 15000);
+  const { data: bd } = usePoll<any>("/api/board/markets", 30000);
+  const { data: ix } = usePoll<any>("/api/indices", 5000);
+  const { data: q } = usePoll<any>("/api/dhan/quotes", 60000);
+  const india = useIndia();
+  const rows: any[] = data?.markets ?? [];
+  const y = (sym: string, name: string, inScore = true): FlowRow => {
+    const r = rows.find((x) => x.symbol === sym);
+    return { key: sym, name, value: r?.value ?? null, chg: r?.change_pct ?? null, unit: sym === "^TNX" ? "%" : "", spark: r?.spark, inScore,
+             src: `Yahoo Finance · ${r?.stated_delay ?? "delay not stated"}`, note: r?.value == null ? (r?.reason ?? (data ? "not in this feed yet" : "loading")) : undefined };
+  };
+  const na = (key: string, name: string, note: string): FlowRow => ({ key, name, value: null, src: "", note, inScore: false });
+  const dhIdx = (k: string, label: string): FlowRow => {
+    const r = (ix?.rows ?? []).find((x: any) => x.name === k);
+    const x = q?.rows?.[k];
+    if (r?.status === "OK") return { key: k, name: label, value: r.ltp, chg: r.change_pct, src: "DhanHQ live feed", home: true, inScore: true };
+    if (x?.last != null) return { key: k, name: label, value: x.last, chg: x.change_pct, src: "DhanHQ quote", home: true, inScore: true };
+    return { key: k, name: label, value: null, src: "DhanHQ", note: r?.reason ?? "not fetched", home: true, inScore: false };
+  };
+  const fx = (bd?.fx ?? []).find((x: any) => x.symbol === "USDINR");
+  const [nifty, bank, sensex, ivix] = india;
+  const byCode: Record<string, FlowRow[]> = {
+    NY: [y("^GSPC", "S&P 500"), y("^IXIC", "NASDAQ"), y("^DJI", "DOW"), y("^RUT", "RUSSELL 2000"), y("^VIX", "VIX", false), y("^TNX", "US 10Y", false)],
+    LON: [y("^FTSE", "FTSE 100")],
+    FRA: [y("^GDAXI", "DAX"), y("^STOXX50E", "EURO STOXX 50")],
+    PAR: [y("^FCHI", "CAC 40")],
+    GIFT: [na("gift", "GIFT NIFTY", "no permitted source (NSE IX is not a DhanHQ segment)")],
+    IST: [{ ...nifty, inScore: nifty.value != null }, { ...bank, inScore: bank.value != null }, dhIdx("FINNIFTY", "FIN NIFTY"), dhIdx("MIDCPNIFTY", "MIDCAP NIFTY"),
+          { ...sensex, inScore: sensex.value != null }, { ...ivix, inScore: false },
+          fx?.ltp != null ? { key: "usdinr", name: "USDINR FUT", value: fx.ltp, chg: fx.change_pct ?? null, src: `DhanHQ ${fx.contract ?? "USDINR"} (nearest future)`, home: true, inScore: false }
+                          : na("usdinr", "USDINR FUT", bd?.available === false ? "DhanHQ currency segment not in this session" : "not in this session"),
+          na("in10y", "INDIA 10Y", "no permitted source (not a DhanHQ segment)")],
+    SHA: [y("000001.SS", "SHANGHAI")], HKG: [y("^HSI", "HANG SENG")], SGP: [y("^STI", "STI")],
+    TYO: [y("^N225", "NIKKEI 225")], SEL: [y("^KS11", "KOSPI")], SYD: [y("^AXJO", "ASX 200")],
+  };
+  const exBy = Object.fromEntries(EXCHANGES.map((e) => [e.code, e]));
+  const regionScore = (codes: string[]) => {
+    const p = codes.flatMap((c) => byCode[c] ?? []).filter((r) => r.inScore && r.chg != null).map((r) => r.chg as number);
+    return { score: influence(p), n: p.length };
+  };
+  const scores = [
+    { name: "US", ...regionScore(["NY"]) },
+    { name: "Europe", ...regionScore(["LON", "FRA", "PAR"]) },
+    { name: "India", ...regionScore(["IST"]) },
+    { name: "Asia", ...regionScore(["SHA", "HKG", "SGP", "TYO", "SEL", "SYD"]) },
+  ];
+  const have = scores.filter((s) => s.score != null).map((s) => s.score as number);
+  const net = have.length ? Math.round(have.reduce((a, b) => a + b, 0) / have.length) : null;
+  const rowTone = (r: FlowRow) => r.value == null ? "na" : !r.inScore || r.chg == null ? "neutral" : tone5(influence([r.chg]));
+  return (
+    <Card title="Global market timezone dashboard" right={<Badge kind="warn">CONTEXT ONLY</Badge>} className="gflow-card">
+      <div className="gf-dir small muted"><span>◀ WEST · past influence</span><b>GLOBAL MARKET FLOW</b><span>future influence · EAST ▶</span></div>
+      <div className="gf-ribbon">
+        {REGIONS.map((rg) => (
+          <section key={rg.name} className={`gf-region ${rg.home ? "home" : ""}`} style={{ flexGrow: rg.codes.length + (rg.home ? 0.3 : 0) + (rg.codes.length === 1 ? 0.15 : 0) }}>
+            <header><b>{rg.name}</b><span className="muted">{rg.sub}</span></header>
+            <div className="gf-cols">
+              {rg.codes.map((c) => {
+                const e = exBy[c];
+                const st = ex.of(e);
+                return (
+                  <div key={c} className={`gf-col ${stKind(st.state)} ${c === "IST" ? "ist" : ""}`} title={`${hoursText(e, ex.now)} ${st.label ?? ""}`}>
+                    <div className="gf-head">
+                      <span className="gf-city">{e.city.toUpperCase()}</span>
+                      <span className="gf-time"><b>{st.local}</b> <span className={`gt-st ${stKind(st.state)}`}>{st.state}</span></span>
+                      <span className="gf-next small muted">{st.label}</span>
+                    </div>
+                    {(byCode[c] ?? []).map((r) => (
+                      <div key={r.key} className={`gf-row t-${rowTone(r)}`} title={`${r.name} · ${r.src}${r.note ? "\n" + r.note : ""}${r.inScore ? "" : "\nNot in the influence score"}`}>
+                        <span className="gf-name">{r.name}</span>
+                        {r.value == null ? <span className="gf-val muted small">N/A</span>
+                          : <span className="gf-val">{fmt(r.value, Math.abs(r.value) < 20 ? 3 : 2)}{r.unit ?? ""}</span>}
+                        <span className="gf-chg">{r.value == null ? <span className="muted">{r.note ?? "UNAVAILABLE"}</span> : r.chg == null ? "—" : `${r.chg >= 0 ? "▲ +" : "▼ "}${fmt(r.chg, 2)}%`}</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+      <div className="gf-scores">
+        <span className="gf-st-title small"><b>Influence score</b><br /><span className="muted">UNCALIBRATED</span></span>
+        {[...scores, { name: "Global net", score: net, n: have.length }].map((s) => (
+          <div key={s.name} className={`gf-score t-${tone5(s.score)} ${s.name === "Global net" ? "net" : ""}`}
+               title={s.name === "Global net" ? "Average of the regional scores that have data" : `${s.n} equity indices with a change today`}>
+            <span className="small">{s.name}</span>
+            <b>{s.score == null ? "—" : `${s.score > 0 ? "+" : ""}${s.score}`}</b>
+            <span className="small">{TONE_TEXT[tone5(s.score)]}</span>
+          </div>
+        ))}
+      </div>
+      <p className="small muted">Score = average % change of the region's equity indices × {SCORE_K}, capped at ±100 (Asia includes Sydney; VIX, yields, USDINR and GIFT NIFTY are not scored). Colours: ≥ +50 strong bull, ≥ +15 bull, between neutral, ≤ −15 bear, ≤ −50 strong bear. UNCALIBRATED and CONTEXT ONLY: never used by the regime, strategy or risk engines. India from DhanHQ; others Yahoo Finance (delayed, personal information only). Local times from your browser's time-zone database; NSE state from the app's session engine, other exchanges regular hours only (their holidays are not loaded).</p>
+    </Card>
+  );
+}
+
+/** Top of the Executive Overview: the global market timezone dashboard and the event radar below. */
 export function GlobalTop() {
-  return <div className="gtop"><GlobalStrip /><EventRadar limit={6} compact /></div>;
+  return <div className="gtop"><GlobalFlow /><EventRadar limit={6} compact /></div>;
 }
