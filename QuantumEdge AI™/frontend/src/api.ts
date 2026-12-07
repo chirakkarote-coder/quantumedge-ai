@@ -59,6 +59,10 @@ export function usePoll<T = any>(path: string, ms = 2000): { data: T | null; err
         if (alive.current) { setData(d); setError(null); }
       } catch (e: any) {
         if (alive.current) setError(String(e.message || e));
+        // After a failure try again within 10 s, not after the panel's normal interval (10 min for the calendar):
+        // otherwise one timed-out request left the panel on "Loading" for that long (7 Dec 2026).
+        if (alive.current) t = window.setTimeout(tick, Math.min(ms, 10_000));
+        return;
       }
       if (alive.current) t = window.setTimeout(tick, ms);
     };
