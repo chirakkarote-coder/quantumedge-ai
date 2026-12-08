@@ -23,7 +23,8 @@ def _with(**kw):
 def test_filters_off_by_default_and_block_on():
     cfg = load_config()
     f = cfg["entry_filters"]
-    assert not f["scalp_regime_gates"] and not f["move_spent_enabled"] and not f["scalp_expiry_cutoff"]
+    assert not f["scalp_regime_gates"] and not f["move_spent_enabled"]
+    assert f["scalp_expiry_cutoff"] is True                              # on since 9 Dec 2026
     assert cfg["supervisor"]["reentry_block_enabled"] is True          # switched on by Manoj, 9 Dec 2026
     p, _ = _platform()
     p.supervisor.recent = [{"underlying": "NIFTY", "direction": 1, "ts_ms": ms(11, 28), "expiry": "x", "spot": 26100.0}]

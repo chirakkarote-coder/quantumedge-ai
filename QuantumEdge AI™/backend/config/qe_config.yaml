@@ -147,7 +147,7 @@ entry_filters:
   # With move_spent_enabled: also skip when the regime's momentum dimension reads WEAKENING. Reason FLT_MOMENTUM_WEAKENING.
   move_spent_weakening: true
   # Scalps obey session.expiry_day_entry_cutoff on the expiry day of the option they would buy. Reason SCALP_EXPIRY_DAY_CUTOFF.
-  scalp_expiry_cutoff: false
+  scalp_expiry_cutoff: true      # on since 9 Dec 2026 (7/8 Dec replays: removed the 14:05 expiry-day scalp loss)
 
 execution:
   fill_model_version: fill-1.0.0
@@ -159,7 +159,9 @@ execution:
 ratchet:
   # 8 Dec 2026 (Manoj approved): activate at +0.5R (was 0.75R) and trail in steps: every further 0.25R of peak
   # gain moves the stop up to keep half of that gain. Paper only.
-  activate_r: 0.5
+  # 9 Dec 2026: activation moved back to +0.75R (stepped trail kept) after the 7/8 Dec replays showed the
+  # +0.5R start closing winners too early (8 Dec +0.93k -> +8.3k, 7 Dec -0.17k -> +2.6k). Set 0.5 to undo.
+  activate_r: 0.75
   step_r: 0.25
   step_keep_share: 0.5
   lock_r: 1.5
