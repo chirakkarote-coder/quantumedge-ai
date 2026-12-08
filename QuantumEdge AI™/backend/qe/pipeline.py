@@ -502,6 +502,8 @@ class Platform:
             why.append("SCALP_OUTSIDE_09:20-15:00")
         if any(t.candidate.underlying == u and t.status in ("ORDERED", "OPEN", "EXITING") for t in self.trades.values()):
             why.append("SUP_POSITION_OPEN_ON_UNDERLYING")
+        if d and self.supervisor.reentry_blocked(u, d, now):
+            why.append("SUP_REENTRY_BLOCK")
         ok, w = self.state.new_entries_allowed(u)
         if not ok:
             why.append(w)

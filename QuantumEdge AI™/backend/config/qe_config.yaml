@@ -125,6 +125,12 @@ risk:
 
 supervisor:
   duplicate_window_s: 300
+  # 8 Dec 2026 (Manoj approved building it; OFF until he switches it on after seeing the replays):
+  # no new entry in the same direction on the same underlying within this many minutes of the last
+  # entry, on every entry path (5-minute signal, 10-second re-check, scalps). Unlike duplicate_window_s
+  # it ignores the expiry and also covers scalps. Paper only.
+  reentry_block_enabled: false
+  reentry_block_min: 10
 
 execution:
   fill_model_version: fill-1.0.0
