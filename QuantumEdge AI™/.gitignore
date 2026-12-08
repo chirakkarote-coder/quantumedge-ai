@@ -1,0 +1,11 @@
+.env
+.venv/
+.python/
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+frontend/node_modules/
+logs/
+# frontend/dist is committed on purpose so run.bat needs no Node.js.

@@ -1,0 +1,55 @@
+# Source access register (QEA-MSH-001 section 18, a mandatory release gate). Every source the market-session and
+# institutional-activity modules could use, with its access classification (18.2). Only rows with
+# approved_for_automation: true may be fetched by code. Change a row only after you have checked the provider's
+# terms yourself; the app never upgrades a row on its own.
+#
+# Classifications: OFFICIAL_API, OFFICIAL_RSS, OFFICIAL_DOWNLOAD, MANUAL_REFERENCE, LICENSED_FEED,
+# PUBLIC_WEBPAGE, UNDOCUMENTED_ENDPOINT, RESTRICTED, UNAVAILABLE, UNVERIFIED
+
+sources:
+  NSE_HOLIDAYS:
+    name: NSE Market Timings & Holidays (circulars)
+    classification: MANUAL_REFERENCE
+    approved_for_automation: false
+    used_for: trading-holiday calendar, entered by hand into config/nse_holidays.yaml
+    note: "Read in a browser by a person; no automated collection (18.5)."
+  NSE_CIRCULARS:
+    name: Official NSE circulars (session timings)
+    classification: MANUAL_REFERENCE
+    approved_for_automation: false
+    used_for: session schedules in config/market_sessions.yaml, confirmed with the Mark verified button
+  NSE_BULK_BLOCK_REPORT:
+    name: NSE Bulk Deals / Block Deals historical report
+    classification: RESTRICTED
+    approved_for_automation: false
+    used_for: nothing yet (modules H and I)
+    note: "Public web page; NSE website terms prohibit systematic automated collection and restrict use in virtual trading or simulation. Needs written clarification or a licence before any use in this paper-trading app (18.5)."
+  NSE_LARGE_DEALS:
+    name: NSE Large Deals
+    classification: RESTRICTED
+    approved_for_automation: false
+    used_for: nothing yet (module J)
+    note: "Same terms as the bulk/block report."
+  NSE_FII_DII:
+    name: NSE FII/DII cash and participant-wise derivatives statistics
+    classification: RESTRICTED
+    approved_for_automation: false
+    used_for: nothing yet (smart money ribbon)
+    note: "Never derived from bulk/block deals (14.1)."
+  DHANHQ_API:
+    name: DhanHQ Data API
+    classification: OFFICIAL_API
+    approved_for_automation: true
+    used_for: prices, option chains, segment quotes
+    note: "Does not provide holidays, bulk/block/large deals or FII/DII flows."
+  YAHOO_CHART:
+    name: Yahoo Finance chart data (existing context feed)
+    classification: UNVERIFIED
+    approved_for_automation: true
+    used_for: global index tiles and correlations, display only (approved earlier for display)
+    note: "Display only, never a decision input."
+  IANA_TZDB:
+    name: IANA time-zone database (Python zoneinfo / tzdata)
+    classification: OFFICIAL_DOWNLOAD
+    approved_for_automation: true
+    used_for: global market clocks and daylight saving

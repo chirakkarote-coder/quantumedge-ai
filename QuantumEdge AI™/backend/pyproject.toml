@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantumedge-ai"
+version = "0.1.0"
+description = "QuantumEdge AI: intraday NIFTY/BANKNIFTY options decision platform. Paper trading only."
+requires-python = ">=3.11,<3.13"
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pydantic>=2.7,<3", "pyyaml>=6.0,<7"]
+
+[project.optional-dependencies]
+stores = ["redis>=5,<7", "psycopg[binary]>=3.2,<4"]
+dev = ["pytest>=8,<9", "httpx>=0.27,<1"]
+
+[project.scripts]
+qe = "qe.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["qe*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
