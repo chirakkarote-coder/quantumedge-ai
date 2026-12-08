@@ -69,6 +69,15 @@ regime:
   confidence_bands: {high: 0.80, moderate: 0.65, weak: 0.50}
   hysteresis_bars: 2
   hysteresis_margin: 0.15
+  # SDD decision 10 (8 Dec 2026): a new label may replace the incumbent before
+  # hysteresis_bars when its rule margin (how far its own condition clears its
+  # threshold, 0-1) beats the incumbent's by hysteresis_margin. Changes when the
+  # regime switches, so OFF by default.
+  margin_switch_enabled: false
+  # SDD decision 8 (8 Dec 2026): regime quality Q = 0 (status INDETERMINATE) also when
+  # futures volume, futures OI or both ATM option quotes are missing, not only when
+  # the DQ-04 underlying gate fails. Blocks more regimes, so OFF by default.
+  mandatory_inputs_extended: false
   direction_bands: {strong: 50, normal: 20, weak: 8}
   adx_bands: {strong: 30, moderate: 20, weak: 15}
   atr_pct_percentile: {high: 80, low: 20, abnormal: 95}

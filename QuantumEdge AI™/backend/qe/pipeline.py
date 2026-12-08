@@ -33,7 +33,7 @@ from .p00_platform.state import PlatformState
 from .p03_cvmd.service import CVMD
 from .p04_features.candles import CandleBook
 from .p04_features.features import FeatureEngine
-from .p05_regime.classifier import RegimeClassifier
+from .p05_regime.classifier import RegimeClassifier, missing_mandatory_inputs
 from .p05_regime.intelligence import RegimeIntelligence
 from .p06_oracle.oracle import Oracle
 from .p06_oracle.horizons import LiveHeads
@@ -305,8 +305,15 @@ class Platform:
         days = 1.0
         if expiries:
             days = max((date.fromisoformat(expiries[0]) - self.session_date).days, 0) + self.minutes_left() / 375
+        blocked = not g4.ok
+        if self.cfg.regime.get("mandatory_inputs_extended", False):
+            # SDD decision 8 (off by default): futures volume/OI and ATM quotes are mandatory too.
+            missing = missing_mandatory_inputs(fs)
+            if missing:
+                blocked = True
+                fs.limitations.extend(f"MANDATORY_MISSING_{m}" for m in missing)
         regime = self.regime.evaluate(fs, minutes_left=self.minutes_left(), days_to_expiry=days,
-                                      mandatory_blocked=not g4.ok, any_degraded=g4.result.value == "PASS_WITH_RESTRICTIONS")
+                                      mandatory_blocked=blocked, any_degraded=g4.result.value == "PASS_WITH_RESTRICTIONS")
         rd = regime.to_dict()
         self.latest_regime[u] = rd
         self.publish("regime", rd, "P05", und_id, corr)
