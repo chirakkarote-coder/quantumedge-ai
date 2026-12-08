@@ -65,6 +65,7 @@ class Trade:
     position: Position | None = None
     exit_order: PaperOrder | None = None
     record: dict[str, Any] = field(default_factory=dict)
+    snapshot: dict[str, Any] = field(default_factory=dict)   # journal entry snapshot (display only, not published)
 
 
 def _scale_payoff(pf: dict | None, qty: int) -> dict | None:
@@ -110,6 +111,8 @@ class Platform:
         self.scalp_paper = os.environ.get("QE_SCALP_PAPER", "1").strip() != "0"
         self.scalp_log: list[dict] = []
         self.recheck_stats = {"checks": 0, "selected": 0, "entered": 0}   # display only: any-interval chart bars
+        self.on_trade_closed = None       # host hook: save each closed paper trade to the journal (8 Dec 2026)
+        self.journal_iv_rank = None       # host hook: IV Rank from stored IV history for the entry snapshot
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
         # Regime spec v1.0: advisory only, never gates a trade. Warm start from saved REAL histories when the app sets a folder.
@@ -625,6 +628,11 @@ class Platform:
                     "snapshot_refs": {"regime_ts": c.regime_eval_ts, "forecasts": c.forecast_ids},
                     "entry_trigger": "5M_SIGNAL"}
         self.trades[trade_id] = t
+        try:   # trade journal (8 Dec 2026): what the engine knew at entry, for attribution; never affects a decision
+            from .journal_book.snapshot import entry_snapshot
+            t.snapshot = entry_snapshot(self, c, self.journal_iv_rank)
+        except Exception as e:  # noqa: BLE001
+            t.snapshot = {"error": f"{type(e).__name__}: {e}"}
         self.publish("order", order.to_dict(), "P09", c.legs[0].instrument_id, corr)
 
     def _work_orders(self) -> None:
@@ -767,6 +775,11 @@ class Platform:
         t.record["learning"] = learning_eligibility(t.record)
         self.risk.on_close(t.trade_id, rec["net_pnl"], self.now_ms)
         self.publish("reconciled", t.record, "P10", None, t.record["correlation_id"])
+        if self.on_trade_closed is not None:     # saved trade journal (set by the app; never stops the feed)
+            try:
+                self.on_trade_closed(t)
+            except Exception as e:  # noqa: BLE001
+                self.journal_errors = getattr(self, "journal_errors", [])[-9:] + [f"{type(e).__name__}: {e}"]
 
     # ---- end of session -----------------------------------------------------------
     def _ofv_call(self, fn, *a) -> None:
