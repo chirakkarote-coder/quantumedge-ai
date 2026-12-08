@@ -83,9 +83,27 @@ def test_ratchet_is_monotonic_and_follows_r_levels(cfg):
         if reason:
             break
     assert stops == sorted(stops)                            # never lowered
-    assert stops[1] == 100.5                                 # R2: entry + round-trip costs at +0.75R
-    assert stops[2] >= 105.0                                 # R3: entry + 0.5R at +1.5R
+    assert stops[0] == 90.0                                  # +0.4R: not active yet
+    assert stops[1] == 103.75                                # +0.8R: active; keeps half of the 0.75R step
+    assert stops[2] >= 107.5                                 # +1.6R: half of the 1.5R step (R3 floor 105)
     assert stops[3] >= 100 + 0.6 * 31                        # R5: 60% of peak open profit at +3R
+
+
+def test_ratchet_steps_up_with_the_position_value(cfg):
+    """8 Dec 2026: the stop moved once (at +0.84R) and then stayed while the position ran to +1.3R."""
+    em = ExitManager(cfg, lambda *_: "id")
+    t = ms(10, 0)
+    pos = _pos(t)
+    stops = []
+    for i, bid in enumerate([103, 105, 106, 107.5, 110, 112.5, 113, 111]):
+        em.evaluate(pos, {CE: obs(CE, t + i * 1000, bid=bid, ask=bid + 0.5)}, t + i * 1000, "NORMAL", None, None, False)
+        stops.append(pos.stop)
+    assert stops[:2] == [90.0, 102.5]                        # +0.5R: active, keeps half of 0.5R (above costs)
+    assert stops[2] == 102.5                                 # +0.6R: below the next 0.25R step
+    assert stops[3] == 103.75                                # +0.75R
+    assert stops[4] == 105.0                                 # +1.0R
+    assert stops[5] == 106.25                                # +1.25R
+    assert stops[6] == stops[7] == 106.25                    # no new step; a pullback never lowers it
 
 
 def test_hard_stop_exit(cfg):

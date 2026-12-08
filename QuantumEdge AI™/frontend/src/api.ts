@@ -1,9 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 
+/* A request the server never answers must not leave a panel on "Loading" for ever: identical requests share
+   one fetch (below), so a single hung fetch used to block every later poll of that endpoint (7 Dec 2026).
+   After 20 s the fetch is abandoned, the panel shows the error, and the next poll tries again. */
+const TIMEOUT_MS = 20_000;
 export async function get<T = any>(path: string): Promise<T> {
-  const r = await fetch(path);
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-  return r.json();
+  const ac = new AbortController();
+  const timer = window.setTimeout(() => ac.abort(), TIMEOUT_MS);
+  try {
+    const r = await fetch(path, { signal: ac.signal });
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+    return await r.json();
+  } catch (e: any) {
+    if (e?.name === "AbortError") throw new Error(`no answer from the app within ${TIMEOUT_MS / 1000} s (it may be busy); retrying`);
+    throw e;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export async function post<T = any>(path: string, body: unknown): Promise<T> {
@@ -46,6 +59,10 @@ export function usePoll<T = any>(path: string, ms = 2000): { data: T | null; err
         if (alive.current) { setData(d); setError(null); }
       } catch (e: any) {
         if (alive.current) setError(String(e.message || e));
+        // After a failure try again within 10 s, not after the panel's normal interval (10 min for the calendar):
+        // otherwise one timed-out request left the panel on "Loading" for that long (7 Dec 2026).
+        if (alive.current) t = window.setTimeout(tick, Math.min(ms, 10_000));
+        return;
       }
       if (alive.current) t = window.setTimeout(tick, ms);
     };

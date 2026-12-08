@@ -1,4 +1,5 @@
 import { OracleSessionFan } from "./oracle_session";
+import { ManualExitButton } from "./journal";
 import { useEffect, useState } from "react";
 import { Reg } from "./glossary";
 import { fmt, inr, istTime, post, usePoll } from "./api";
@@ -675,8 +676,8 @@ export function ExecutionWs({ sub, st, dtype }: { sub: string; st: any; dtype?: 
         ]} rows={data.fills} />
       </Card>}
       {sub === "Exits & ratchet" && <Card title="Ratchet stages R0–R7">
-        <ol className="steps one">{["R0 inactive", "R1 activated (+0.75 R)", "R2 initial protection", "R3 profit locked (+1.5 R)", "R4 profit extending", "R5 strong protection", "R6 exit triggered", "R7 closed"].map((s) => <li key={s}>{s}</li>)}</ol>
-        <p className="small muted">The stop only ever moves up (monotonic). Exit priority: emergency, hard stop, ratchet stop, thesis invalidation, regime flip, target, max hold, time square-off, session end, outage square-off.</p>
+        <ol className="steps one">{["R0 inactive", "R1 activated (+0.5 R)", "R2 initial protection, then a step up every +0.25 R keeping half the peak gain", "R3 profit locked (+1.5 R)", "R4 profit extending", "R5 strong protection", "R6 exit triggered", "R7 closed"].map((s) => <li key={s}>{s}</li>)}</ol>
+        <p className="small muted">The stop only ever moves up (monotonic). Exit priority: manual exit (button), emergency, hard stop, ratchet stop, thesis invalidation, regime flip, target, max hold, time square-off, session end, outage square-off.</p>
       </Card>}
       {sub === "Exits & ratchet" && <Card title="Exit events">
         <Table dense cols={[
@@ -708,7 +709,7 @@ export function PositionRow({ p }: { p: any }) {
     <div className="position">
       <div className="ph">
         <b>{p.underlying} {p.strategy_id}</b> {p.entry_trigger === "10S_RECHECK" && <Badge kind="warn" title="Opened by the 10-second entry re-check; not yet re-tested">10 s RE-CHECK · UNVALIDATED</Badge>} <Badge kind={p.status === "OPEN" ? "ok" : p.status === "EXITING" ? "warn" : "muted"}>{p.status}</Badge>
-        <Badge kind="info">{p.ratchet}</Badge> {p.exit_reason && <code>{p.exit_reason}</code>} {p.exit_label && <Badge kind="warn">{p.exit_label}</Badge>}
+        <Badge kind="info">{p.ratchet}</Badge> <ManualExitButton tradeId={p.trade_id} status={p.status} /> {p.exit_reason && <code>{p.exit_reason}</code>} {p.exit_label && <Badge kind="warn">{p.exit_label}</Badge>}
         <span className="muted small"> opened {istTime(p.opened_ms)} · valuation {p.valuation_state}{p.last_value_ms ? ` at ${istTime(p.last_value_ms)} IST` : ""}</span>
       </div>
       <div className="ladder" aria-label="stop and ratchet ladder">

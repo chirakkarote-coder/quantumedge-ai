@@ -8,6 +8,8 @@ a stop or raises risk.
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
@@ -315,6 +317,16 @@ class ExitManager:
         if gain_R >= rc["lock_r"] and pos.ratchet in ("R0_INACTIVE", "R1_ACTIVATED", "R2_INITIAL_PROTECTION"):
             new_state = "R3_PROFIT_LOCKED"
             new_stop = max(new_stop, pos.entry_value + rc["lock_stop_r"] * R)
+        # Stepped trail (Manoj, 8 Dec 2026: "ratchet should increase based on the position value"). Once active,
+        # every further step_r of peak gain moves the stop up to keep step_keep_share of that peak gain, so the
+        # stop follows the position up in small steps instead of waiting for +1.5R.
+        step = rc.get("step_r") or 0
+        if step > 0 and (pos.ratchet != "R0_INACTIVE" or new_state != "R0_INACTIVE"):
+            peak_R = (pos.peak_value - pos.entry_value) / R
+            stepped = math.floor(peak_R / step + 1e-9) * step
+            if stepped >= rc["activate_r"]:
+                new_stop = max(new_stop, pos.entry_value + pos.round_trip_cost_per_unit,
+                               pos.entry_value + rc.get("step_keep_share", 0.5) * stepped * R)
         if pos.ratchet in ("R3_PROFIT_LOCKED", "R4_PROFIT_EXTENDING") and gain_R > rc["lock_r"]:
             patr = self._premium_atr(pos)
             if patr is not None:
@@ -330,7 +342,8 @@ class ExitManager:
                            "position_id": pos.position_id, "trade_id": pos.trade_id,
                            "from_state": pos.ratchet, "to_state": new_state,
                            "previous_stop": round(pos.stop, 2), "new_stop": round(new_stop, 2),
-                           "reference_value": round(V, 2), "reason": f"gain {gain_R:.2f}R",
-                           "version": "ratchet-1.0.0", "ts_ms": now_ms})
+                           "reference_value": round(V, 2),
+                           "reason": f"gain {gain_R:.2f}R, peak {(pos.peak_value - pos.entry_value) / R:.2f}R",
+                           "version": "ratchet-1.1.0", "ts_ms": now_ms})
             pos.ratchet, pos.stop = new_state, new_stop
         return events

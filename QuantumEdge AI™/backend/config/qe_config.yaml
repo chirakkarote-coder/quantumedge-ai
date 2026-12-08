@@ -134,7 +134,11 @@ execution:
   slippage_ticks: 1
 
 ratchet:
-  activate_r: 0.75
+  # 8 Dec 2026 (Manoj approved): activate at +0.5R (was 0.75R) and trail in steps: every further 0.25R of peak
+  # gain moves the stop up to keep half of that gain. Paper only.
+  activate_r: 0.5
+  step_r: 0.25
+  step_keep_share: 0.5
   lock_r: 1.5
   lock_stop_r: 0.5
   strong_r: 3.0

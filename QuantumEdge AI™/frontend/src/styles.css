@@ -859,3 +859,5 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .gf-score.net { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
 /* 7 Dec: trading journal */
 .jr-detail h4 { margin: 12px 0 4px; }
+button.danger { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad); border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+button.danger:disabled { opacity: 0.6; cursor: wait; }
