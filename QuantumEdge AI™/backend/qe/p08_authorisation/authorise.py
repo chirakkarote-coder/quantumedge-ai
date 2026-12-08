@@ -278,6 +278,7 @@ class Supervisor:
                        {"candidate_id": keep.candidate_id, "risk_decision": risk_dec["decision_id"]},
                        "P08-supervisor", version=SUPERVISOR_VERSION, operating_mode="PAPER")
         self.recent.append({"underlying": keep.underlying, "direction": keep.direction, "ts_ms": now_ms,
-                            "expiry": keep.legs[0].expiry if keep.legs else None})
+                            "expiry": keep.legs[0].expiry if keep.legs else None,
+                            "spot": (keep.economics or {}).get("spot")})
         self.recent = [r for r in self.recent if now_ms - r["ts_ms"] < 3600_000]
         return rec

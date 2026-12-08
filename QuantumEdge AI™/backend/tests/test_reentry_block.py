@@ -1,4 +1,4 @@
-"""Same-direction re-entry block (8 Dec 2026): off by default; when on, no new entry in the same
+"""Same-direction re-entry block (8 Dec 2026; on since 9 Dec): when on, no new entry in the same
 direction on the same underlying within reentry_block_min minutes, on every entry path."""
 import copy
 from datetime import date
@@ -24,13 +24,15 @@ def _authorised(sup, c, t):
     sup.authorise(keep, {"decision_id": "r"}, t)
 
 
-def test_off_by_default():
+def test_on_by_default_and_off_switch_restores_old_behaviour():
     cfg = load_config()
-    assert cfg["supervisor"]["reentry_block_enabled"] is False
+    assert cfg["supervisor"]["reentry_block_enabled"] is True        # Manoj switched it on, 9 Dec 2026
     assert cfg["supervisor"]["reentry_block_min"] == 10
-    sup = Supervisor(cfg, lambda *_: "id")
+    off = copy.deepcopy(cfg)
+    off["supervisor"]["reentry_block_enabled"] = False
+    sup = Supervisor(off, lambda *_: "id")
     _authorised(sup, cand("a", "REGIME_COMMANDER", -1, 80), ms(12, 20))
-    # 5 min 10 s later: outside the 300 s duplicate window, and the block is off -> allowed (today's 12:25 case)
+    # 5 min 10 s later: outside the 300 s duplicate window, and the block is off -> allowed (8 Dec 12:25 case)
     recs, keep = sup.coordinate([cand("b", "REGIME_COMMANDER", -1, 80)], ms(12, 25) + 10_000, True, {}, {})
     assert keep is not None
 

@@ -372,6 +372,9 @@ class Platform:
         ent = self.entry.validate(keep, regime, now, now, self.risk.daily_halted())
         if not allowed:
             ent["outcome"], ent["reason_codes"] = "REJECTED", ent["reason_codes"] + [why]
+        extra = self._entry_filter_reasons(u, keep.direction, regime, fs.ctx.get("close"), fs.ctx.get("atr"), now)
+        if extra:
+            ent["outcome"], ent["reason_codes"] = "REJECTED", ent["reason_codes"] + extra
         self._decision(ent, corr)
         if ent["outcome"] != "ENTRY_VALID":
             keep.state = "REJECTED"
@@ -428,6 +431,8 @@ class Platform:
         allowed, _ = self.state.new_entries_allowed(u)
         ent = self.entry.validate(keep, regime, self.now_ms, self.now_ms, self.risk.daily_halted())
         if not allowed or ent["outcome"] != "ENTRY_VALID":
+            return
+        if self._entry_filter_reasons(u, keep.direction, regime, und.ltp, fs0.ctx.get("atr"), self.now_ms):
             return
         rsk = self.risk.approve(keep, regime, self.now_ms)
         if rsk["outcome"] not in ("APPROVED", "REDUCED"):
@@ -513,6 +518,19 @@ class Platform:
             why.append("SCALP_NO_REGIME_YET")
         if why:
             return
+        flt = self.cfg.get("entry_filters") or {}
+        if flt.get("scalp_regime_gates"):
+            if regime.status not in ("CLASSIFIED", "CLASSIFIED_WITH_LIMITATIONS"):
+                why.append("SCALP_REG_NOT_CLASSIFIED")
+            if regime.confidence < self.cfg.regime["min_confidence_gate"]:
+                why.append("SCALP_REG_CONFIDENCE")
+            if regime.regime_code == 20:
+                why.append("SCALP_REG_CHOPPY")
+        und0 = self.cvmd.latest.get(f"NSE_IDX_{u}")
+        why.extend(self._entry_filter_reasons(u, d, regime, und0.ltp if und0 and und0.ltp else s.get("entry"),
+                                              last[0].ctx.get("atr"), now))
+        if why:
+            return
         und = self.cvmd.latest.get(f"NSE_IDX_{u}")
         spot = und.ltp if und and und.ltp else s["entry"]
         fs = copy.copy(last[0])
@@ -533,6 +551,10 @@ class Platform:
             return
         self.strategy._fill_greeks(q, ctx)
         expiry_day = exp == self.session_date.isoformat()
+        if expiry_day and flt.get("scalp_expiry_cutoff") and \
+                not in_window(now, self.cfg.session["open"], self.cfg.session["expiry_day_entry_cutoff"]):
+            why.append("SCALP_EXPIRY_DAY_CUTOFF")
+            return
         act = self.strategy._activity_pct(chains.get(exp), q.strike, kind, spot, step)
         bad = self.strategy._filters(q, 1, act, expiry_day, True, ctx)
         if bad:
@@ -551,7 +573,7 @@ class Platform:
                       regime.as_of_ms, regime.regime_code, [f.forecast_id for f in last[1]],
                       legs=[Leg(q.instrument_id, "BUY", kind, q.strike, exp, q.lot_size, q.bid, q.ask, q.delta, q.iv)],
                       score=s.get("score"))
-        c.economics = {**eco, "invalidation_level": s["stop"]}
+        c.economics = {**eco, "invalidation_level": s["stop"], "spot": spot}
         c.design = {"entry_price_limit": eco["entry_ref"], "time_stop_min": 15, "scalp_setup": {
             k: s.get(k) for k in ("sid", "name", "entry", "stop", "targets", "trigger", "invalidation", "score")}}
         c.state = "ENTRY_VALID"
@@ -577,6 +599,28 @@ class Platform:
             t.record.update(entry_trigger="SCALP_TRIGGER", scalp_setup=c.design["scalp_setup"],
                             validation="UNVALIDATED (scalping setup, not yet walk-forward validated)")
             rec.update(outcome="ORDERED", trade_id=t.trade_id, lots=rsk.get("lots"))
+
+    def _entry_filter_reasons(self, u: str, direction: int, regime, spot: float | None, atr: float | None,
+                              now_ms: int) -> list[str]:
+        """Optional entry filters from config entry_filters (9 Dec 2026), applied on every entry path.
+        "Move already spent": an earlier same-direction entry on this underlying within the lookback, and the
+        index has since moved move_spent_atr x ATR further in the trade's direction; optionally also the
+        regime's momentum dimension reading WEAKENING. Paper only."""
+        flt = self.cfg.get("entry_filters") or {}
+        out: list[str] = []
+        if not flt.get("move_spent_enabled") or not direction:
+            return out
+        look = float(flt.get("move_spent_lookback_min") or 60) * 60_000
+        prev = [r for r in self.supervisor.recent if r["underlying"] == u and r["direction"] == direction
+                and 0 <= now_ms - r["ts_ms"] < look and r.get("spot")]
+        if prev and spot is not None and atr:
+            moved = (spot - prev[-1]["spot"]) * direction
+            if moved >= float(flt.get("move_spent_atr") or 1.0) * atr:
+                out.append("FLT_MOVE_SPENT")
+        if flt.get("move_spent_weakening", True) and regime is not None and \
+                (getattr(regime, "dimensions", None) or {}).get("momentum") == "WEAKENING":
+            out.append("FLT_MOMENTUM_WEAKENING")
+        return out
 
     def _ctx_stub(self, u: str) -> MarketContext:
         return MarketContext(u, self.now_ms, None, None, [], {}, {}, self.universe, self.session_date)  # type: ignore[arg-type]

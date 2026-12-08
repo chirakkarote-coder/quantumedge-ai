@@ -129,8 +129,25 @@ supervisor:
   # no new entry in the same direction on the same underlying within this many minutes of the last
   # entry, on every entry path (5-minute signal, 10-second re-check, scalps). Unlike duplicate_window_s
   # it ignores the expiry and also covers scalps. Paper only.
-  reentry_block_enabled: false
+  reentry_block_enabled: true    # Manoj switched it on, 9 Dec 2026
   reentry_block_min: 10
+
+# Extra entry filters (9 Dec 2026, Manoj asked to build and test them; each is a separate switch).
+# Paper only. A rejected entry is logged with the reason code shown.
+entry_filters:
+  # Scalps obey the main engine's regime gates: regime CLASSIFIED (with or without limitations),
+  # confidence >= regime.min_confidence_gate, and not Choppy / Whipsaw (code 20). Reasons SCALP_REG_*.
+  scalp_regime_gates: false
+  # "Move already spent": skip an entry in the same direction as an entry on the same underlying in the
+  # last move_spent_lookback_min minutes when the index has already moved move_spent_atr x ATR (5-min)
+  # in the trade's direction since that entry. Reason FLT_MOVE_SPENT. All entry paths.
+  move_spent_enabled: false
+  move_spent_atr: 1.0
+  move_spent_lookback_min: 60
+  # With move_spent_enabled: also skip when the regime's momentum dimension reads WEAKENING. Reason FLT_MOMENTUM_WEAKENING.
+  move_spent_weakening: true
+  # Scalps obey session.expiry_day_entry_cutoff on the expiry day of the option they would buy. Reason SCALP_EXPIRY_DAY_CUTOFF.
+  scalp_expiry_cutoff: false
 
 execution:
   fill_model_version: fill-1.0.0
