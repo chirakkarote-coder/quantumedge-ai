@@ -101,6 +101,8 @@ export function HeadsScoreboard() {
       <div className="osf-ctl"><b>Live ORACLE heads · today's windows</b><span className="spacer" />
         <Badge kind={status === "READY" ? "info" : "warn"}>{status === "READY" ? "NOT VALIDATED · display only" : `HEADS ${status}`}</Badge></div>
       {row("NIFTY", n)}{row("BANKNIFTY", b)}
+      {status !== "READY" && <p className="small"><b>Why no numbers:</b> {[n, b].filter((d) => d?.note).map((d) => `${d.underlying === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY"}: ${d.note}`).join(" · ") || (status === "WAITING FOR BARS" ? "the session has no 1-minute bars yet" : status)}.
+        {" "}The heads train on at least 30 past trading days of DhanHQ 1-minute index history; the app now keeps about 400 days of it (fetched after the close, about one request per 90 days), so they start forecasting once that history is on disk.</p>}
       <p className="small muted">Big number: share of today's windows where the forecast class (UP, DOWN, RANGE) was right; chance for three classes is about 33%. "band": share of closes inside P10–P90 (nominal 80%; ✓ when 70–90%). Measured on today's session only, so small samples swing a lot. This is not the walk-forward validation below and does not unlock any trading use.</p>
     </div>);
 }

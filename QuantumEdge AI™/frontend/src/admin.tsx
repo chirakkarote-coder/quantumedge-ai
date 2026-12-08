@@ -220,7 +220,7 @@ export function ResearchGovernance() {
           { k: "status", label: "Decision", r: (r) => <Badge kind={kind(r.status)}>{r.status}</Badge> },
           { k: "facts", label: "Evidence", r: facts }, { k: "note", label: "Note" }, { k: "reviewer", label: "By" },
         ]} />}
-        <p className="small muted">Saved in data/research_reviews.json with the facts of each run, because backtest results are kept in memory only.</p>
+        <p className="small muted">Saved in data/research_reviews.json with the facts of each run. Finished backtests are kept in data/research/backtests (the newest 20).</p>
       </Card>
       <AuditCard rows={data?.audit} />
     </div>

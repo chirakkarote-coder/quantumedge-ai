@@ -101,6 +101,33 @@ function FileList({ title, files, note, previewCol = "close" }: { title: string;
 
 /* ---------- fetch from DhanHQ ---------- */
 /** Type a number of days (10, 30, 100…) instead of picking dates. */
+/** 7 Dec 2026: fetch history by period: one day, the week (Mon–Fri) or month that contains a date, or a year. */
+function periodRange(kind: string, d: string, endYesterday?: boolean): [string, string] {
+  const iso = (x: Date) => x.toISOString().slice(0, 10);
+  const t = new Date(`${d}T12:00:00Z`);
+  let a = t, b = t;
+  if (kind === "week") { const wd = (t.getUTCDay() + 6) % 7; a = new Date(t.getTime() - wd * 864e5); b = new Date(a.getTime() + 4 * 864e5); }
+  else if (kind === "month") { a = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), 1, 12)); b = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0, 12)); }
+  else if (kind === "year") { a = new Date(Date.UTC(t.getUTCFullYear(), 0, 1, 12)); b = new Date(Date.UTC(t.getUTCFullYear(), 11, 31, 12)); }
+  const cap = endYesterday ? daysAgo(1) : todayIst();
+  const to = iso(b) > cap ? cap : iso(b);
+  return [iso(a) > to ? to : iso(a), to];
+}
+
+function PeriodPick({ onSet, endYesterday }: { onSet: (from: string, to: string) => void; endYesterday?: boolean }) {
+  const [kind, setKind] = useState("day");
+  const [d, setD] = useState(daysAgo(1));
+  const apply = (k = kind, x = d) => { const [a, b] = periodRange(k, x, endYesterday); onSet(a, b); };
+  return (
+    <label title="Pick a period: the day itself, its week (Monday to Friday), its calendar month or year. Dates after yesterday are cut off; weekends and holidays have no data and are skipped.">
+      By <select value={kind} onChange={(e) => { setKind(e.target.value); apply(e.target.value); }}>
+        <option value="day">day</option><option value="week">week</option><option value="month">month</option><option value="year">year</option>
+      </select> of <input type="date" value={d} max={endYesterday ? daysAgo(1) : todayIst()} onChange={(e) => { setD(e.target.value); if (e.target.value) apply(kind, e.target.value); }} />
+      <button className="chip" onClick={() => apply()}>Set dates</button>
+    </label>
+  );
+}
+
 function LastDays({ onSet, endYesterday }: { onSet: (from: string, to: string) => void; endYesterday?: boolean }) {
   const [n, setN] = useState("30");
   const apply = () => { const k = Math.max(1, Math.min(1830, Number(n) || 0)); onSet(daysAgo(k), endYesterday ? daysAgo(1) : todayIst()); };
@@ -133,7 +160,7 @@ function FetchCandles({ data, reload }: { data: any; reload: () => void }) {
       <p className="small">Selected: {!items.length ? <span className="muted">none</span> : items.map((it) => <span key={it.security_id + it.segment} className="board-chip">{it.name} <button className="link" onClick={() => setItems(items.filter((x) => x !== it))} aria-label={`Remove ${it.name}`}>✕</button></span>)}</p>
       <div className="picker">
         <label>Candle <select value={iv} onChange={(e) => setIv(e.target.value)}>{(data?.intervals ?? ["1"]).map((x: string) => <option key={x} value={x}>{x === "D" ? "Daily" : `${x} min`}</option>)}</select></label>
-        <LastDays onSet={(a, b) => { setFrom(a); setTo(b); }} />
+        <PeriodPick onSet={(a, b) => { setFrom(a); setTo(b); }} /><LastDays onSet={(a, b) => { setFrom(a); setTo(b); }} />
         <label>From <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         <label>To <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         <label><input type="checkbox" checked={oi} onChange={(e) => setOi(e.target.checked)} /> Open interest (futures)</label>
@@ -203,7 +230,7 @@ function HistoryDays({ reload }: { reload: () => void }) {
       <div className="picker">
         <label><input type="checkbox" checked={us.includes("NIFTY")} onChange={() => toggle("NIFTY")} /> NIFTY (weekly expiry)</label>
         <label><input type="checkbox" checked={us.includes("BANKNIFTY")} onChange={() => toggle("BANKNIFTY")} /> BANK NIFTY (monthly expiry)</label>
-        <LastDays endYesterday onSet={(a, b) => { setFrom(a); setTo(b); }} />
+        <PeriodPick endYesterday onSet={(a, b) => { setFrom(a); setTo(b); }} /><LastDays endYesterday onSet={(a, b) => { setFrom(a); setTo(b); }} />
         <label>From <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         <label>To <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         <button className="chip" onClick={go} disabled={!us.length}>Build days</button>
@@ -291,14 +318,16 @@ export function DataLibrary() {
 export function LiveStrip() {
   const { data: s, reload } = usePoll<any>("/api/live_status", 10000);
   const [msg, setMsg] = useState<string | null>(null);
-  if (!s || ["LIVE", "MARKET CLOSED", "DISABLED"].includes(s.state)) return null;
+  const open = ["OPEN", "PRE-OPEN"].includes(s?.market?.state);
+  if (!s || s.state === "LIVE" || s.state === "MARKET CLOSED" || (s.state === "DISABLED" && !open)) return null;
   const act = async (path: string) => { try { await post(path, {}); setMsg(null); reload(); } catch (e) { setMsg(errText(e)); } };
   const kind = ["STARTING", "WAITING"].includes(s.state) ? "info" : "warn";
   return (
     <div className={`livestrip ${kind}`} role="status">
       <b>Live DhanHQ data: {s.state}</b> · {s.reason}
+      {s.install_notes?.length > 0 && <span className="small"> · New build: {s.install_notes.join("; ")}</span>}
       {s.state === "RECORDING" && <button className="chip" onClick={() => act("/api/live/follow")}>Follow live</button>}
-      {(s.state === "FAILED" || s.state === "ERROR") && s.token && <button className="chip" onClick={() => act("/api/live/recorder/start")}>Start recorder</button>}
+      {(s.state === "FAILED" || s.state === "ERROR" || (s.state === "WAITING" && !s.recorder_running)) && s.token && <button className="chip" onClick={() => act("/api/live/recorder/start")}>Start recorder</button>}
       {msg && <span className="neg"> {msg}</span>}
     </div>
   );
@@ -328,6 +357,28 @@ export function LiveCard() {
         {s.log_tail?.length > 0 && <details><summary className="small">Recorder log ({s.log})</summary><pre className="logbox small mono">{s.log_tail.join("\n")}</pre></details>}
         <p className="small muted">From 09:00 IST on trading days, if .env has a DhanHQ token, the app starts the DhanHQ recorder (market data only, never orders) and switches the screens to LIVE. The recorder stops by itself at 15:35 and keeps recording if the app window is closed. Set QE_AUTO_LIVE=0 in .env to turn this off.</p>
       </>}
+    </Card>
+  );
+}
+
+/** 7 Dec 2026: how current every source behind the screens is (OK / STALE / OLD DAY / NO DATA). */
+export function DataFreshness() {
+  const { data: f } = usePoll<any>("/api/freshness", 5000);
+  if (!f) return <Card title="Data freshness"><Empty>Loading…</Empty></Card>;
+  const kind = (s: string) => s === "OK" ? "ok" : s === "CATCHING UP" ? "info" : s === "OFF" ? "muted" : "warn";
+  const ago = (s: number | null) => s == null ? "—" : s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+  return (
+    <Card title="Data freshness" right={<Badge kind={kind(f.overall)}>{f.overall}</Badge>}>
+      <p className="small">Screens now: <b>{f.screens}</b>{f.session_open ? " · market open" : " · market closed"}</p>
+      <Table dense cols={[
+        { k: "s", label: "Source", r: (r: any) => <b>{r.source}</b> },
+        { k: "f", label: "Feeds", r: (r: any) => <span className="small">{r.feeds}</span> },
+        { k: "l", label: "Last update (IST)", r: (r: any) => r.last_ist ? String(r.last_ist).replace("T", " ").slice(0, 19) : "—" },
+        { k: "a", label: "Age", r: (r: any) => ago(r.age_s) },
+        { k: "st", label: "Status", r: (r: any) => <Badge kind={kind(r.status)}>{r.status}</Badge> },
+        { k: "n", label: "Note", r: (r: any) => <span className="small muted">{r.note || ""}</span> },
+      ]} rows={f.rows} />
+      <p className="small muted">{f.rule}</p>
     </Card>
   );
 }

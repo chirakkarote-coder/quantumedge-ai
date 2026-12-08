@@ -24,7 +24,7 @@ export const COMMENTARY_TOPIC: Record<string, string> = {
   "Self-Learning": "learning", "Champion/Challenger": "learning", "Learning Audit": "learning",
   "Scalping Engine": "", "Chart Pattern Analysis (rule-based)": "",   // these pages carry their own commentary card
   "News Intelligence": "context", "Economic Events": "context", "Economic Calendar": "context", "Event Impact Engine": "context",
-  "Live Commentary (all)": "summary",
+  "Live Commentary (all)": "summary", "Replay Session": "summary", "Replay Trade Analysis": "strategy", "Trading Journal": "strategy", "Replay Session (any past day)": "summary",
 };
 
 /** Every other page shows the commentary of its section, so no tab is without one. */

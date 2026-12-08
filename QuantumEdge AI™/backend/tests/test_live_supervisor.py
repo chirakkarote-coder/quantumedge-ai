@@ -105,3 +105,24 @@ def test_closed_after_record_stop(tmp_path, monkeypatch):
     monkeypatch.delenv("QE_RECORD_UNTIL", raising=False)
     sup, st = make(tmp_path, monkeypatch, when=datetime(2026, 12, 7, 15, 51, tzinfo=IST))
     assert sup.tick() == "MARKET CLOSED" and not st["spawned"]
+
+
+def test_option_2_window_that_never_starts_is_replaced_by_the_app(tmp_path, monkeypatch):
+    # 7 Dec 2026: run.bat option 2's recorder window did not start, and the app waited for it all morning.
+    sup, st = make(tmp_path, monkeypatch)
+    monkeypatch.setenv("QE_AUTOSTART", "live")
+    assert sup.tick() == "WAITING" and not st["spawned"]
+    st["t"] += ls.OPTION2_GRACE_S + 1
+    assert sup.tick() == "STARTING" and st["spawned"] == ["recorder_2026-12-04.log"]
+
+
+def test_replay_picked_the_evening_before_gives_way_to_live(tmp_path, monkeypatch):
+    evening = datetime(2026, 12, 3, 21, 0, tzinfo=IST).timestamp()
+    sup, st = make(tmp_path, monkeypatch, info={"mode": "replay", "state": "FINISHED", "started_wall": evening})
+    st["rec"] = tmp_path / "data" / "sessions" / "2026-12-04_091500"
+    assert sup.tick() == "LIVE" and st["followed"] == 1
+    # ...but a replay picked during today's session is still left alone
+    today = datetime(2026, 12, 4, 9, 20, tzinfo=IST).timestamp()
+    sup, st = make(tmp_path / "b", monkeypatch, info={"mode": "replay", "state": "FINISHED", "started_wall": today})
+    st["rec"] = tmp_path / "data" / "sessions" / "2026-12-04_091500"
+    assert sup.tick() == "RECORDING" and st["followed"] == 0

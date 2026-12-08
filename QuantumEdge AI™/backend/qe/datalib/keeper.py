@@ -23,6 +23,7 @@ from .history import BASE, MAX_INTRADAY_DAYS, PACE_S, CANDLE_COLS, candle_rows, 
 from .history_session import INDEX_SID
 from .market_hours import IST, is_trading_day
 
+INDEX_MIN_DAYS = 400       # calendar days of 1-minute index history kept by default (about 270 trading days)
 DEFAULTS = {"enabled": True, "days": 30, "underlyings": ["NIFTY", "BANKNIFTY"], "backtest_days": True,
             "index_days": None}     # index 1-minute window; None = same as "days" (backtest days, ~45 requests each)
 AFTER_CLOSE = (15, 45)
@@ -139,7 +140,9 @@ class HistoryKeeper:
                        "client-id": v["DHAN_CLIENT_ID"], "access-token": v["DHAN_ACCESS_TOKEN"]}
             end = self.target_day()
             start = end - timedelta(days=s["days"] - 1)
-            istart = end - timedelta(days=(s.get("index_days") or s["days"]) - 1)
+            # ORACLE 1M-60M heads need 30+ trading days of 1-minute index history before they forecast (7 Dec 2026:
+            # with the 30-calendar-day default they never trained). Index bars are cheap (~1 request per 90 days).
+            istart = end - timedelta(days=(s.get("index_days") or max(s["days"], INDEX_MIN_DAYS)) - 1)
             notes = []
             for u in s["underlyings"]:
                 notes.append(self._update_csv(u, min(start, istart), end, headers))

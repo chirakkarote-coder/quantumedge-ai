@@ -7,6 +7,7 @@ Thresholds come from configuration and are starting values.
 from __future__ import annotations
 
 import math
+import operator
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
@@ -117,7 +118,7 @@ class CVMD:
                 r = math.log(price / prev_price)
                 hist = self.returns[obs.instrument_id]
                 if len(hist) >= 30:
-                    sd = (sum(x * x for x in hist) / len(hist)) ** 0.5
+                    sd = (sum(map(operator.mul, hist, hist)) / len(hist)) ** 0.5     # same sum, without a generator
                     if sd > 0 and abs(r) > self.cfg.cvmd["outlier_tick_vol_multiple"] * sd:
                         hist.append(r)
                         return Quality.DEGRADED, ["DQ_OUTLIER_QUARANTINE"]

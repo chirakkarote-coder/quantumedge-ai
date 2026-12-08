@@ -539,8 +539,11 @@ ul.comps b { font-weight: 600; }
 @media (max-width: 640px) { .ribbon { flex-direction: column; align-items: stretch; } .ribbon > header { flex-direction: row; width: auto; gap: 8px; align-items: center; } }
 
 /* ---------- Mirrored NIFTY | BANK NIFTY layout, hideable menu, heatmaps (4 Dec) ---------- */
-.shell.nav-hidden .body { grid-template-columns: 0 minmax(0, 1fr); }
-.shell.nav-hidden.with-copilot .body { grid-template-columns: 0 minmax(0, 1fr) 320px; }
+/* Hidden menu: the sidebar is display:none, so it takes no grid cell; a 0-wide first column would hold <main>
+   instead and leave the page blank (seen 6 Dec with "Hide menu" on). */
+.shell.nav-hidden .body { grid-template-columns: minmax(0, 1fr); }
+.shell.nav-hidden.with-copilot .body { grid-template-columns: minmax(0, 1fr) 320px; }
+@media (max-width: 1280px) { .shell.nav-hidden.with-copilot .body { grid-template-columns: minmax(0, 1fr); } }
 .shell.nav-hidden .sidebar { display: none; }
 .crumb { align-items: center; }
 .navtoggle { white-space: nowrap; }
@@ -757,3 +760,102 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .dq-heat { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 4px; margin-bottom: 8px; }
 .dq-heat .gtile { padding: 4px 6px; min-width: 0; }
 .dq-heat .gtile > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- Replay session ---- */
+.rp-bar { background: linear-gradient(90deg, rgba(108,99,255,.16), rgba(108,99,255,.04)); }
+.rp-ctl { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.rp-ctl select, .rp-ctl input, .rp-month input, .picker input[type=time] { font: inherit; padding: 4px 6px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+.rp-ctl.compact button { padding: 2px 8px; font-size: 12px; }
+.rp-ctl.compact select, .rp-ctl.compact input { padding: 2px 4px; font-size: 12px; }
+.rp-mini { display: inline-block; width: 120px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.rp-mini span { display: block; height: 100%; background: var(--accent); }
+.rp-prog { position: relative; height: 22px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); cursor: pointer; margin: 4px 0 14px; }
+.rp-prog .fill { height: 100%; border-radius: 6px; background: linear-gradient(90deg, var(--ai-primary), var(--ai-glow)); transition: width .4s; }
+.rp-prog .tick { position: absolute; top: 24px; transform: translateX(-50%); font-size: 10px; color: var(--muted); }
+.rp-prog .tick::before { content: ""; position: absolute; left: 50%; top: -24px; height: 22px; border-left: 1px dashed var(--line); }
+.rp-head { align-items: baseline; gap: 14px; }
+.rp-day-t { font-size: 18px; }
+.rp-clock { font-size: 28px; font-weight: 700; color: var(--ai-glow); }
+.rp-clock small { font-size: 12px; color: var(--muted); margin-left: 4px; }
+.heat-pos { background: var(--ok-bg) !important; } .heat-pos b { color: var(--ok); }
+.heat-warn { background: var(--warn-bg) !important; } .heat-warn b { color: var(--warn); }
+.rp-month { gap: 6px; align-items: center; margin-bottom: 8px; }
+.rp-cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.rp-dow { font-size: 11px; color: var(--muted); text-align: center; }
+.rp-day { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px; min-height: 48px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); text-align: left; }
+.rp-day span { font-size: 10px; opacity: .85; }
+.rp-day:disabled { cursor: default; opacity: .45; }
+.rp-day.sel { outline: 2px solid var(--ai-glow); outline-offset: 1px; }
+.rp-rec { background: var(--ok-bg) !important; color: var(--ok) !important; border-color: var(--ok) !important; }
+.rp-opt { background: #1E3A5F !important; color: var(--info) !important; border-color: var(--info) !important; }
+.rp-idx { background: var(--info-bg) !important; color: var(--ink) !important; }
+.rp-fetch { background: var(--warn-bg) !important; color: var(--warn) !important; }
+.rp-hol { background: var(--bad-bg) !important; color: var(--bad) !important; }
+.rp-off { background: transparent !important; color: var(--muted) !important; }
+:root[data-theme="light"] .rp-opt { background: #DBEAFE !important; }
+.rp-legend { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.rp-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: -2px; border: 1px solid var(--line); }
+.rp-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid var(--line); text-align: left; }
+.rp-tile span { font-size: 12px; opacity: .85; } .rp-tile b { font-size: 13px; }
+/* Event radar sits in its own full-width panel under the clocks (Manoj, 6 Dec) */
+.gtop { grid-template-columns: minmax(0, 1fr); }
+.gtop .radar { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+@media (max-width: 1300px) { .gtop { grid-template-columns: 1fr; } }
+.heat-neg { background: var(--bad-bg) !important; } .heat-neg b { color: var(--bad); }
+.tiles small { display: block; font-size: 11px; margin-top: 2px; }
+.ra-bars > div { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 40px; gap: 8px; align-items: center; font-size: 12px; padding: 2px 0; }
+.ra-bars i { display: block; height: 10px; border-radius: 3px; background: linear-gradient(90deg, var(--bad), var(--warn)); }
+.ra-bars b { text-align: right; }
+.ra-scroll { max-height: 520px; overflow: auto; }
+
+/* 7 Dec: clock on each global index tile (code + local time + state on top, the index below) */
+.gtile.withclock { gap: 2px; }
+.gt-clock { display: flex; align-items: baseline; gap: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.gt-clock b { color: var(--text-primary); }
+.gt-clock .gt-time { font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.gt-st { margin-left: auto; font-size: 9px; font-weight: 700; letter-spacing: .05em; padding: 0 4px; border-radius: 4px; }
+.gt-st.open { background: color-mix(in srgb, #22a06b 45%, transparent); color: #d1fae5; }
+.gt-st.pre { background: color-mix(in srgb, #f59e0b 40%, transparent); color: #fef3c7; }
+.gt-st.lunch { background: color-mix(in srgb, #3b82f6 40%, transparent); color: #dbeafe; }
+.gt-st.closed { background: color-mix(in srgb, #8a94a6 30%, transparent); }
+.gtop .gstrip { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
+
+/* 7 Dec: global market timezone dashboard (west -> east) */
+.gf-dir { display: flex; justify-content: space-between; align-items: center; margin: -2px 0 8px; letter-spacing: .06em; }
+.gf-dir b { color: var(--text-secondary); font-size: 11px; }
+.gf-ribbon { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.gf-region { flex-basis: 0; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.gf-region > header { display: flex; flex-direction: column; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; padding: 0 2px; white-space: nowrap; overflow: hidden; }
+.gf-region > header span { font-size: 10px; text-transform: none; letter-spacing: 0; }
+.gf-region.home { border-color: #f59e0b; box-shadow: 0 0 0 1px #f59e0b55 inset; background: color-mix(in srgb, #f59e0b 6%, transparent); }
+.gf-cols { display: flex; gap: 6px; flex: 1; }
+.gf-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.gf-col.ist { flex-grow: 1.3; }
+.gf-ribbon > .gf-region { min-width: 118px; }
+.gf-head { border-radius: 8px; padding: 5px 6px; display: flex; flex-direction: column; gap: 1px; border: 1px solid var(--line); }
+.gf-col.open .gf-head { background: color-mix(in srgb, #22a06b 26%, var(--panel)); }
+.gf-col.pre .gf-head { background: color-mix(in srgb, #f59e0b 24%, var(--panel)); }
+.gf-col.lunch .gf-head { background: color-mix(in srgb, #3b82f6 22%, var(--panel)); }
+.gf-col.closed .gf-head { background: color-mix(in srgb, #8a94a6 10%, var(--panel)); }
+.gf-city { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gf-time { display: flex; align-items: center; gap: 4px; }
+.gf-time b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.gf-time .gt-st { margin-left: auto; }
+.gf-next { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gf-row { border-radius: 6px; padding: 3px 6px; display: flex; flex-direction: column; border: 1px solid var(--line); }
+.gf-name { font-size: 10px; letter-spacing: .04em; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gf-val { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gf-chg { font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t-s-bull { background: color-mix(in srgb, #15803d 55%, var(--panel)); border-color: #22c55e88; }
+.t-bull { background: color-mix(in srgb, #22a06b 26%, var(--panel)); }
+.t-neutral { background: color-mix(in srgb, #8a94a6 14%, var(--panel)); }
+.t-bear { background: color-mix(in srgb, #ea7a1a 30%, var(--panel)); }
+.t-s-bear { background: color-mix(in srgb, #b91c1c 55%, var(--panel)); border-color: #ef444488; }
+.t-na { background: repeating-linear-gradient(135deg, var(--panel), var(--panel) 6px, color-mix(in srgb, var(--muted) 10%, var(--panel)) 6px, color-mix(in srgb, var(--muted) 10%, var(--panel)) 12px); }
+.gf-scores { display: flex; gap: 8px; margin-top: 10px; align-items: stretch; flex-wrap: wrap; }
+.gf-st-title { align-self: center; min-width: 96px; }
+.gf-score { flex: 1 1 120px; border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; border: 1px solid var(--line); }
+.gf-score b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.gf-score.net { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
+/* 7 Dec: trading journal */
+.jr-detail h4 { margin: 12px 0 4px; }

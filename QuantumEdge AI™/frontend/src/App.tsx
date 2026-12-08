@@ -22,11 +22,14 @@ import { AiCommandCentre, ChainPro, BacktestWorkspace, DataQualityWorkspace, Opt
 import { GlobalRibbon, Ribbon, SimNotice } from "./ribbon";
 import { SectionGauges } from "./gauge";
 import { DealTables, HolidayCalendar, MarketStatusPanel, MarketStatusRibbon, ScheduleVersions, SessionEvents, SessionSegments, SmartMoneyPanel, SourceRegister } from "./session";
-import { CorrelationPanel, EventRadar, GlobalStrip, GlobalTop, IndiaIndexRow, MarketClocks, MarketHealth, SectorHeatmap } from "./world";
+import { CorrelationPanel, EventRadar, GlobalFlow, GlobalStrip, GlobalTop, IndiaIndexRow, MarketHealth, SectorHeatmap } from "./world";
 import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
-import { DataLibrary, LiveCard, LiveStrip } from "./datalib";
+import { DataFreshness, DataLibrary, LiveCard, LiveStrip } from "./datalib";
+import { TradeJournal } from "./journal";
+import { ReplayBar, ReplayPage } from "./replay";
+import { ReplayTradeAnalysis } from "./replay_analysis";
 import { ChartWindowToggle } from "./charts";
 import { AllCommentary, COMMENTARY_TOPIC, LiveCommentary, SECTION_TOPIC } from "./commentary";
 import { AutomationMonitoring, AutomationWorkflows, CustomIndicatorBuilder, PortfolioOptimizer, ResearchGovernance, UserManagement } from "./admin";
@@ -46,6 +49,8 @@ const stack = (...xs: React.ReactNode[]) => <div className="stack">{xs.map((x, i
 const NAV: Section[] = [
   { id: "dashboard", n: "01", icon: "🏠", name: "Dashboard", items: [
     { name: "Executive Overview", view: (c) => <ExecDashboard {...c} />, rows: (c) => execRows(c), split: true, top: () => <GlobalTop /> },
+    { name: "Replay Session", view: (c) => <ReplayPage go={c.go} />, split: false },
+    { name: "Replay Trade Analysis", view: () => <div className="grid two"><ReplayTradeAnalysis /></div>, split: false },
     { name: "Bull / Bear Heatmap", view: (c) => <div className="g12"><IndexHeatmap focus={c.focus} /></div>, split: true },
     { name: "NIFTY vs BANK NIFTY heatmap", view: () => <div className="g12"><CrossHeatmap /></div>, split: false },
     { name: "Metric verification", view: () => <div className="g12"><VerificationPanel /></div>, split: false },
@@ -60,7 +65,7 @@ const NAV: Section[] = [
     { name: "Daily Activity", view: (c) => <DailyActivity focus={c.focus} />, split: true },
   ] },
   { id: "market", n: "02", icon: "📊", name: "Market Intelligence", items: [
-    { name: "Global Markets", view: () => stack(<GlobalStrip />, <div className="grid two"><MarketClocks /><EventRadar limit={8} /></div>,
+    { name: "Global Markets", view: () => stack(<GlobalFlow />, <GlobalStrip noIndices />, <EventRadar limit={8} />,
         <div className="grid two"><CorrelationPanel /><SmartMoneyPanel compact /></div>,
         <GlobalMarkets title="Global markets · detail" />, <div className="grid two"><UsYields /><GiftNiftyUnavailable /></div>) },
     { name: "Indian Markets", view: (c) => stack(<IndiaIndexRow />, <div className="grid two"><MarketHealth focus={c.focus} go={c.go} /><SectorHeatmap /></div>,
@@ -107,6 +112,7 @@ const NAV: Section[] = [
   ] },
   { id: "trading", n: "06", icon: "💹", name: "Trading", items: [
     { name: "Paper Trading Workspace", view: (c) => <PaperTradingWorkspace focus={c.focus} go={c.go} /> },
+    { name: "Trading Journal", view: () => <TradeJournal />, split: false },
     { name: "Execution Overview", view: (c) => <ExecutionOverview st={c.st} /> },
     { name: "Order Management", view: (c) => <ExecutionWs sub="Orders" st={c.st} /> },
     { name: "AI Entry", view: (c) => <ExecutionWs sub="Decisions" dtype="ENTRY" st={c.st} /> },
@@ -174,13 +180,14 @@ const NAV: Section[] = [
     { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Trade Research", view: () => <div className="grid two"><TradeResearch /></div> },
     { name: "Research Governance", view: () => <ResearchGovernance /> },
+    { name: "Replay Session (any past day)", view: (c) => <ReplayPage go={c.go} />, split: false },
     { name: "Replay & Saved Data", view: () => <DataLibrary /> },
   ] },
   { id: "admin", n: "14", icon: "⚙", name: "Administration", items: [
     { name: "User Management", view: () => <UserManagement /> },
     { name: "Data Library", view: () => <DataLibrary /> },
     { name: "Broker Integration", view: (c) => <DhanHQ st={c.st} admin /> },
-    { name: "DhanHQ Administration", view: (c) => stack(<LiveCard />, <DhanHQ st={c.st} />) },
+    { name: "DhanHQ Administration", view: (c) => stack(<LiveCard />, <DataFreshness />, <DhanHQ st={c.st} />) },
     { name: "Context Data Sources", view: () => <ContextSources /> },
     { name: "Market Session", view: () => stack(<ScheduleVersions />, <div className="grid two"><HolidayCalendar /><SourceRegister /></div>) },
     { name: "API Management", view: () => <ApiList /> },
@@ -189,6 +196,7 @@ const NAV: Section[] = [
   { id: "system", n: "15", icon: "🖥", name: "System Health & Governance", items: [
     { name: "Data Quality Workspace", view: (c) => <DataQualityWorkspace go={c.go} /> },
     { name: "Metric verification", view: () => <div className="g12"><VerificationPanel /></div>, split: false },
+    { name: "Data Freshness", view: () => <DataFreshness /> },
     { name: "System Health", view: () => <SystemHealth /> },
     { name: "Data Governance", view: () => <MarketWs sub="Data quality" /> },
     { name: "Operational Logs", view: () => <LogsPage /> },
@@ -231,6 +239,7 @@ export default function App() {
       {st?.run?.mode === "simulate" && <SimNotice />}
       <GlobalRibbon focus={focus} setFocus={setFocus} onDrill={drill} />
       <LiveStrip />
+      <ReplayBar go={go} />
       <div className="body">
         <nav className={`sidebar ${menu ? "open" : ""}`} aria-label="Sections">
           {NAV.map((s) => (

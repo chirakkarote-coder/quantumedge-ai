@@ -338,6 +338,11 @@ class Platform:
             self.strategy.evaluate(c, ctx)
         sel, proposals = self.strategy.select(cands, ctx)
         sel["correlation_id"] = corr
+        if self.study is not None and hasattr(self.study, "on_candidates"):
+            try:
+                self.study.on_candidates(u, now, cands, sel)     # replay trade analysis (research, no orders)
+            except Exception as e:  # noqa: BLE001
+                self.study.skipped["ERROR_" + type(e).__name__] += 1
         self.latest_candidates[u] = [c.to_dict() for c in cands]
         for c in cands:
             self.publish("candidate", c.to_dict(), "P07", und_id, corr)

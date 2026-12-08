@@ -9,11 +9,13 @@ Paper trading only; this is a picture of the decision, not an order.
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, time
 from typing import Any
 
 from ..common.clock import IST, ms_to_ist
 from ..p04_features import black76
+from ..p04_features.black76 import _ncdf
 
 EXPIRY_CLOSE = time(15, 30)
 MIN_YEARS = 1 / (365 * 24 * 60)          # one minute
@@ -45,22 +47,41 @@ def payoff_profile(legs: list[dict[str, Any]], qty: int, spot: float, now_ms: in
         if l.get("iv") and l.get("mid"):
             offset[i] = l["mid"] - black76.price(spot + basis, l["strike"], T, l["iv"] / 100, l["kind"])
 
-    def value(S: float, at_expiry: bool) -> float | None:
-        tot = 0.0
-        for i, l in enumerate(legs):
-            sign = 1 if l["side"] == "BUY" else -1
-            if at_expiry:
-                px = max(0.0, S - l["strike"]) if l["kind"] == "CE" else max(0.0, l["strike"] - S)
-            else:
-                if i not in offset:
-                    return None
-                px = max(0.0, black76.price(S + basis, l["strike"], T, l["iv"] / 100, l["kind"]) + offset[i])
-            tot += sign * (px - l["entry"])
-        return tot * qty - costs
+    # Per-leg constants hoisted out of the 121-point loop (this runs for every candidate at every decision).
+    # The arithmetic is the same as before, step for step, so every number is identical.
+    sqT = math.sqrt(T)
+    spec = []
+    for i, l in enumerate(legs):
+        sig = l["iv"] / 100 if i in offset else None
+        v = sig * sqT if sig is not None else None
+        spec.append((1 if l["side"] == "BUY" else -1, l["strike"], l["kind"] == "CE", l["entry"], sig, v, offset.get(i)))
+    all_model = len(offset) == len(legs)
+
+    def price_now(F: float, K: float, sig: float, v: float, ce: bool) -> float:
+        # black76.price(F, K, T, sig, kind) with r = 0 (discount factor exp(-0 * T) = 1.0)
+        if T <= 0 or sig <= 0:
+            return max(0.0, F - K) if ce else max(0.0, K - F)
+        d1 = (math.log(F / K) + 0.5 * v * v) / v
+        d2 = d1 - v
+        if ce:
+            return 1.0 * (F * _ncdf(d1) - K * _ncdf(d2))
+        return 1.0 * (K * _ncdf(-d2) - F * _ncdf(-d1))
 
     pts = []
     for S in xs:
-        e, nw = value(S, True), value(S, False)
+        e = 0.0
+        for sign, K, ce, entry, _s, _v, _o in spec:
+            px = max(0.0, S - K) if ce else max(0.0, K - S)
+            e += sign * (px - entry)
+        e = e * qty - costs
+        nw: float | None = None
+        if all_model:
+            tot = 0.0
+            F = S + basis
+            for sign, K, ce, entry, sig, v, off in spec:
+                px = max(0.0, price_now(F, K, sig, v, ce) + off)
+                tot += sign * (px - entry)
+            nw = tot * qty - costs
         pts.append({"S": round(S, 2), "expiry": round(e, 2),
                     "now": None if nw is None else round(nw, 2)})
     be = []

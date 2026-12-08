@@ -105,6 +105,7 @@ class ChainSnapshot:
     spot: float | None
     rows: list[ChainRow]
     provenance: Provenance = Provenance.REAL
+    greeks_source: str = "DHANHQ"        # MODELLED on history days (Black-76 from IV; DhanHQ history has no Greeks)
 
     def row(self, strike: float, kind: str) -> ChainRow | None:
         for r in self.rows:
