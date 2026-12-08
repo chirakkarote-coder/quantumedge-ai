@@ -2,7 +2,7 @@
  * each ratchet step and the P&L it locked, gross, costs and net P&L; and one chart per trade from entry
  * to exit with the entry price, initial stop, ratchet stop (stepped), target and the exit. Paper only. */
 import React, { useState } from "react";
-import { fmt, inr, usePoll } from "./api";
+import { fmt, inr, post, usePoll } from "./api";
 import { LineChart, timeFmtS } from "./charts";
 import { Badge, Card, Empty, Table, Tile } from "./ui";
 
@@ -10,7 +10,8 @@ const t = (iso?: string | null) => (iso ? iso.slice(11, 19) : "—");
 const pnlCls = (v?: number | null) => (v == null ? undefined : v >= 0 ? "pos" : "neg");
 const REASON: Record<string, string> = {
   EXIT_HARD_STOP: "Initial stop hit", EXIT_RATCHET_STOP: "Ratchet stop hit", EXIT_TARGET: "Target reached",
-  EXIT_TIME: "Time limit", EXIT_INVALIDATION: "Setup invalidated", EXIT_EOD: "End of day", EXIT_OUTAGE: "Data outage",
+  EXIT_TIME: "Time limit", EXIT_MANUAL: "Manual exit", EXIT_TIME_MAX_HOLD: "Time limit", EXIT_REGIME_FLIP: "Regime flipped",
+  EXIT_THESIS_INVALIDATION: "Setup invalidated", EXIT_INVALIDATION: "Setup invalidated", EXIT_EOD: "End of day", EXIT_OUTAGE: "Data outage",
 };
 const reasonTxt = (r?: string | null) => (r ? REASON[r] ?? r.replace(/^EXIT_/, "").replace(/_/g, " ").toLowerCase() : "—");
 const stateTxt = (s: string) => s.replace(/^R\d_/, "").replace(/_/g, " ").toLowerCase();
@@ -40,10 +41,37 @@ export function TradeChart({ tr, height = 300 }: { tr: any; height?: number }) {
     aria={`Trade ${tr.strategy}: value, stops and target from entry to exit`} />;
 }
 
+/** Manual exit of an open PAPER position (Manoj, 8 Dec 2026), next to the ratchet and automatic exits. It places a
+ *  paper exit order at once, filled at the executable bid like every other exit. No live order is ever sent. */
+export function ManualExitButton({ tradeId, status }: { tradeId: string; status: string }) {
+  const [state, setState] = useState<"idle" | "busy" | "done" | string>("idle");
+  if (status !== "OPEN" && state !== "done") return null;
+  const go = async () => {
+    if (!window.confirm("Exit this paper position now at the current bid?")) return;
+    setState("busy");
+    try {
+      await post(`/api/trades/${tradeId}/exit`, {});
+      setState("done");
+    } catch (e: any) {
+      setState(`Could not exit: ${e.message || e}`);
+    }
+  };
+  if (state === "done") return <Badge kind="warn">EXIT REQUESTED</Badge>;
+  return (
+    <span>
+      <button className="danger" onClick={go} disabled={state === "busy"} title="Close this paper position now (paper only)">
+        {state === "busy" ? "Exiting…" : "Exit now (manual)"}
+      </button>
+      {state !== "idle" && state !== "busy" && <span className="small neg"> {state}</span>}
+    </span>
+  );
+}
+
 function TradeDetail({ tr }: { tr: any }) {
   const cd = tr.cost_detail ?? {};
   return (
     <div className="jr-detail">
+      {tr.status === "OPEN" && <p><ManualExitButton tradeId={tr.trade_id} status={tr.status} /> <span className="small muted">The ratchet and automatic exits keep running until you press it.</span></p>}
       <div className="tiles four">
         <Tile label="Entry" value={fmt(tr.entry_value, 2)} sub={`${t(tr.entry_ist)} · ${tr.entry_trigger ?? ""}`} />
         <Tile label="Exit" value={tr.exit_value == null ? (tr.status === "CLOSED" ? "—" : "open") : fmt(tr.exit_value, 2)} sub={`${t(tr.exit_ist)} · ${reasonTxt(tr.exit_reason)}`} />

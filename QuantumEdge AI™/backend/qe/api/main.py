@@ -2755,6 +2755,20 @@ def freshness_ep() -> dict:
                     "the last market day is shown until the next open."}
 
 
+@app.post("/api/trades/{trade_id}/exit", dependencies=[Depends(_local_only)])
+def manual_exit_ep(trade_id: str) -> dict:
+    """Manual exit of an open PAPER position (8 Dec 2026). Places the paper exit order at once; it fills at the
+    executable bid like any other exit. Live execution stays locked."""
+    with runner.lock:
+        p = runner.p()
+        err = p.manual_exit(trade_id)
+        if err:
+            raise HTTPException(409, err)
+        t = p.trades[trade_id]
+        log.info("Manual paper exit requested for trade %s", trade_id)
+        return {"ok": True, "trade_id": trade_id, "status": t.status, "exit_reason": t.position.exit_reason}
+
+
 @app.get("/api/journal")
 def journal_ep() -> dict:
     """Trading journal (7 Dec 2026): every paper trade of the running session with entry and exit times and prices,

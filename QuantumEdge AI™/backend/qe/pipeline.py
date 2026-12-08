@@ -707,6 +707,17 @@ class Platform:
         elif not stale_with_open and self.state.state == OperatingState.PROTECT_ONLY:
             self.state.set(OperatingState.NORMAL, "FEED_RECOVERED")
 
+    def manual_exit(self, trade_id: str) -> str | None:
+        """Close an open paper position now, at the executable bid, as requested from the screen (Manoj, 8 Dec
+        2026). Returns None when the exit order was placed, else why not. Paper only: no live order exists."""
+        t = self.trades.get(trade_id)
+        if t is None or t.position is None:
+            return "no such trade"
+        if t.status != "OPEN":
+            return f"the trade is {t.status.lower()}, not open"
+        self._exit(t, "EXIT_MANUAL")
+        return None
+
     def _exit(self, t: Trade, reason: str) -> None:
         pos = t.position
         pos.status, pos.exit_reason = "EXITING", reason
