@@ -23,11 +23,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-TRADE_COLS = ["trade_id", "source", "day", "session", "underlying", "strategy_id", "engine_id", "strategy_name", "option_kind",
+TRADE_COLS = ["trade_id", "status", "source", "day", "session", "underlying", "strategy_id", "engine_id", "strategy_name", "option_kind",
               "direction", "legs", "qty", "entry_ist", "exit_ist", "held_min", "entry_value", "exit_value", "initial_stop",
-              "final_stop", "target", "R", "risk_rupees", "gross_pnl", "costs", "net_pnl", "r_multiple", "mfe", "mae",
+              "final_stop", "target", "R", "risk_rupees", "last_value", "open_pnl", "gross_pnl", "costs", "net_pnl", "r_multiple", "mfe", "mae",
               "exit_reason", "regime_code", "regime_family", "score", "entry_slippage", "entry_delay_s", "exit_delay_s",
-              "ratchet_steps", "provenance", "validation"]
+              "ratchet_steps", "provenance", "validation", "saved_at"]
 GRADES = ["A+", "A", "B", "C", "D", "F"]
 ANNOT_COLS = ["trade_id", "grade", "setup_tag", "emotional_state", "confidence", "followed_plan", "revenge", "fomo",
               "impulsive", "rule_violation", "scale_in", "scale_out", "hedge", "mistakes", "lesson", "notes", "updated"]
@@ -49,8 +49,11 @@ class JournalStore:
         self._cache: tuple[float, int, list[dict]] | None = None
 
     # ------------------------------------------------------------------ trades
-    def save_trade(self, row: dict[str, Any], source: str, session: str | None, day: str) -> Path:
-        rec = {**row, "source": source, "session": session, "day": day, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    def save_trade(self, row: dict[str, Any], source: str, session: str | None, day: str, run_key: str | None = None) -> Path:
+        """Write (or overwrite) one trade. Called on entry, while open and on close, so the file always holds the
+        newest state; run_key tells which app run owned it (an OPEN trade of an older run was cut off by a restart)."""
+        rec = {**row, "source": source, "session": session, "day": day, "run_key": run_key,
+               "saved_at": time.strftime("%Y-%m-%d %H:%M:%S")}
         d = self.root / "trades" / _safe(day)
         with self.lock:
             d.mkdir(parents=True, exist_ok=True)

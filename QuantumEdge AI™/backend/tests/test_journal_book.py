@@ -83,3 +83,33 @@ def test_simulated_runs_are_not_saved():
     assert source_of("live", None) == "LIVE_PAPER"
     assert source_of("replay", "2026-12-01_HIST_NIFTY") == "REPLAY_HISTORICAL"
     assert source_of("replay", "2026-12-01_093000") == "REPLAY_RECORDED"
+
+
+def test_open_trades_are_saved_as_they_happen_and_survive_a_restart(tmp_path):
+    d = date(2026, 12, 3)
+    sim = SimSession(d, seed=7, script="staircase", minutes=375)
+    p = Platform(get_config(), sim.universe, d, deterministic_seed="t/journal-open", allow_synthetic=True)
+    store = JournalStore(tmp_path / "journal")
+    seen_open = []
+
+    def save(t):
+        row = trade_row(p, t, ratchet_index(p))
+        store.save_trade(row, "LIVE_PAPER", "test", d.isoformat(), "run-1")
+        if row["status"] == "OPEN":
+            seen_open.append(row["trade_id"])
+    p.on_trade_update = p.on_trade_closed = save
+    tid = None
+    for ts, kind, item in sim.events():
+        p.step(ts, kind, item)
+        tid = tid or next((t.trade_id for t in p.trades.values() if t.status == "OPEN"), None)
+        if tid and len([x for x in seen_open if x == tid]) >= 2:
+            break                                          # "restart" while the trade is still open
+    assert tid and store.trade(tid)["status"] == "OPEN" and store.trade(tid)["net_pnl"] is None
+    cfg = get_config()
+    same = Book(store, dict(cfg.risk), dict(cfg.contract), current_run="run-1").trade(tid)
+    assert same["status"] == "OPEN"
+    after = Book(store, dict(cfg.risk), dict(cfg.contract), current_run="run-2")
+    r = after.trade(tid)
+    assert r["status"] == "INTERRUPTED" and r["net_pnl"] is None
+    assert after.analytics("live", "all", "2026-12-03", [])["kpi"]["n"] == 0     # open P&L never counted as realised
+    assert "status" in (tmp_path / "journal" / "trades.csv").read_text().splitlines()[0]

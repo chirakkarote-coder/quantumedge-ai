@@ -357,7 +357,9 @@ function TradeGrid({ rows, onOpen, compact }: { rows: any[]; onOpen: (id: string
     ...(compact ? [] : [{ k: "k", label: "Side", r: (r: any) => r.option_kind ?? "—" }, { k: "rg", label: "Regime", r: (r: any) => <span className="small">{r.regime_name ?? r.regime_family}</span> },
       { k: "e", label: "Entry", num: true, r: (r: any) => fmt(r.entry_value, 2) }, { k: "x", label: "Exit", num: true, r: (r: any) => (r.exit_value == null ? "open" : fmt(r.exit_value, 2)) },
       { k: "why", label: "Exit reason", r: (r: any) => <span className="small">{reasonTxt(r.exit_reason)}</span> }]),
-    { k: "n", label: "Net", num: true, r: (r) => <b className={pnlCls(r.net_pnl ?? r.open_pnl)}>{inr(r.net_pnl ?? r.open_pnl)}</b> },
+    { k: "n", label: "Net", num: true, r: (r) => (r.net_pnl == null && r.status !== "OPEN" && r.status !== "EXITING"
+      ? <span title="Open when the app stopped; last saved open P&L, not realised"><Badge kind="warn">{r.status}</Badge> <span className="muted small">last {inr(r.open_pnl)}</span></span>
+      : <b className={pnlCls(r.net_pnl ?? r.open_pnl)}>{r.net_pnl == null ? <><Badge kind="info">OPEN</Badge> </> : null}{inr(r.net_pnl ?? r.open_pnl)}</b>) },
     { k: "r", label: "R", num: true, r: (r) => rFmt(r.r_multiple) },
     { k: "g", label: "Grade", r: (r) => (r.grade && r.grade !== "Ungraded" ? <b>{r.grade}</b> : <span className="muted small">—</span>) },
     { k: "o", label: "", r: (r) => <button className="link" onClick={() => onOpen(r.trade_id)}>Review</button> },
@@ -628,7 +630,7 @@ function TradeReview({ src, id, setId }: { src: Src; id: string | null; setId: (
             <li key={x.trade_id} className={x.trade_id === cur ? "on" : ""}><button className="link" onClick={() => setId(x.trade_id)}>
               <span>{dIST(x.entry_ms)} {tIST(x.entry_ms)} · {x.underlying} {x.option_kind ?? ""}</span>
               <b className={pnlCls(x.net_pnl ?? x.open_pnl)}>{inr(x.net_pnl ?? x.open_pnl)}</b>
-              <small>{x.setup ?? x.strategy_name} {x.grade && x.grade !== "Ungraded" ? `· ${x.grade}` : ""}</small>
+              <small>{x.setup ?? x.strategy_name} {x.grade && x.grade !== "Ungraded" ? `· ${x.grade}` : ""}{x.net_pnl == null ? ` · ${x.status}` : ""}</small>
             </button></li>))}</ul>}
       </Card>
       <div className="stack">
@@ -649,8 +651,9 @@ function TradeDeep({ t, reload }: { t: any; reload: () => void }) {
   return (
     <>
       <Card title={<>Trade {t.trade_id.slice(0, 8)} · {t.underlying} · {t.setup}</>} right={<span className="jb-row">
-        <Badge kind={t.net_pnl == null ? "info" : t.net_pnl >= 0 ? "ok" : "bad"}>{t.net_pnl == null ? "OPEN" : `NET ${inr(t.net_pnl)}`}</Badge>
+        <Badge kind={t.net_pnl == null ? (t.status === "INTERRUPTED" ? "warn" : "info") : t.net_pnl >= 0 ? "ok" : "bad"}>{t.net_pnl == null ? (t.status ?? "OPEN") : `NET ${inr(t.net_pnl)}`}</Badge>
         <Badge kind="muted">{t.source}</Badge>{t.grade !== "Ungraded" && <Badge kind="info">GRADE {t.grade}</Badge>}</span>}>
+        {t.status === "INTERRUPTED" && <p className="jb-note">This trade was still open when the app stopped (restart or a new session). Shown with its last saved value; its open P&L of {inr(t.open_pnl)} is not counted as realised.</p>}
         <div className="jb-tiles six">
           <HeatTile label="Result" value={inr(t.net_pnl ?? t.open_pnl)} tone={toneSign(t.net_pnl ?? t.open_pnl)} sub={t.r_multiple == null ? "" : rFmt(t.r_multiple)} />
           <HeatTile label="Entry quality" value={rv.entry_quality == null ? "—" : `${rv.entry_quality}%`} tone={rv.entry_quality == null ? "none" : rv.entry_quality >= 75 ? "good" : rv.entry_quality >= 55 ? "mid" : "bad"} sub="v1 heuristic, uncalibrated" />

@@ -2807,26 +2807,34 @@ _IST = timezone(timedelta(hours=5, minutes=30))
 
 def _jbook() -> jsvc.Book:
     cfg = get_config()
-    return jsvc.Book(journal_store, dict(cfg.risk), dict(cfg.contract))
+    return jsvc.Book(journal_store, dict(cfg.risk), dict(cfg.contract), current_run=_journal_run["key"])
+
+
+_journal_run: dict[str, Any] = {"key": None}
 
 
 def _journal_hook(platform: Platform, mode: str, session: str | None, label: str, modelled: bool, simulated: bool) -> None:
-    """Save every closed paper trade of a run on real or recorded/history data; simulated runs are never saved."""
+    """Save every paper trade of a run on real or recorded/history data to <data>/journal/ as it happens: on entry,
+    on each ratchet step, every 30 s while open, and on close (8 Dec 2026: a restart must never lose a trade).
+    Simulated (synthetic) runs are never saved."""
     try:
         platform.journal_iv_rank = last_chains.iv.rank
     except Exception:  # noqa: BLE001
         platform.journal_iv_rank = None
     src = None if simulated else jsvc.source_of(mode, session, modelled)
+    run_key = f"{os.getpid()}-{time.time_ns()}"
+    _journal_run["key"] = run_key
     if src is None:
-        platform.on_trade_closed = None
+        platform.on_trade_closed = platform.on_trade_update = None
         return
     from ..journal_book.rows import ratchet_index, trade_row
 
     def save(t) -> None:
         row = trade_row(platform, t, ratchet_index(platform))
-        if row is not None and row.get("net_pnl") is not None:
-            journal_store.save_trade(row, src, label, platform.session_date.isoformat())
+        if row is not None:
+            journal_store.save_trade(row, src, label, platform.session_date.isoformat(), run_key)
     platform.on_trade_closed = save
+    platform.on_trade_update = save
 
 
 def _today() -> str:
@@ -2872,8 +2880,9 @@ def jbook_analytics(source: str = "live", period: str = "all") -> dict:
 def jbook_trades(source: str = "live", period: str = "all") -> dict:
     from ..journal_book import metrics as jm
     b = _jbook()
-    rows = jm.period_filter(b.rows(source), period, _today())
     opn = [jm.enrich(r, None) for r in _open_rows(source)]
+    ids = {r["trade_id"] for r in opn}
+    rows = [r for r in jm.period_filter(b.rows(source), period, _today()) if r["trade_id"] not in ids]
     return {"trades": [b._light(r) for r in sorted(opn + rows, key=lambda r: r.get("entry_ms") or 0, reverse=True)],
             "counts": b.counts(), "grades": jformulas.GRADES}
 

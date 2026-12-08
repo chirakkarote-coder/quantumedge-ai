@@ -62,13 +62,21 @@ def source_of(mode: str | None, session: str | None, modelled: bool = False) -> 
 
 
 class Book:
-    def __init__(self, store: Any, rcfg: dict[str, Any], contract_cfg: dict[str, Any] | None = None) -> None:
-        self.store, self.rcfg, self.ccfg = store, rcfg, contract_cfg or {}
+    def __init__(self, store: Any, rcfg: dict[str, Any], contract_cfg: dict[str, Any] | None = None,
+                 current_run: str | None = None) -> None:
+        self.store, self.rcfg, self.ccfg, self.current_run = store, rcfg, contract_cfg or {}, current_run
+
+    def _mark(self, t: dict[str, Any]) -> dict[str, Any]:
+        """A trade saved OPEN / EXITING by an earlier app run was cut off by a restart or a new session: it is shown
+        as INTERRUPTED with its last saved value, and its open P&L is not counted as realised P&L."""
+        if t.get("status") in ("OPEN", "EXITING", "ORDERED") and t.get("net_pnl") is None and t.get("run_key") != self.current_run:
+            return {**t, "status": "INTERRUPTED", "exit_reason": t.get("exit_reason") or "INTERRUPTED_BY_RESTART"}
+        return t
 
     def rows(self, source: str = "live") -> list[dict[str, Any]]:
         allowed = SOURCES.get(source, SOURCES["live"])
         ann = self.store.annotations()
-        return [M.enrich(t, ann.get(t["trade_id"])) for t in self.store.trades() if t.get("source") in allowed]
+        return [M.enrich(self._mark(t), ann.get(t["trade_id"])) for t in self.store.trades() if t.get("source") in allowed]
 
     def counts(self) -> dict[str, int]:
         c: dict[str, int] = {}
@@ -232,7 +240,9 @@ class Book:
 
     # ------------------------------------------------------------ trade review
     def trade(self, trade_id: str, open_row: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        t = self.store.trade(trade_id) or open_row
+        t = open_row or self.store.trade(trade_id)
+        if t is not None:
+            t = self._mark(t)
         if t is None:
             return None
         ann = self.store.annotations().get(trade_id)
