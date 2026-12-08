@@ -65,6 +65,7 @@ class Trade:
     position: Position | None = None
     exit_order: PaperOrder | None = None
     record: dict[str, Any] = field(default_factory=dict)
+    snapshot: dict[str, Any] = field(default_factory=dict)   # journal entry snapshot (display only, not published)
 
 
 def _scale_payoff(pf: dict | None, qty: int) -> dict | None:
@@ -110,6 +111,10 @@ class Platform:
         self.scalp_paper = os.environ.get("QE_SCALP_PAPER", "1").strip() != "0"
         self.scalp_log: list[dict] = []
         self.recheck_stats = {"checks": 0, "selected": 0, "entered": 0}   # display only: any-interval chart bars
+        self.on_trade_closed = None       # host hook: save each closed paper trade to the journal (8 Dec 2026)
+        self.journal_iv_rank = None       # host hook: IV Rank from stored IV history for the entry snapshot
+        self.on_trade_update = None       # host hook: save an OPEN / EXITING trade as it happens (8 Dec 2026)
+        self._jsaved: dict[str, tuple[int, float]] = {}   # trade id -> (engine ms, wall s) of the last open save
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
         # Regime spec v1.0: advisory only, never gates a trade. Warm start from saved REAL histories when the app sets a folder.
@@ -625,6 +630,11 @@ class Platform:
                     "snapshot_refs": {"regime_ts": c.regime_eval_ts, "forecasts": c.forecast_ids},
                     "entry_trigger": "5M_SIGNAL"}
         self.trades[trade_id] = t
+        try:   # trade journal (8 Dec 2026): what the engine knew at entry, for attribution; never affects a decision
+            from .journal_book.snapshot import entry_snapshot
+            t.snapshot = entry_snapshot(self, c, self.journal_iv_rank)
+        except Exception as e:  # noqa: BLE001
+            t.snapshot = {"error": f"{type(e).__name__}: {e}"}
         self.publish("order", order.to_dict(), "P09", c.legs[0].instrument_id, corr)
 
     def _work_orders(self) -> None:
@@ -678,6 +688,7 @@ class Platform:
         t.record.update(status="OPEN", position_id=pos.position_id, entry_value=pos.entry_value,
                         quantity=qty, entry_status=t.entry_order.status)
         self.risk.on_open(t.trade_id, c, t.risk["risk_rupees"], t.risk["premium_at_risk"])
+        self._journal_update(t, force=True)
         self.publish("position", pos.to_dict(), "P09", c.legs[0].instrument_id, t.record["correlation_id"])
 
     # ---- Stage 16: position management ---------------------------------------------
@@ -702,10 +713,27 @@ class Platform:
                     stale_with_open = stale_with_open or e["type"] == "VALUATION_UNKNOWN"
             if reason:
                 self._exit(t, reason)
+            self._journal_update(t, force=bool(reason) or any(e["type"] == "RATCHET" for e in events))
         if stale_with_open and self.state.state == OperatingState.NORMAL:
             self.state.set(OperatingState.PROTECT_ONLY, "HELD_CONTRACT_FEED_STALE")
         elif not stale_with_open and self.state.state == OperatingState.PROTECT_ONLY:
             self.state.set(OperatingState.NORMAL, "FEED_RECOVERED")
+
+    def _journal_update(self, t: Trade, force: bool = False) -> None:
+        """Save an open trade to the journal file on entry, on each ratchet step / exit order, and otherwise at
+        most every 30 s of market time and 2 s of wall time, so a restart never loses it. Never stops the feed."""
+        if self.on_trade_update is None:
+            return
+        import time as _t
+        last = self._jsaved.get(t.trade_id)
+        now_w = _t.monotonic()
+        if not force and last and (self.now_ms - last[0] < 30_000 or now_w - last[1] < 2.0):
+            return
+        self._jsaved[t.trade_id] = (self.now_ms, now_w)
+        try:
+            self.on_trade_update(t)
+        except Exception as e:  # noqa: BLE001
+            self.journal_errors = getattr(self, "journal_errors", [])[-9:] + [f"{type(e).__name__}: {e}"]
 
     def manual_exit(self, trade_id: str) -> str | None:
         """Close an open paper position now, at the executable bid, as requested from the screen (Manoj, 8 Dec
@@ -767,6 +795,11 @@ class Platform:
         t.record["learning"] = learning_eligibility(t.record)
         self.risk.on_close(t.trade_id, rec["net_pnl"], self.now_ms)
         self.publish("reconciled", t.record, "P10", None, t.record["correlation_id"])
+        if self.on_trade_closed is not None:     # saved trade journal (set by the app; never stops the feed)
+            try:
+                self.on_trade_closed(t)
+            except Exception as e:  # noqa: BLE001
+                self.journal_errors = getattr(self, "journal_errors", [])[-9:] + [f"{type(e).__name__}: {e}"]
 
     # ---- end of session -----------------------------------------------------------
     def _ofv_call(self, fn, *a) -> None:
