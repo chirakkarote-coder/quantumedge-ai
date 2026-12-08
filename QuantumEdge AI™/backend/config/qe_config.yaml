@@ -125,6 +125,29 @@ risk:
 
 supervisor:
   duplicate_window_s: 300
+  # 8 Dec 2026 (Manoj approved building it; OFF until he switches it on after seeing the replays):
+  # no new entry in the same direction on the same underlying within this many minutes of the last
+  # entry, on every entry path (5-minute signal, 10-second re-check, scalps). Unlike duplicate_window_s
+  # it ignores the expiry and also covers scalps. Paper only.
+  reentry_block_enabled: true    # Manoj switched it on, 9 Dec 2026
+  reentry_block_min: 10
+
+# Extra entry filters (9 Dec 2026, Manoj asked to build and test them; each is a separate switch).
+# Paper only. A rejected entry is logged with the reason code shown.
+entry_filters:
+  # Scalps obey the main engine's regime gates: regime CLASSIFIED (with or without limitations),
+  # confidence >= regime.min_confidence_gate, and not Choppy / Whipsaw (code 20). Reasons SCALP_REG_*.
+  scalp_regime_gates: false
+  # "Move already spent": skip an entry in the same direction as an entry on the same underlying in the
+  # last move_spent_lookback_min minutes when the index has already moved move_spent_atr x ATR (5-min)
+  # in the trade's direction since that entry. Reason FLT_MOVE_SPENT. All entry paths.
+  move_spent_enabled: false
+  move_spent_atr: 1.0
+  move_spent_lookback_min: 60
+  # With move_spent_enabled: also skip when the regime's momentum dimension reads WEAKENING. Reason FLT_MOMENTUM_WEAKENING.
+  move_spent_weakening: true
+  # Scalps obey session.expiry_day_entry_cutoff on the expiry day of the option they would buy. Reason SCALP_EXPIRY_DAY_CUTOFF.
+  scalp_expiry_cutoff: true      # on since 9 Dec 2026 (7/8 Dec replays: removed the 14:05 expiry-day scalp loss)
 
 execution:
   fill_model_version: fill-1.0.0
@@ -136,7 +159,9 @@ execution:
 ratchet:
   # 8 Dec 2026 (Manoj approved): activate at +0.5R (was 0.75R) and trail in steps: every further 0.25R of peak
   # gain moves the stop up to keep half of that gain. Paper only.
-  activate_r: 0.5
+  # 9 Dec 2026: activation moved back to +0.75R (stepped trail kept) after the 7/8 Dec replays showed the
+  # +0.5R start closing winners too early (8 Dec +0.93k -> +8.3k, 7 Dec -0.17k -> +2.6k). Set 0.5 to undo.
+  activate_r: 0.75
   step_r: 0.25
   step_keep_share: 0.5
   lock_r: 1.5

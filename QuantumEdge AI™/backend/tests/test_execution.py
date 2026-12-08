@@ -90,8 +90,12 @@ def test_ratchet_is_monotonic_and_follows_r_levels(cfg):
 
 
 def test_ratchet_steps_up_with_the_position_value(cfg):
-    """8 Dec 2026: the stop moved once (at +0.84R) and then stayed while the position ran to +1.3R."""
-    em = ExitManager(cfg, lambda *_: "id")
+    """8 Dec 2026: the stop moved once (at +0.84R) and then stayed while the position ran to +1.3R.
+    The stepping is tested with the 8 Dec activation (+0.5R); the default moved to +0.75R on 9 Dec."""
+    import copy
+    c05 = copy.deepcopy(cfg)
+    c05["ratchet"]["activate_r"] = 0.5
+    em = ExitManager(c05, lambda *_: "id")
     t = ms(10, 0)
     pos = _pos(t)
     stops = []
@@ -104,6 +108,21 @@ def test_ratchet_steps_up_with_the_position_value(cfg):
     assert stops[4] == 105.0                                 # +1.0R
     assert stops[5] == 106.25                                # +1.25R
     assert stops[6] == stops[7] == 106.25                    # no new step; a pullback never lowers it
+
+
+def test_default_ratchet_starts_at_075r(cfg):
+    """9 Dec 2026: the default activation is +0.75R; at +0.5R the stop has not moved, from +0.75R it steps."""
+    assert cfg["ratchet"]["activate_r"] == 0.75
+    em = ExitManager(cfg, lambda *_: "id")
+    t = ms(10, 0)
+    pos = _pos(t)
+    stops = []
+    for i, bid in enumerate([105, 106, 107.5, 110]):
+        em.evaluate(pos, {CE: obs(CE, t + i * 1000, bid=bid, ask=bid + 0.5)}, t + i * 1000, "NORMAL", None, None, False)
+        stops.append(pos.stop)
+    assert stops[:2] == [90.0, 90.0]                         # +0.5R, +0.6R: not active yet
+    assert stops[2] == 103.75                                # +0.75R: keeps half of the 0.75R step
+    assert stops[3] == 105.0                                 # +1.0R
 
 
 def test_hard_stop_exit(cfg):

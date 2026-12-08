@@ -246,6 +246,12 @@ class Supervisor:
                 records.append(decision(self.new_id, now_ms, "SUPERVISOR", "DUPLICATE_SUPPRESSED", ["SUP_DUPLICATE_RECENT"],
                                         {"candidate_id": keep.candidate_id}, "P08-supervisor"))
                 return records, None
+        if self.reentry_blocked(u, keep.direction, now_ms):
+            keep.state = "SUPERVISOR_REJECTED"
+            records.append(decision(self.new_id, now_ms, "SUPERVISOR", "NO_TRADE", ["SUP_REENTRY_BLOCK"],
+                                    {"candidate_id": keep.candidate_id,
+                                     "block_min": self.cfg.supervisor.get("reentry_block_min")}, "P08-supervisor"))
+            return records, None
         if open_directions.get(u) == keep.direction:
             records.append(decision(self.new_id, now_ms, "SUPERVISOR", "REJECTED", ["SUP_NO_PYRAMIDING"],
                                     {"candidate_id": keep.candidate_id}, "P08-supervisor"))
@@ -256,11 +262,23 @@ class Supervisor:
             return records, None
         return records, keep
 
+    def reentry_blocked(self, underlying: str, direction: int, now_ms: int) -> bool:
+        """Same-direction re-entry block (8 Dec 2026, off by default): True when an entry in the same
+        direction on the same underlying was authorised less than reentry_block_min minutes ago,
+        whatever its expiry or engine. Used by every entry path, scalps included."""
+        s = self.cfg.supervisor
+        if not s.get("reentry_block_enabled"):
+            return False
+        window = float(s.get("reentry_block_min") or 0) * 60_000
+        return any(r["underlying"] == underlying and r["direction"] == direction and 0 <= now_ms - r["ts_ms"] < window
+                   for r in self.recent)
+
     def authorise(self, keep: Candidate, risk_dec: dict[str, Any], now_ms: int) -> dict[str, Any]:
         rec = decision(self.new_id, now_ms, "SUPERVISOR", "AUTHORISED_FOR_PAPER", [],
                        {"candidate_id": keep.candidate_id, "risk_decision": risk_dec["decision_id"]},
                        "P08-supervisor", version=SUPERVISOR_VERSION, operating_mode="PAPER")
         self.recent.append({"underlying": keep.underlying, "direction": keep.direction, "ts_ms": now_ms,
-                            "expiry": keep.legs[0].expiry if keep.legs else None})
+                            "expiry": keep.legs[0].expiry if keep.legs else None,
+                            "spot": (keep.economics or {}).get("spot")})
         self.recent = [r for r in self.recent if now_ms - r["ts_ms"] < 3600_000]
         return rec
