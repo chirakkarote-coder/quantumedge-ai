@@ -109,9 +109,9 @@ function SourcePicker({ src, setSrc, counts }: { src: Src; setSrc: (s: Src) => v
 /* ---------------------------------------------------------------- hub */
 export function JournalHub() {
   const [tab, setTab] = useState<Tab>(() => (localStorage.getItem("qe.jb.tab") as Tab) || "Executive");
-  const [src, setSrc] = useState<Src>(() => (localStorage.getItem("qe.jb.src") as Src) || "live");
+  const [src, setSrc] = useState<Src>(() => (localStorage.getItem("qe.jb.src2") as Src) || "all");
   const [trade, setTrade] = useState<string | null>(null);
-  useEffect(() => { try { localStorage.setItem("qe.jb.tab", tab); localStorage.setItem("qe.jb.src", src); } catch { /* private mode */ } }, [tab, src]);
+  useEffect(() => { try { localStorage.setItem("qe.jb.tab", tab); localStorage.setItem("qe.jb.src2", src); } catch { /* private mode */ } }, [tab, src]);
   const open = (id: string) => { setTrade(id); setTab("Trade Review"); };
   const { data: cnt } = usePoll<any>("/api/jbook/counts", 30000);
   return (
@@ -125,6 +125,8 @@ export function JournalHub() {
           <Badge kind="warn">PAPER ONLY · LIVE EXECUTION LOCKED</Badge>
         </div>
       </div>
+      {src === "live" && !cnt?.counts?.LIVE_PAPER && ((cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)) > 0 && tab !== "Session log" &&
+        <div className="card jb-note">No live paper trade is saved yet, but {(cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)} trade(s) from replays are. <button className="link" onClick={() => setSrc("all")}>Show all trades</button></div>}
       {tab === "Executive" && <Executive src={src} onOpen={open} />}
       {tab === "Analytics" && <Analytics src={src} />}
       {tab === "Trade Review" && <TradeReview src={src} id={trade} setId={setTrade} />}
