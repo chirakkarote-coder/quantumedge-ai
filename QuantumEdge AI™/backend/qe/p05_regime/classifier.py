@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from ..common.enums import Regime
+from ..common.score_display import regime_display
 from ..config import Config
 from ..p04_features.features import FeatureSet
 
@@ -49,6 +50,9 @@ class RegimeState:
     explanation: list[str] = field(default_factory=list)
     classifier_version: str = CLASSIFIER_VERSION
     candidate_code: int | None = None
+    candidate_margin: float | None = None
+    incumbent_margin: float | None = None
+    switch_rule: str | None = None
 
     @property
     def direction(self) -> int:
@@ -61,6 +65,7 @@ class RegimeState:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["regime_ref"] = f"REG{self.regime_code:02d}" if self.regime_code else None
+        d["display"] = regime_display(d)   # 0-100 values for screens only (SDD decision 2)
         return d
 
 
@@ -104,6 +109,24 @@ def expected_session_range(fs: FeatureSet, minutes_left: float, days_to_expiry: 
         return None if atr is None else atr * math.sqrt(max(minutes_left, 5) / 5)
     T = max(days_to_expiry, 1 / 375) * 375
     return k * straddle * math.sqrt(max(minutes_left, 1) / T)
+
+
+def missing_mandatory_inputs(fs: FeatureSet) -> list[str]:
+    """SDD decision 8: the extended mandatory inputs that are missing on this bar.
+
+    The underlying price is already covered by the DQ-04 gate. Used only when
+    regime.mandatory_inputs_extended is on (off by default).
+    """
+    ctx = fs.ctx
+    missing = []
+    vols = ctx.get("fut_volumes") or []
+    if not vols or not vols[-1]:
+        missing.append("FUT_VOLUME")
+    if ctx.get("fut_oi") is None:
+        missing.append("FUT_OI")
+    if ctx.get("straddle") is None:      # both ATM CE and PE need a bid and an ask
+        missing.append("ATM_QUOTES")
+    return missing
 
 
 class RegimeClassifier:
@@ -236,6 +259,59 @@ class RegimeClassifier:
         Q = 0.0 if mandatory_blocked else 0.8 if any_degraded else 1.0
         return A * fs.coverage * Q, A
 
+    # ---- rule margin (SDD decision 10) ----------------------------------------
+    def rule_margin(self, code: int, dims: dict[str, str], fs: FeatureSet) -> float | None:
+        """How far a label's own primary condition clears its threshold, scaled 0-1.
+
+        Evaluated for any label on the current bar's data, so the candidate and the
+        incumbent can be compared. 0 = the condition is at (or short of) its threshold,
+        1 = it clears it by a full band. None when the inputs are missing.
+        """
+        r, ctx, D = self.cfg.regime, fs.ctx, fs.D
+
+        def clr(x: float | None, lo: float, width: float) -> float | None:
+            if x is None or width <= 0:
+                return None
+            return max(0.0, min(1.0, (x - lo) / width))
+
+        b = r["direction_bands"]
+        sgn = 1 if code in BULLISH_REGIMES else -1 if code in BEARISH_REGIMES else 0
+        dd = None if D is None else D * sgn          # D in the label's own direction
+        if code == Regime.CHOPPY_WHIPSAW:
+            chop, er, vx = ctx.get("chop"), ctx.get("er"), ctx.get("vwap_crosses")
+            parts = [clr(chop, r["chop_threshold"], 100 - r["chop_threshold"]),
+                     clr(None if er is None else -er, -r["efficiency_ratio_min"], r["efficiency_ratio_min"]),
+                     clr(vx, r["vwap_cross_max"], r["vwap_cross_max"])]
+            parts = [p for p in parts if p is not None]
+            return max(parts) if parts else None
+        if code in (Regime.VOLATILE_BULLISH, Regime.VOLATILE_BEARISH, Regime.HIGH_VOLATILITY):
+            vb = r["atr_pct_percentile"]
+            vol = clr(ctx.get("atr_pct_percentile"), vb["high"], 100 - vb["high"])
+            if code == Regime.HIGH_VOLATILITY:
+                neu = clr(None if D is None else -abs(D), -b["weak"], b["weak"])
+                return None if vol is None or neu is None else min(vol, neu)
+            dirm = clr(dd, b["normal"], b["strong"] - b["normal"])
+            return None if vol is None or dirm is None else min(vol, dirm)
+        if code in (Regime.BULLISH_BREAKOUT, Regime.BEARISH_BREAKDOWN):
+            e = r["rvol_bands"]["expanding"]
+            return clr(ctx.get("rvol"), e, e)
+        if code in (Regime.BULLISH_EXHAUSTION, Regime.BEARISH_EXHAUSTION):
+            return clr(len(self.exhaustion_signs(fs)), 2, 4)
+        if code in (Regime.BULLISH_REVERSAL, Regime.BEARISH_REVERSAL):
+            return clr(dd, 0, b["strong"])
+        if code in (Regime.STRONG_BULLISH, Regime.STRONG_BEARISH):
+            return clr(dd, b["strong"], 100 - b["strong"])
+        if code in (Regime.BULLISH, Regime.BEARISH):
+            return clr(dd, b["normal"], b["strong"] - b["normal"])
+        if code in (Regime.WEAK_BULLISH, Regime.WEAK_BEARISH):
+            return clr(dd, b["weak"], b["normal"] - b["weak"])
+        if code == Regime.LOW_VOLATILITY:
+            vb = r["atr_pct_percentile"]
+            p = ctx.get("atr_pct_percentile")
+            return clr(None if p is None else -p, -vb["low"], vb["low"])
+        # Sideways family: how neutral D is.
+        return clr(None if D is None else -abs(D), -b["weak"], b["weak"])
+
     # ---- label (priority list, first match wins) ----------------------------
     def label(self, dims: dict[str, str], fs: FeatureSet, prev: RegimeState | None,
               expected: float | None) -> int | None:
@@ -322,18 +398,30 @@ class RegimeClassifier:
         elif lims:
             status = "CLASSIFIED_WITH_LIMITATIONS"
 
-        # Hysteresis: a new label needs 2 consecutive evaluations (SDD: the
-        # 0.15 margin rule cannot fire as written, so persistence is the path).
+        # Hysteresis: a new label needs hysteresis_bars consecutive evaluations. With
+        # margin_switch_enabled (SDD decision 10, off by default) it may switch at once
+        # when its rule margin beats the incumbent's by hysteresis_margin.
         final_code = code
+        cand_m = inc_m = None
+        switch_rule = None
         if prev and prev.regime_code and code and code != prev.regime_code and status != "DATA_INSUFFICIENT":
             pc, n = self.pending.get(u, (code, 0))
             n = n + 1 if pc == code else 1
             self.pending[u] = (code, n)
-            if n < self.cfg.regime["hysteresis_bars"]:
+            cand_m = self.rule_margin(int(code), dims, fs)
+            inc_m = self.rule_margin(int(prev.regime_code), dims, fs)
+            early = (self.cfg.regime.get("margin_switch_enabled", False)
+                     and cand_m is not None and inc_m is not None
+                     and cand_m - inc_m >= self.cfg.regime["hysteresis_margin"])
+            if n >= self.cfg.regime["hysteresis_bars"]:
+                self.pending.pop(u, None)
+                switch_rule = "PERSISTENCE"
+            elif early:
+                self.pending.pop(u, None)
+                switch_rule = "MARGIN"
+            else:
                 final_code = prev.regime_code
                 status = "TRANSITIONAL"
-            else:
-                self.pending.pop(u, None)
         else:
             self.pending.pop(u, None)
 
@@ -367,6 +455,9 @@ class RegimeClassifier:
             previous=({"regime_code": prev.regime_code, "since_ms": prev.as_of_ms} if prev else None),
             limitations=lims, exhaustion_signs=signs, expected_range=expected, drivers=drivers,
             candidate_code=int(code) if code else None,
+            candidate_margin=None if cand_m is None else round(cand_m, 4),
+            incumbent_margin=None if inc_m is None else round(inc_m, 4),
+            switch_rule=switch_rule,
         )
         self._explain(state, fs)
         if prev is None or state.regime_code != prev.regime_code:

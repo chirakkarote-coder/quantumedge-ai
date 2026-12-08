@@ -16,6 +16,7 @@ from typing import Any, Callable
 from ..common.clock import in_window, ms_to_ist
 from ..common.enums import Provenance
 from ..common.models import ChainRow, ChainSnapshot, Instrument, Observation
+from ..common.score_display import candidate_display
 from ..config import Config
 from ..p04_features import black76
 from ..p04_features.features import FeatureSet
@@ -112,7 +113,9 @@ class Candidate:
             self.reasons.append(code)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["display"] = candidate_display(d)   # 0-100 values for screens only (SDD decision 2)
+        return d
 
 
 @dataclass
