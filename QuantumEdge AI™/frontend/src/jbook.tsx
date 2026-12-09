@@ -126,8 +126,8 @@ export function JournalHub() {
           <Badge kind="warn">PAPER ONLY · LIVE EXECUTION LOCKED</Badge>
         </div>
       </div>
-      {src === "live" && !cnt?.counts?.LIVE_PAPER && ((cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)) > 0 && tab !== "Session log" &&
-        <div className="card jb-note">No live paper trade is saved yet, but {(cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)} trade(s) from replays are. <button className="link" onClick={() => setSrc("all")}>Show all trades</button></div>}
+      {src === "live" && ((cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)) > 0 && tab !== "Session log" &&
+        <div className="card jb-note">Showing live paper trades only ({cnt?.counts?.LIVE_PAPER ?? 0}). {(cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)} more trade(s) from replays are saved and hidden by this choice. <button className="link" onClick={() => setSrc("all")}>Show all trades</button></div>}
       {tab === "Executive" && <Executive src={src} onOpen={open} />}
       {tab === "Analytics" && <Analytics src={src} />}
       {tab === "Trade Review" && <TradeReview src={src} id={trade} setId={setTrade} />}
