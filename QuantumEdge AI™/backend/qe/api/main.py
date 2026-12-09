@@ -69,6 +69,8 @@ def _data_dir() -> Path:
 
 DATA_DIR = _data_dir()
 os.environ.setdefault("QE_INTEL_STATE_DIR", str(DATA_DIR / "regime_intel"))   # warm start of the advisory regime engine
+os.environ.setdefault("QE_USER_SETTINGS", str(DATA_DIR / "settings" / "user_settings.json"))  # paper capital etc. (9 Dec 2026)
+get_config.cache_clear()
 
 
 class RunRequest(BaseModel):
@@ -934,6 +936,46 @@ def config_ep() -> dict:
     """Read-only view of the starting values in qe_config.yaml (no secrets live there)."""
     cfg = get_config()
     return {"config_hash": cfg.hash, "operating_mode": "PAPER", "config": dict(cfg)}
+
+
+class PaperCapitalRequest(BaseModel):
+    capital: float | None = None      # None = go back to the qe_config.yaml value
+
+
+def _paper_capital_state() -> dict:
+    from ..config import load_config, read_user_settings, user_settings_path, PAPER_CAPITAL_MIN, PAPER_CAPITAL_MAX
+    yaml_cap = float(load_config()["risk"]["paper_capital"])
+    ov = read_user_settings().get("risk.paper_capital")
+    with runner.lock:
+        p = runner.platform
+        running = float(p.risk.book.capital) if p is not None else None
+    eff = ov if ov is not None else yaml_cap
+    return {"capital": eff, "yaml_capital": yaml_cap, "override": ov,
+            "source": "app setting" if ov is not None else "qe_config.yaml",
+            "settings_file": str(user_settings_path()), "yaml_file": "backend/config/qe_config.yaml › risk.paper_capital",
+            "running_session_capital": running,
+            "pending_restart": running is not None and abs(running - eff) > 0.005,
+            "min": PAPER_CAPITAL_MIN, "max": PAPER_CAPITAL_MAX, "mode": "PAPER"}
+
+
+@app.get("/api/settings/paper-capital")
+def paper_capital_get() -> dict:
+    return _paper_capital_state()
+
+
+@app.post("/api/settings/paper-capital")
+def paper_capital_set(body: PaperCapitalRequest, request: Request) -> dict:
+    """Change the paper trading capital (paper only; there is no live money anywhere in the app). Saved to
+    <data>/settings/user_settings.json, so it survives app updates; a running session keeps its capital until
+    the next session start, because its risk limits and open positions were sized on the old value."""
+    _local_only(request)
+    from ..config import set_paper_capital
+    try:
+        set_paper_capital(body.capital)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    log.info("paper capital set to %s", "yaml value" if body.capital is None else f"{body.capital:,.0f}")
+    return _paper_capital_state()
 
 
 @app.get("/api/lifecycle/{correlation_id}")

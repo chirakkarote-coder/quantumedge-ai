@@ -726,12 +726,12 @@ export function ApiList() {
 
 export function SystemHealth() {
   const { data } = usePoll<any>("/api/system", 3000);
-  const kind = (s: string) => (s === "OK" ? "ok" : s === "UNAVAILABLE" || s === "BLOCKED" || s === "HALTED" ? "bad" : "warn");
+  const kind = (s: string) => (s === "OK" ? "ok" : s === "NOT USED" ? "muted" : s === "UNAVAILABLE" || s === "BLOCKED" || s === "HALTED" ? "bad" : "warn");
   return (
     <div className="grid two">
       <Card title="Component health" className="span2">
         <Table cols={[{ k: "component", label: "Component" }, { k: "state", label: "State", r: (c) => <Badge kind={kind(c.state)}>{c.state}</Badge> }, { k: "detail", label: "Detail" }]} rows={data?.components ?? []} />
-        <p className="small muted">Database and Redis are optional on this PC: without them events are kept in memory for the session.</p>
+        <p className="small muted">NOT USED is normal here, not a fault. The app saves what it keeps (paper trades with orders and fills, decisions, journal, recorded market data as CSV, settings) as files in the QuantumEdge-data folder, so it needs no database server. PostgreSQL (DATABASE_URL) and Redis (REDIS_URL) are optional extras for a multi-machine set-up; without PostgreSQL the raw tick-by-tick event stream is simply not archived after the app closes.</p>
       </Card>
     </div>
   );

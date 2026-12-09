@@ -241,9 +241,12 @@ def system(p: Any | None, run_info: dict, bus: Any, store: Any) -> dict[str, Any
         return {"component": name, "state": state, "detail": detail}
     comps = [c("Application", "OK", f"run state {run_info.get('state')}"),
              c("API", "OK", "serving"),
-             c("Database", "OK" if store.conn is not None else "UNAVAILABLE",
-               "PostgreSQL connected" if store.conn is not None else "DATABASE_URL not set; events kept in memory only"),
-             c("Event infrastructure", "OK", "Redis Streams" if bus.redis is not None else "in-memory bus (REDIS_URL not set)")]
+             # 9 Dec 2026: the app stores everything it keeps as files; PostgreSQL is an optional extra copy of the raw
+             # event stream. Not having it is the normal set-up on this PC, so it is NOT USED, not UNAVAILABLE.
+             c("Database (optional)", "OK" if store.conn is not None else "NOT USED",
+               "PostgreSQL connected: raw events are also copied to the database" if store.conn is not None else
+               "Not needed: trades, orders, fills, journal and recorded data are saved as files"),
+             c("Event infrastructure", "OK", "Redis Streams" if bus.redis is not None else "in-memory bus (normal on one PC; Redis not needed)")]
     if p is None:
         comps.append(c("Market data", "UNAVAILABLE", "no session running"))
         return {"components": comps}
