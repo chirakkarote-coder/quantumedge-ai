@@ -43,7 +43,7 @@ export function TradeChart({ tr, height = 300 }: { tr: any; height?: number }) {
 
 /** Manual exit of an open PAPER position (Manoj, 8 Dec 2026), next to the ratchet and automatic exits. It places a
  *  paper exit order at once, filled at the executable bid like every other exit. No live order is ever sent. */
-export function ManualExitButton({ tradeId, status }: { tradeId: string; status: string }) {
+export function ManualExitButton({ tradeId, status, onDone }: { tradeId: string; status: string; onDone?: () => void }) {
   const [state, setState] = useState<"idle" | "busy" | "done" | string>("idle");
   if (status !== "OPEN" && state !== "done") return null;
   const go = async () => {
@@ -52,6 +52,7 @@ export function ManualExitButton({ tradeId, status }: { tradeId: string; status:
     try {
       await post(`/api/trades/${tradeId}/exit`, {});
       setState("done");
+      onDone?.();
     } catch (e: any) {
       setState(`Could not exit: ${e.message || e}`);
     }
