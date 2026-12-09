@@ -318,7 +318,7 @@ export function PaperTradingWorkspace({ focus, go }: { focus: string; go: Go }) 
         <p className="small muted">This pad shows what the engine would do. There is no manual order entry and no connection to live order routing; a paper order needs the supervisor's AUTHORISED_FOR_PAPER record.</p>
       </Card>
 
-      <Card title="Active paper positions" className="c8" right={<button className="link" onClick={() => go("trading", "Open Positions")}>Detail</button>}>
+      <Card title="Active paper positions" className="c8" right={<button className="link" onClick={() => go("trading", "Live Desk")}>Detail</button>}>
         {!ex ? <Empty>Loading…</Empty> : !open.length && !closed.length ? <p className="small muted">No paper positions this session.</p> : <>
           {!open.length && <p className="small muted">No open paper positions. The {closed.length} closed today are listed below.</p>}
           <Table dense cols={[
@@ -336,7 +336,7 @@ export function PaperTradingWorkspace({ focus, go }: { focus: string; go: Go }) 
         <p className="small muted">Values are executable bids (what a paper exit would get), not mids. Position Greeks: see the leg detail in Open Positions.</p>
       </Card>
 
-      <Card title="Execution analytics" className="c12" right={<button className="link" onClick={() => go("trading", "Execution Analytics")}>Detail</button>}>
+      <Card title="Execution analytics" className="c12" right={<button className="link" onClick={() => go("trading", "Orders & Fills")}>Detail</button>}>
         {!ea ? <Empty>Loading…</Empty> : <>
           <div className="tiles six">
             <div><span>Orders</span><b>{ea.orders ?? 0}</b></div>

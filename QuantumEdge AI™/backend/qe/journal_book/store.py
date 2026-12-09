@@ -84,6 +84,31 @@ class JournalStore:
             self._cache = (stamp, len(files), out)
             return out
 
+    # ------------------------------------------------------------------ decisions (9 Dec 2026)
+    def append_event(self, day: str, rec: dict[str, Any]) -> None:
+        """One selection or decision record per line: <journal>/decisions/<day>.jsonl (append only)."""
+        d = self.root / "decisions"
+        with self.lock:
+            d.mkdir(parents=True, exist_ok=True)
+            with (d / f"{_safe(day)}.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, default=str) + "\n")
+
+    def events(self, day: str) -> list[dict[str, Any]]:
+        f = self.root / "decisions" / f"{_safe(day)}.jsonl"
+        if not f.exists():
+            return []
+        out = []
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+
+    def event_days(self) -> list[str]:
+        d = self.root / "decisions"
+        return sorted((f.stem for f in d.glob("*.jsonl")), reverse=True) if d.is_dir() else []
+
     def trade(self, trade_id: str) -> dict[str, Any] | None:
         return next((t for t in self.trades() if t.get("trade_id") == trade_id), None)
 

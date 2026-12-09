@@ -92,4 +92,33 @@ def trade_row(p: Any, t: Any, rat: dict[str, list[dict]]) -> dict[str, Any] | No
         "marks": [{"t": m["t"], "value": m["value"], "stop": round(m["stop"], 2), "target": m.get("target")} for m in pos.marks],
         "score": getattr(c, "score", None),
         "entry_snapshot": snap or None,
+        # 9 Dec 2026 (Trading rework): the execution evidence is saved with the trade, so Orders & Fills and
+        # Reconciliation still work after a restart. One correlation ID links the decisions to this trade.
+        "correlation_id": rec.get("correlation_id"),
+        "orders": [order_dict(o) for o in (t.entry_order, t.exit_order) if o is not None],
+        "fills": [fill_dict(f) for f in fills],
+        "exit_event": exit_event(p, t.trade_id),
     }
+
+
+def order_dict(o: Any) -> dict[str, Any]:
+    return {"order_id": o.order_id, "trade_id": o.trade_id, "purpose": o.purpose, "status": o.status, "reason": o.reason,
+            "created_ms": o.created_ms, "eligible_ms": o.eligible_ms, "closed": o.closed,
+            "fill_model_version": o.fill_model_version, "rejections": list(o.rejections or [])[-20:],
+            "legs": [{"instrument_id": l.instrument_id, "side": l.side, "qty": l.qty, "filled": l.filled, "limit": l.limit}
+                     for l in o.legs]}
+
+
+def fill_dict(f: dict[str, Any]) -> dict[str, Any]:
+    q = f.get("quote") or {}
+    return {k: f.get(k) for k in ("fill_id", "order_id", "trade_id", "purpose", "instrument_id", "side", "qty", "price",
+                                  "fill_ms", "label", "fill_model_version", "fast_market_slippage", "quote_age_ms")} | {
+        "quote": {k: q.get(k) for k in ("bid", "ask", "exchange_ms", "receive_ms", "provenance")}}
+
+
+def exit_event(p: Any, trade_id: str) -> dict[str, Any] | None:
+    try:
+        evs = [e["payload"] for e in p.bus.latest("qe.exit.event.v1", 2000) if e["payload"].get("trade_id") == trade_id]
+    except Exception:  # noqa: BLE001
+        return None
+    return evs[-1] if evs else None

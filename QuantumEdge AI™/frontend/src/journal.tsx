@@ -86,6 +86,16 @@ function TradeDetail({ tr }: { tr: any }) {
       <h4 className="small">Entry to exit</h4>
       <TradeChart tr={tr} />
       <h4 className="small">Ratchet steps</h4>
+      <RatchetSteps tr={tr} />
+      {cd.total != null && <p className="small muted">Costs: {Object.entries(cd).filter(([k, v]) => typeof v === "number" && k !== "total").map(([k, v]) => `${k.replace(/_/g, " ")} ${inr(v)}`).join(" · ")}.</p>}
+    </div>
+  );
+}
+
+/** Each ratchet step with the stop it set and the P&L it locked (moved here from the Session log, 9 Dec 2026). */
+export function RatchetSteps({ tr }: { tr: any }) {
+  return (
+    <>
       {!tr.ratchet_steps?.length ? <p className="small muted">The ratchet never activated: the position did not gain enough (it starts at the configured share of 1R) before it closed.</p> :
         <Table dense rows={[
           { k: "entry", t: t(tr.entry_ist), from: "—", to: "entry", stop: tr.initial_stop, value: tr.entry_value, locked: (tr.initial_stop - tr.entry_value) * tr.qty, reason: "initial stop" },
@@ -98,8 +108,7 @@ function TradeDetail({ tr }: { tr: any }) {
           { k: "locked", label: "P&L locked by the stop", num: true, r: (r) => <span className={pnlCls(r.locked)}>{inr(r.locked)}</span> },
           { k: "reason", label: "Why", r: (r) => <span className="small">{r.reason}</span> },
         ]} />}
-      {cd.total != null && <p className="small muted">Costs: {Object.entries(cd).filter(([k, v]) => typeof v === "number" && k !== "total").map(([k, v]) => `${k.replace(/_/g, " ")} ${inr(v)}`).join(" · ")}.</p>}
-    </div>
+    </>
   );
 }
 

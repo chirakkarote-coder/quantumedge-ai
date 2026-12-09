@@ -114,6 +114,7 @@ class Platform:
         self.on_trade_closed = None       # host hook: save each closed paper trade to the journal (8 Dec 2026)
         self.journal_iv_rank = None       # host hook: IV Rank from stored IV history for the entry snapshot
         self.on_trade_update = None       # host hook: save an OPEN / EXITING trade as it happens (8 Dec 2026)
+        self.on_event = None              # host hook: save each selection and decision record (9 Dec 2026, display only)
         self._jsaved: dict[str, tuple[int, float]] = {}   # trade id -> (engine ms, wall s) of the last open save
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
@@ -360,6 +361,7 @@ class Platform:
             self.publish("candidate", c.to_dict(), "P07", und_id, corr)
         self.publish("selection", sel, "P07", und_id, corr)
         self.selections.append(sel)
+        self._emit("selection", sel)
 
         if sel["decision"] != "SELECTED":
             if sel["decision"] == "NO_TRADE":
@@ -448,6 +450,7 @@ class Platform:
         self.recheck_stats["selected"] += 1
         sel.update(correlation_id=corr, trigger="10S_RECHECK")
         self.selections.append(sel)
+        self._emit("selection", sel)
         self.publish("selection", sel, "P07", f"NSE_IDX_{u}", corr)
         for r in sup_recs:
             self._decision(r, corr)
@@ -602,6 +605,7 @@ class Platform:
                "underlying": u, "direction": d, "ts_ms": now, "correlation_id": corr, "trigger": "SCALP_TRIGGER",
                "regime_ts": regime.as_of_ms, "forecast_ids": c.forecast_ids, "validation": "UNVALIDATED"}
         self.publish("selection", sel, "P07", f"NSE_IDX_{u}", corr)
+        self._emit("selection", sel)
         self._decision(rsk, corr)
         auth = self.supervisor.authorise(c, rsk, now)
         self._decision(auth, corr)
@@ -676,6 +680,24 @@ class Platform:
         rec["config_hash"] = self.cfg.hash
         self.decisions.append(rec)
         self.journal.record(corr, "decision", rec)
+        self._emit("decision", rec)
+
+    def _emit(self, kind: str, rec: dict) -> None:
+        """Hand a selection or decision record to the host (Trading › Entry & Exit Decisions keeps them on disk).
+        A copy is passed, with the selected candidate's strategy, direction and score for a selection; the hook
+        never changes a decision and an error in it never stops the feed."""
+        if self.on_event is None:
+            return
+        try:
+            out = dict(rec)
+            if kind == "selection" and out.get("best") and not out.get("strategy_id"):
+                c = next((x for x in self.latest_candidates.get(out.get("underlying"), []) if x.get("candidate_id") == out["best"]), None)
+                if c:
+                    out.update(strategy_id=c.get("strategy_id"), strategy_name=c.get("strategy_name"),
+                               direction=c.get("direction"), score=c.get("score"))
+            self.on_event(kind, out)
+        except Exception:  # noqa: BLE001  saving must never stop the feed
+            pass
 
     # ---- Stage 15: paper execution -----------------------------------------------
     def _place_entry(self, c, rsk: dict, auth: dict, corr: str) -> None:
@@ -726,6 +748,11 @@ class Platform:
             t.record.update(status="UNFILLED", reason=t.entry_order.reason)
             self.publish("position", {"trade_id": t.trade_id, "status": "UNFILLED"}, "P09", None,
                          t.record["correlation_id"])
+            if self.on_event is not None:      # Orders & Fills keeps unfilled orders too (9 Dec 2026, display only)
+                from .journal_book.rows import order_dict
+                self._emit("order", {**order_dict(t.entry_order), "correlation_id": t.record["correlation_id"],
+                                     "underlying": c.underlying, "strategy_id": c.strategy_id,
+                                     "strategy_name": getattr(c, "strategy_name", None), "ts_ms": self.now_ms})
             return
         qty = min(l.filled for l in t.entry_order.legs)
         entry_value = 0.0
