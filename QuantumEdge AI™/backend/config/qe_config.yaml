@@ -164,7 +164,7 @@ entry_filters:
   scalp_min_stop_atr: 0
   # Skip a trade whose round-trip charges at the approved size exceed this % of the money at risk; 0 = off.
   # (9 Dec live: 13-83% of risk on 1-lot trades vs 2-4% on 8 Dec.) Reason RSK_COSTS_VS_RISK.
-  max_cost_to_risk_pct: 0
+  max_cost_to_risk_pct: 15       # Manoj switched it on, 9 Dec 2026 (18:14 IST); 0 = off
 
 execution:
   fill_model_version: fill-1.0.0

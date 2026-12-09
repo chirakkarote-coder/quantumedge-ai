@@ -81,7 +81,8 @@ def test_scalp_switches_reject_with_reason_codes(monkeypatch):
 
 def test_second_review_switches_off_by_default():
     f = load_config()["entry_filters"]
-    assert f["block_unsuitable"] is False and f["scalp_min_stop_atr"] == 0 and f["max_cost_to_risk_pct"] == 0
+    assert f["block_unsuitable"] is False and f["scalp_min_stop_atr"] == 0
+    assert f["max_cost_to_risk_pct"] == 15                             # switched on by Manoj, 9 Dec 2026
     p, _ = _platform()
     bad = SimpleNamespace(dimensions={"options_suitability": "UNSUITABLE"})
     assert p._entry_filter_reasons("NIFTY", -1, bad, 26000.0, 20.0, ms(12, 0)) == []
@@ -98,7 +99,7 @@ def test_block_unsuitable():
 def test_cost_to_risk_gate():
     from qe.p08_authorisation.authorise import RiskService
     from tests.test_authorisation import cand, regime
-    off = RiskService(get_config(), lambda *_: "id").approve(cand("a", "REGIME_COMMANDER", 1, 80, 100.0), regime("HIGH"), ms(10, 0))
+    off = RiskService(_with(max_cost_to_risk_pct=0), lambda *_: "id").approve(cand("a", "REGIME_COMMANDER", 1, 80, 100.0), regime("HIGH"), ms(10, 0))
     assert off["outcome"] in ("APPROVED", "REDUCED") and off["cost_to_risk_pct"] is None
     rs = RiskService(_with(max_cost_to_risk_pct=15), lambda *_: "id")
     # a Rs 250 option: the premium cap allows one lot, and a 4-point stop risks only Rs 300 on it
