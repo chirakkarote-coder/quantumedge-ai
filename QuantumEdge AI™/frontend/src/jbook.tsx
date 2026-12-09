@@ -654,6 +654,9 @@ function TradeDeep({ t, reload }: { t: any; reload: () => void }) {
     <>
       <Card title={<>Trade {t.trade_id.slice(0, 8)} · {t.underlying} · {t.setup}</>} right={<span className="jb-row">
         <Badge kind={t.net_pnl == null ? (t.status === "INTERRUPTED" ? "warn" : "info") : t.net_pnl >= 0 ? "ok" : "bad"}>{t.net_pnl == null ? (t.status ?? "OPEN") : `NET ${inr(t.net_pnl)}`}</Badge>
+        {/* Manual exit beside NET (Manoj, 9 Dec 2026): only for an OPEN paper trade of the running session; it calls the
+            same paper exit endpoint as Open Positions. Live execution stays locked. */}
+        {t.status === "OPEN" && <ManualExitButton key={t.trade_id} tradeId={t.trade_id} status={t.status} onDone={reload} />}
         <Badge kind="muted">{t.source}</Badge>{t.grade !== "Ungraded" && <Badge kind="info">GRADE {t.grade}</Badge>}</span>}>
         {t.status === "INTERRUPTED" && <p className="jb-note">This trade was still open when the app stopped (restart or a new session). Shown with its last saved value; its open P&L of {inr(t.open_pnl)} is not counted as realised.</p>}
         <div className="jb-tiles six">
