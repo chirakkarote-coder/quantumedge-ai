@@ -985,9 +985,8 @@ export function SettingsView() {
   return (
     <div className="grid two">
       <Card title="Configuration (read-only)" className="span2" right={<span className="muted small">hash <code>{String(data.config_hash).slice(0, 12)}</code></span>}>
-        <p className="small muted">Starting values from backend/config/qe_config.yaml, with any value you changed in this app laid over them (today only the paper capital, below). The platform never changes these itself; for any other value edit the file and restart. Operating mode is fixed to PAPER.</p>
+        <p className="small muted">Starting values from backend/config/qe_config.yaml, with any value you changed in this app laid over them (today only the paper capital, set in the card at the top of this page). The platform never changes these itself; for any other value edit the file and restart. Operating mode is fixed to PAPER.</p>
       </Card>
-      <PaperCapitalCard />
       {sections.map(([name, v]) => (
         <Card key={name} title={name.replace(/_/g, " ")}>
           <Table dense cols={[{ k: "k", label: "Setting" }, { k: "v", label: "Value" }]} rows={flat(v)} />
