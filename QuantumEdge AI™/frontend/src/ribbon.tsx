@@ -10,7 +10,7 @@ export type Kpi = {
 };
 
 const NA = new Set(["UNAVAILABLE", "NOT COMPUTED"]);
-const SHOW_STATUS = new Set(["ESTIMATED", "PROXY", "STATIC", "SYNTHETIC", "UNAVAILABLE", "NOT COMPUTED"]);
+const SHOW_STATUS = new Set(["ESTIMATED", "PROXY", "STATIC", "SYNTHETIC", "UNAVAILABLE", "NOT COMPUTED", "LAST AVAILABLE"]);
 
 function safeGet(k: string) { try { return localStorage.getItem(k); } catch { return null; } }
 function safeSet(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
@@ -59,7 +59,8 @@ export function KpiTile({ k, onDrill, compact, active, onClick }: { k: Kpi; onDr
       <span className="kl">{k.label}{k.stale && <i className="st" aria-label="stale">●</i>}</span>
       <span className="kv">
         <b className={`${na ? "" : k.tone ?? ""} ${!na && (k.value ?? "").length > 11 && !/^[-+₹\d]/.test(k.value ?? "") ? "txt" : ""}`}>{na ? "N/A" : k.value}</b>{k.unit && !na ? <small> {k.unit}</small> : null}
-        {compact && k.key.startsWith("px:") && k.sub ? <small className={k.tone ?? ""}>{k.sub.replace(/^[-+\d,.]+ \(/, "(")}</small> : null}
+        {compact && k.key.startsWith("px:") && k.sub && k.status !== "LAST AVAILABLE" ? <small className={k.tone ?? ""}>{k.sub.replace(/^[-+\d,.]+ \(/, "(")}</small> : null}
+        {compact && k.status === "LAST AVAILABLE" ? <em className="prov LASTAVAILABLE" title={k.sub ?? "Last available real value"}>LAST</em> : null}
         {compact && k.status === "SYNTHETIC" ? <em className="prov SYNTHETIC" title="Simulated data">S</em> : null}
       </span>
       {k.spark && k.spark.length > 1 && !compact ? <Spark pts={k.spark} tone={k.tone} /> : null}
@@ -89,30 +90,50 @@ export function Ribbon({ scope, title, focus, onDrill, level }: { scope: string;
   );
 }
 
-/** Level 1 global intelligence ribbon: pinned under the header on every page. */
+/** Folds the tiles with no source into one "Not available" tile, so the real values stay together. */
+function withNaTile(items: Kpi[], key: string, compact: boolean, render: (k: Kpi) => React.ReactNode) {
+  const na = items.filter((k) => NA.has(k.status));
+  const out = items.filter((k) => !NA.has(k.status)).map(render);
+  if (na.length) {
+    const k: Kpi = { key, label: "Not available", value: String(na.length), status: "DERIVED", tone: "",
+      sub: na.map((x) => x.label).join(" · "), hint: na.map((x) => `${x.label}: ${x.hint}`).join("\n") };
+    out.push(<KpiTile key={key} k={k} compact={compact} />);
+  }
+  return out;
+}
+
+const IDX_NAME: Record<string, string> = { NIFTY: "NIFTY 50", BANKNIFTY: "BANK NIFTY" };
+
+/** Level 1 global intelligence ribbon: pinned under the header on every page.
+ *  10 Dec 2026 (Manoj): two columns, NIFTY | BANK NIFTY, like the split pages, with the per-index KPIs in each
+ *  column and the shared ones (India VIX first, then paper P&L, capital, news, breadth, data, system) below. */
 export function GlobalRibbon({ focus, setFocus, onDrill }: { focus: string; setFocus: (u: string) => void; onDrill?: (d: string) => void }) {
   const [compact, setCompact] = useState(() => safeGet("qe.rb.1b") !== "e");     // compact by default (4 Dec)
-  const { data, error } = usePoll<any>(`/api/ribbon?scope=global&underlying=${focus}`, 3000);
-  const items: Kpi[] = data?.items ?? [];
+  const { data, error } = usePoll<any>("/api/ribbon_split", 3000);
+  const indices: string[] = data?.indices ?? ["NIFTY", "BANKNIFTY"];
+  const shared: Kpi[] = data?.shared ?? [];
+  const tile = (k: Kpi) => {
+    const m = k.key.match(/^px:(NIFTY|BANKNIFTY)$/);
+    return <KpiTile key={k.key} k={k} compact={compact} onDrill={onDrill}
+      active={!!m && m[1] === focus} onClick={m ? () => setFocus(m[1]) : undefined} />;
+  };
   return (
-    <div className={`gribbon ${compact ? "compact" : ""}`} role="region" aria-label="Global intelligence summary">
-      <div className={`kpis ${compact ? "row" : ""}`}>
-        {error && <span className="small neg">Global summary unavailable: {error}</span>}
-        {items.filter((k) => !NA.has(k.status)).map((k) => {
-          const m = k.key.match(/^px:(NIFTY|BANKNIFTY)$/);
-          return <KpiTile key={k.key} k={k} compact={compact} onDrill={onDrill}
-            active={!!m && m[1] === focus} onClick={m ? () => setFocus(m[1]) : undefined} />;
-        })}
-        {(() => {
-          const na = items.filter((k) => NA.has(k.status));
-          if (!na.length) return null;
-          const k: Kpi = { key: "na", label: "Not available", value: String(na.length), status: "DERIVED", tone: "",
-            sub: na.map((x) => x.label).join(" · "), hint: na.map((x) => `${x.label}: ${x.hint}`).join("\n") };
-          return <KpiTile key="na" k={k} compact={compact} />;
-        })()}
+    <div className={`gribbon gsplit-wrap ${compact ? "compact" : ""}`} role="region" aria-label="Global intelligence summary">
+      {error && <span className="small neg">Global summary unavailable: {error}</span>}
+      <div className="gsplit">
+        {indices.map((u, i) => (
+          <section key={u} className={`gcol ${i === 0 ? "left" : "right"} ${u === focus ? "on" : ""}`} aria-label={IDX_NAME[u] ?? u}>
+            <button type="button" className="gch" onClick={() => setFocus(u)} title={`Make ${IDX_NAME[u] ?? u} the focus index`}>{IDX_NAME[u] ?? u}</button>
+            <div className="kpis">{withNaTile(data?.per?.[u] ?? [], `na-${u}`, compact, tile)}</div>
+          </section>
+        ))}
       </div>
+      <section className="gshared" aria-label="Shared">
+        <span className="gch">Shared · both indices</span>
+        <div className="kpis">{withNaTile(shared, "na-shared", compact, tile)}</div>
+      </section>
       <button className="ghost xs gtoggle" onClick={() => { setCompact(!compact); safeSet("qe.rb.1b", compact ? "e" : "c"); }}
-        title={compact ? "Show larger tiles with trends" : "Back to one compact row"}>{compact ? "▾" : "▴"}</button>
+        title={compact ? "Show larger tiles with trends" : "Back to compact tiles"}>{compact ? "▾" : "▴"}</button>
     </div>
   );
 }

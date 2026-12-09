@@ -859,7 +859,27 @@ def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
     with runner.lock:
         return kpis.ribbon(runner.p(), runner.info, scope, u, breadth=lambda: breadth,
                            backtest=last_bt, context=lambda: cx, news=lambda: nw, last_chain=last_chains.get,
-                           iv_rank=last_chains.iv.rank)
+                           iv_rank=last_chains.iv.rank, last_index=_last_index_value)
+
+
+@app.get("/api/ribbon_split")
+def ribbon_split_ep() -> dict:
+    """Global ribbon as two columns, NIFTY | BANK NIFTY, plus shared tiles (India VIX, risk, P&L, data, system)."""
+    from . import kpis
+    breadth = None
+    try:
+        breadth = board_markets().get("breadth")
+    except Exception:  # noqa: BLE001
+        breadth = None
+    nw = context.news_view(limit=40)
+    if runner.platform is None:
+        na = lambda keys, u="": [kpis._na(k, k, "No session running") for k in keys]  # noqa: E731
+        return {"scope": "global_split", "indices": list(kpis.SPLIT_INDICES), "shared": na(kpis.SPLIT_SHARED),
+                "per": {u: na([k.replace("{u}", u) for k in kpis.SPLIT_PER]) for u in kpis.SPLIT_INDICES}}
+    with runner.lock:
+        return kpis.ribbon_split(runner.p(), runner.info, breadth=lambda: breadth, context=lambda: None,
+                                 news=lambda: nw, last_chain=last_chains.get, iv_rank=last_chains.iv.rank,
+                                 last_index=_last_index_value)
 
 
 @app.get("/api/verification")
@@ -2728,6 +2748,61 @@ if FRONTEND_DIST.is_dir():
         return FileResponse(FRONTEND_DIST / "index.html")
 
 
+def _last_index_value(u: str) -> dict | None:
+    """Newest REAL index value on disk or in the REST cache when the running session has no tick for `u`
+    (10 Dec 2026, Manoj: outside market hours show the last available value with its time and source, not NO DATA).
+    Candidates: the DhanHQ REST market quote (fresh or last saved CSV) and the last bar of the rolling
+    DhanHQ 1-minute history. The newest one wins. Display only."""
+    from ..datalib import index_day
+    cands: list[dict] = []
+    q = dhan_quotes.cache or {}
+    row = (q.get("rows") or {}).get(u) or {}
+    ts = q.get("fetched_ms") if q.get("status") == "OK" else q.get("saved_ms") if q.get("status") == "SAVED" else None
+    if row.get("last") and ts:
+        cands.append({"value": float(row["last"]), "ms": int(ts), "change_pct": row.get("change_pct"),
+                      "source": "DhanHQ REST market quote" + (" (last saved)" if q.get("status") == "SAVED" else "")})
+    p = index_day.rolling_path(DATA_DIR, u)
+    try:
+        if p.exists():
+            with open(p, "rb") as fh:
+                fh.seek(0, 2)
+                fh.seek(max(0, fh.tell() - 4096))
+                lines = [x for x in fh.read().decode("utf-8", "replace").splitlines() if x.strip()]
+            parts = lines[-1].split(",") if lines else []
+            if len(parts) >= 6 and parts[1].isdigit():
+                cands.append({"value": float(parts[5]), "ms": int(parts[1]) * 1000 + 59_000,
+                              "source": "DhanHQ 1-minute history (last bar close)"})
+    except (OSError, ValueError):
+        pass
+    return max(cands, key=lambda c: c["ms"]) if cands else None
+
+
+_HELD_CACHE: dict[str, list[str] | None] = {}
+
+
+def _session_underlyings() -> list[str] | None:
+    """Indices (NIFTY / BANKNIFTY) the running session's universe actually holds; None when not known.
+    A history day built for one index (sessions/<day>_HIST_BANKNIFTY) holds only that index."""
+    sdir = runner.session_dir
+    if sdir is None:
+        return None
+    key = str(sdir)
+    if key not in _HELD_CACHE:
+        held: list[str] | None = None
+        try:
+            ids = set(load_universe(sdir))
+            held = [u for u in ("NIFTY", "BANKNIFTY") if f"NSE_IDX_{u}" in ids]
+        except Exception:  # noqa: BLE001
+            held = None
+        _HELD_CACHE[key] = held
+    return _HELD_CACHE[key]
+
+
+def _freshness_session_open(now_ist: datetime) -> bool:
+    from ..datalib.market_hours import is_trading_day
+    return is_trading_day(now_ist.date()) and (9, 15) <= (now_ist.hour, now_ist.minute) < (15, 30)
+
+
 @app.get("/api/freshness")
 def freshness_ep() -> dict:
     """How current each data source is that the screens use (7 Dec 2026: "ensure the latest info is used").
@@ -2736,7 +2811,7 @@ def freshness_ep() -> dict:
     now = time.time()
     now_ist = datetime.now(IST)
     today = now_ist.date().isoformat()
-    session_open = is_trading_day(now_ist.date()) and (9, 15) <= (now_ist.hour, now_ist.minute) < (15, 30)
+    session_open = _freshness_session_open(now_ist)
     info = runner.info
     mode = info.get("mode")
     live = mode == "live" and info.get("state") in ("RUNNING", "WAITING")
@@ -2756,7 +2831,7 @@ def freshness_ep() -> dict:
         rows.append({"source": source, "feeds": feeds, "last_ms": ms, "last_ist": ist_iso(ms) if ms else None,
                      "age_s": age, "status": status, "note": note})
 
-    day_shown = info.get("replay_day") or (today if live else None)
+    day_shown = info.get("replay_day") or (today if live else runner.session_dir.name if runner.session_dir else None)
     screens = ("LIVE (today)" if live else f"{'last market day' if info.get('auto') else 'replay'} {day_shown}" if mode == "replay"
                else (mode or "nothing").upper())
     f = feed()
@@ -2768,15 +2843,47 @@ def freshness_ep() -> dict:
         with runner.lock:
             h = p.cvmd.health(p.now_ms)
             chains = dict(p.cvmd.chains)
+        held = _session_underlyings()
         for u in p.underlyings:
             age = (h.get(u) or {}).get("age_ms")
-            add(f"{u} index ticks", "charts, indicators, regime, features",
-                int(p.now_ms - age) if age is not None and p.now_ms else None, 30 if live else None,
-                ", ".join((h.get(u) or {}).get("reasons") or []))
+            ms = int(p.now_ms - age) if age is not None and p.now_ms else None
+            why = ("not in this session: the day being shown holds " + ", ".join(held) + " only"
+                   if held is not None and u not in held else "no tick for this index in the running session")
+            if ms is None:
+                # No tick in the running session. Show the last REAL value on disk with its time and source
+                # (status LAST AVAILABLE); in market hours this stays NO DATA because live data must be today's.
+                lv = _last_index_value(u)
+                if lv:
+                    rows_before = len(rows)
+                    add(f"{u} index ticks", "charts, indicators, regime, features", lv["ms"], None,
+                        f"{why}. Last real value {lv['value']:,.2f} · {lv['source']}",
+                        status="NO DATA" if session_open else "LAST AVAILABLE")
+                    rows[rows_before]["value"] = lv["value"]
+                else:
+                    add(f"{u} index ticks", "charts, indicators, regime, features", None, None,
+                        f"{why}; no saved value on disk either")
+            else:
+                add(f"{u} index ticks", "charts, indicators, regime, features", ms, 30 if live else None,
+                    ", ".join((h.get(u) or {}).get("reasons") or []))
             cs = [c for (uu, _e), c in chains.items() if uu == u]
             last = max((c.captured_ms for c in cs), default=None)
-            add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", last, 120 if live else None,
-                f"{len(cs)} expiries" if cs else "")
+            if last is None:
+                lc = None
+                try:
+                    lc = last_chains.get(u)
+                except Exception:  # noqa: BLE001
+                    lc = None
+                if lc and lc.get("as_of_ms"):
+                    add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", int(lc["as_of_ms"]), None,
+                        f"{why}. Last real chain: {lc.get('source', 'DhanHQ option chain')}"
+                        + (f" · expiry {lc['expiry']}" if lc.get("expiry") else ""),
+                        status="NO DATA" if session_open else "LAST AVAILABLE")
+                else:
+                    add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", None, None,
+                        f"{why}; no saved chain on disk either")
+            else:
+                add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", last, 120 if live else None,
+                    f"{len(cs)} expiries")
     q = dhan_quotes.cache or {}
     add("DhanHQ REST quotes", "India tiles (NIFTY, BANK NIFTY, SENSEX, VIX)", q.get("fetched_ms") if q.get("status") == "OK" else q.get("saved_ms"),
         180, q.get("message") or q.get("status") or "not fetched yet", status=None if q.get("status") in ("OK", "SAVED") else ("OFF" if q else "NO DATA"))

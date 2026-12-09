@@ -59,8 +59,10 @@ class KpiContext:
                  backtest: Callable[[], dict | None] | None = None, context: Callable[[], dict] | None = None,
                  last_chain: Callable[[str], dict | None] | None = None,
                  news: Callable[[], dict] | None = None,
-                 iv_rank: Callable[[str, float | None], dict] | None = None) -> None:
+                 iv_rank: Callable[[str, float | None], dict] | None = None,
+                 last_index: Callable[[str], dict | None] | None = None) -> None:
         self.p, self.info, self.u = p, info or {}, u
+        self._last_index = last_index
         self._last_chain, self._news, self._iv_rank = last_chain, news, iv_rank
         self.now = getattr(p, "now_ms", 0) or 0
         self._breadth, self._backtest, self._context = breadth, backtest, context
@@ -116,7 +118,23 @@ class KpiContext:
                           sub=(f"{row['change_pct']:+.2f}% today" if row.get("change_pct") is not None else None),
                           tone=_tone(row.get("change_pct")), ts=row.get("receive_ms"),
                           hint="DhanHQ index quote; change from this session's first tick. Display only.")
-            return _na(f"px:{u}", _LABEL.get(u, u), "Not in this session's DhanHQ feed")
+            lv = None
+            if self._last_index is not None:
+                try:
+                    lv = self._last_index(u)
+                except Exception:  # noqa: BLE001
+                    lv = None
+            if lv and lv.get("value") is not None:
+                # 10 Dec 2026 (Manoj): when the running session has no tick for this index, show the newest REAL
+                # value on disk with its time and source, never NO DATA. Marked LAST AVAILABLE, not live.
+                from datetime import datetime, timedelta, timezone
+                when = datetime.fromtimestamp(lv["ms"] / 1000, timezone(timedelta(hours=5, minutes=30))).strftime("%d %b %H:%M")
+                pct = lv.get("change_pct")
+                return _k(f"px:{u}", _LABEL.get(u, u), _f(lv["value"], 2), status="LAST AVAILABLE",
+                          sub=(f"{pct:+.2f}% · " if pct is not None else "") + f"as of {when} IST",
+                          tone=_tone(pct), ts=lv["ms"], raw=lv["value"],
+                          hint=f"Not in the running session. Last real value from {lv['source']}. Display only.")
+            return _na(f"px:{u}", _LABEL.get(u, u), "Not in this session's DhanHQ feed and no saved value on disk")
         first = self.day_open(iid)
         chg = (o.ltp - first) if first else None
         pct = (chg / first * 100) if first else None
@@ -637,6 +655,10 @@ class KpiContext:
         ok = all(r == "PASS" for r in res)
         mode = self.info.get("mode")
         src = {"live": "live DhanHQ", "replay": "past day", "simulate": "SYNTHETIC"}.get(mode, "—")
+        bad = [u for u in self.p.underlyings if h.get(u, {}).get("result") != "PASS"]
+        if bad:
+            src = ", ".join(f"{_LABEL.get(u, u)}: {'no data' if 'DQ_NO_DATA' in (h.get(u, {}).get('reasons') or []) else 'check'}"
+                            for u in bad) + f" · {src}"
         return _k("data", "Data quality", "Valid" if ok else "Degraded", status="DERIVED",
                   tone="pos" if ok and mode != "simulate" else "warn", sub=src, drill="system:Data Governance",
                   hint="DQ-04 gate on each index feed (freshness and validity).")
@@ -769,6 +791,31 @@ def ribbon(p: Any, info: dict, scope: str, u: str, **sources: Any) -> dict[str, 
         it["stale"] = ctx.stale(it.get("ts_ms"))
     return {"scope": scope, "underlying": u, "now_ms": ctx.now, "generated_ms": int(time.time() * 1000),
             "items": items, "decision_use": False,
+            "note": "Values come from the engines; UNAVAILABLE and NOT COMPUTED are shown as such, never as zero."}
+
+
+# Global ribbon split into NIFTY | BANK NIFTY columns (10 Dec 2026, Manoj): the per-index KPIs once per index,
+# side by side like the rest of the app, and the account / market-wide KPIs (India VIX first) once, shared.
+SPLIT_INDICES = ("NIFTY", "BANKNIFTY")
+SPLIT_PER = ["px:{u}", "regime", "regime_score", "confidence", "transition", "pcr", "max_pain", "iv_rank", "pop", "risk"]
+SPLIT_SHARED = ["vix", "paper_pnl", "margin", "sentiment", "breadth", "data", "system", "px:FINNIFTY", "px:MIDCPNIFTY"]
+
+
+def ribbon_split(p: Any, info: dict, **sources: Any) -> dict[str, Any]:
+    per: dict[str, list[dict[str, Any]]] = {}
+    ctx = None
+    for u in SPLIT_INDICES:
+        ctx = KpiContext(p, info, u, **sources)
+        items = [ctx.get(k.replace("{u}", u)) for k in SPLIT_PER]
+        for it in items:
+            it["stale"] = ctx.stale(it.get("ts_ms"))
+        per[u] = items
+    assert ctx is not None
+    shared = [ctx.get(k) for k in SPLIT_SHARED]
+    for it in shared:
+        it["stale"] = ctx.stale(it.get("ts_ms"))
+    return {"scope": "global_split", "indices": list(SPLIT_INDICES), "per": per, "shared": shared, "now_ms": ctx.now,
+            "generated_ms": int(time.time() * 1000), "decision_use": False,
             "note": "Values come from the engines; UNAVAILABLE and NOT COMPUTED are shown as such, never as zero."}
 
 
