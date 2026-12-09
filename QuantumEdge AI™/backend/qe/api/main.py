@@ -2959,10 +2959,26 @@ def jbook_review360(source: str = "all", period: str = "all") -> dict:
     return out
 
 
-@app.get("/api/jbook/review360.csv")
-def jbook_review360_csv(source: str = "all", period: str = "all") -> Response:
+@app.get("/api/jbook/daily_report")
+def jbook_daily_report(source: str = "all", day: str | None = None) -> dict:
+    """Consolidated report per trading day (Manoj, 9 Dec 2026): every day in one table, and the chosen day's
+    summary, breakdowns, ratchet behaviour and trades. Built from the 360-degree review; rule-based."""
+    from ..journal_book import metrics as jm
     from ..journal_book import review360 as r360
-    return Response(r360.to_csv(_review360(source, period)["trades"]), media_type="text/csv",
+    b = _jbook()
+    opn = _open_rows(source)
+    ids = {r["trade_id"] for r in opn}
+    return r360.daily_report([r for r in b.rows(source) if r["trade_id"] not in ids] + opn, day)
+
+
+@app.get("/api/jbook/review360.csv")
+def jbook_review360_csv(source: str = "all", period: str = "all", day: str | None = None) -> Response:
+    from ..journal_book import review360 as r360
+    rows = _review360(source, period)["trades"]
+    if day:
+        rows = [r for r in rows if r["id"]["day"] == day]
+        period = day
+    return Response(r360.to_csv(rows), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="trade-review-360-{source}-{period}.csv"'})
 
 

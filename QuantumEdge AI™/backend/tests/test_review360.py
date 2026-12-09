@@ -56,3 +56,14 @@ def test_winner_cut_early_and_summary():
 def test_missing_snapshot_is_not_invented():
     r = review_trade({"trade_id": "x", "status": "OPEN", "direction": 1})
     assert r["outcome"]["result"] == "OPEN" and r["plan"]["R_points"] is None and r["market"]["adx"] is None
+
+
+def test_daily_report_groups_by_day():
+    from qe.journal_book.review360 import daily_report
+    a = _trade(trade_id="a")
+    b = _trade(trade_id="b", day="2026-12-08", net_pnl=500.0, gross_pnl=590.0)
+    r = daily_report([a, b])
+    assert [d["day"] for d in r["days"]] == ["2026-12-08", "2026-12-09"]
+    assert r["day"] == "2026-12-09" and r["days"][-1]["cumulative_net"] == round(500.0 - 710.49, 2)
+    assert r["report"]["summary"]["closed"] == 1 and r["report"]["by_exit"][0]["key"] == "EXIT_HARD_STOP"
+    assert daily_report([a, b], "2026-12-08")["report"]["trades"][0]["id"]["trade_id"] == "b"

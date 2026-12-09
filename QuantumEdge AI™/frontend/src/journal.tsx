@@ -17,7 +17,12 @@ const reasonTxt = (r?: string | null) => (r ? REASON[r] ?? r.replace(/^EXIT_/, "
 const stateTxt = (s: string) => s.replace(/^R\d_/, "").replace(/_/g, " ").toLowerCase();
 
 export function TradeChart({ tr, height = 300 }: { tr: any; height?: number }) {
-  const m: any[] = tr.marks ?? [];
+  // A trade that closed within seconds has 0-1 ten-second marks: draw it from its entry and exit fills (9 Dec 2026).
+  const m: any[] = [...(tr.marks ?? [])];
+  if (tr.entry_ms && tr.entry_value != null && (!m.length || tr.entry_ms < m[0].t))
+    m.unshift({ t: tr.entry_ms, value: tr.entry_value, stop: tr.initial_stop });
+  if (tr.exit_ms && tr.exit_value != null && tr.exit_ms > m[m.length - 1].t)
+    m.push({ t: tr.exit_ms, value: tr.exit_value, stop: tr.final_stop ?? m[m.length - 1]?.stop ?? tr.initial_stop });
   if (m.length < 2) return <Empty>Not enough 10-second marks to draw this trade yet.</Empty>;
   const x0 = tr.entry_ms ?? m[0].t;
   const x1 = tr.exit_ms ?? m[m.length - 1].t;

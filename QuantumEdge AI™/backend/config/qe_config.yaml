@@ -180,7 +180,7 @@ ratchet:
   # +0.5R start closing winners too early (8 Dec +0.93k -> +8.3k, 7 Dec -0.17k -> +2.6k). Set 0.5 to undo.
   activate_r: 0.75
   step_r: 0.25
-  step_keep_share: 0.5
+  step_keep_share: 0.65   # Manoj chose 65% (was 0.5), 9 Dec 2026: 7/8/9 Dec replays better on every day
   lock_r: 1.5
   lock_stop_r: 0.5
   strong_r: 3.0
@@ -189,6 +189,12 @@ ratchet:
   confirm_quotes: 2
   confirm_gap_ms: 500
   partial_booking_r: 2.0
+  # 9 Dec 2026 second review (OFF until Manoj chooses):
+  # keep a larger share of the peak as the trade runs, e.g. [[1.0, 0.65], [2.0, 0.75]]; [] = step_keep_share only.
+  keep_share_tiers: []
+  # once the ratchet protects a trade, do not close it at the strategy's maximum hold time; the ratchet,
+  # target and 15:15 square-off still close it.
+  extend_hold_when_protected: false
 
 data_outage:
   degraded_ms: 3000
