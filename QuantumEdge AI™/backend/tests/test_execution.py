@@ -64,6 +64,14 @@ def test_multi_leg_all_or_nothing(cfg):
     assert len(fm.try_fill(o, q, t + 400, False)) == 2 and o.status == "FILLED"
 
 
+def _half(cfg):
+    """The 8/9 Dec mechanics tests use a 50% keep share; the default became 65% on 9 Dec 2026 (Manoj)."""
+    import copy
+    c = copy.deepcopy(cfg)
+    c["ratchet"]["step_keep_share"] = 0.5
+    return c
+
+
 def _pos(t):
     return Position("p1", "t1", "c1", "S01", "REGIME_COMMANDER", "NIFTY", 1,
                     [{"instrument_id": CE, "side": "BUY", "qty": 75, "lot_size": 75}], t,
@@ -72,7 +80,7 @@ def _pos(t):
 
 
 def test_ratchet_is_monotonic_and_follows_r_levels(cfg):
-    em = ExitManager(cfg, lambda *_: "id")
+    em = ExitManager(_half(cfg), lambda *_: "id")
     t = ms(10, 0)
     pos = _pos(t)
     stops = []
@@ -93,7 +101,7 @@ def test_ratchet_steps_up_with_the_position_value(cfg):
     """8 Dec 2026: the stop moved once (at +0.84R) and then stayed while the position ran to +1.3R.
     The stepping is tested with the 8 Dec activation (+0.5R); the default moved to +0.75R on 9 Dec."""
     import copy
-    c05 = copy.deepcopy(cfg)
+    c05 = _half(cfg)
     c05["ratchet"]["activate_r"] = 0.5
     em = ExitManager(c05, lambda *_: "id")
     t = ms(10, 0)
@@ -113,7 +121,7 @@ def test_ratchet_steps_up_with_the_position_value(cfg):
 def test_default_ratchet_starts_at_075r(cfg):
     """9 Dec 2026: the default activation is +0.75R; at +0.5R the stop has not moved, from +0.75R it steps."""
     assert cfg["ratchet"]["activate_r"] == 0.75
-    em = ExitManager(cfg, lambda *_: "id")
+    em = ExitManager(_half(cfg), lambda *_: "id")
     t = ms(10, 0)
     pos = _pos(t)
     stops = []
@@ -162,7 +170,7 @@ def test_partial_exit_keeps_trade_open_scenario_h(cfg):
 def test_keep_share_tiers_and_hold_extension_off_by_default(cfg):
     """9 Dec 2026 ratchet options: off by default (no tiers, max hold still closes)."""
     assert cfg["ratchet"]["keep_share_tiers"] == [] and cfg["ratchet"]["extend_hold_when_protected"] is False
-    em = ExitManager(cfg, lambda *_: "id")
+    em = ExitManager(_half(cfg), lambda *_: "id")
     t = ms(10, 0)
     pos = _pos(t)
     for i, bid in enumerate([110, 120]):                    # +1R, +2R
@@ -172,7 +180,7 @@ def test_keep_share_tiers_and_hold_extension_off_by_default(cfg):
 
 def test_keep_share_tiers_keep_more_of_a_bigger_peak(cfg):
     import copy
-    c = copy.deepcopy(cfg)
+    c = _half(cfg)
     c["ratchet"]["keep_share_tiers"] = [[1.0, 0.65], [2.0, 0.75]]
     em = ExitManager(c, lambda *_: "id")
     t = ms(10, 0)
@@ -199,3 +207,16 @@ def test_hold_extension_lets_the_ratchet_manage_a_protected_trade(cfg):
     p2.max_hold_min = 1
     reason, _ = em.evaluate(p2, {CE: obs(CE, t + 120_000, bid=101, ask=101.5)}, t + 120_000, "NORMAL", None, None, False)
     assert reason == "EXIT_TIME_MAX_HOLD"                    # unprotected trade still closes on time
+
+
+def test_default_keeps_65_percent_of_each_step(cfg):
+    """9 Dec 2026, Manoj chose 65%: at +1.0R the stop keeps 0.65R, at +2.0R it keeps 1.3R."""
+    assert cfg["ratchet"]["step_keep_share"] == 0.65
+    em = ExitManager(cfg, lambda *_: "id")
+    t = ms(10, 0)
+    pos = _pos(t)
+    stops = []
+    for i, bid in enumerate([110, 120]):
+        em.evaluate(pos, {CE: obs(CE, t + i * 1000, bid=bid, ask=bid + 0.5)}, t + i * 1000, "NORMAL", None, None, False)
+        stops.append(pos.stop)
+    assert stops == [106.5, 113.0]
