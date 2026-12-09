@@ -324,3 +324,77 @@ def to_csv(rev: list[dict[str, Any]]) -> str:
             row.append(" | ".join(map(str, v)) if isinstance(v, list) else v)
         w.writerow(row)
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------- daily report (9 Dec 2026)
+def _group(rev: list[dict[str, Any]], key) -> list[dict[str, Any]]:
+    out: dict[str, list] = {}
+    for r in rev:
+        out.setdefault(str(key(r) or "—"), []).append(r)
+    rows = []
+    for k, rs in out.items():
+        done = [r for r in rs if r["outcome"]["result"] in ("WIN", "LOSS", "FLAT")]
+        net = sum(r["outcome"]["net_pnl"] or 0 for r in done)
+        rows.append({"key": k, "trades": len(rs), "wins": sum(1 for r in done if r["outcome"]["result"] == "WIN"),
+                     "losses": sum(1 for r in done if r["outcome"]["result"] == "LOSS"), "net": round(net, 2),
+                     "avg_net_R": _r(sum(r["outcome"]["net_R"] or 0 for r in done) / len(done)) if done else None})
+    return sorted(rows, key=lambda x: x["net"])
+
+
+def _ratchet_stats(rev: list[dict[str, Any]]) -> dict[str, Any]:
+    done = [r for r in rev if r["outcome"]["result"] in ("WIN", "LOSS", "FLAT")]
+    act = [r for r in done if (r["path"].get("ratchet_steps") or 0) > 0]
+    caps = [r["outcome"]["capture_of_peak"] for r in done if r["outcome"]["capture_of_peak"] is not None]
+    reached_1r = [r for r in done if (r["path"].get("mfe_R") or 0) >= 1]
+    return {
+        "closed": len(done), "ratchet_activated": len(act),
+        "exits": {k: sum(1 for r in done if r["outcome"]["exit_reason"] == k)
+                  for k in sorted({r["outcome"]["exit_reason"] for r in done if r["outcome"]["exit_reason"]})},
+        "avg_capture_of_peak": _r(sum(caps) / len(caps)) if caps else None,
+        "reached_1R": len(reached_1r),
+        "reached_1R_but_lost": sum(1 for r in reached_1r if r["outcome"]["result"] == "LOSS"),
+        "never_in_favour": sum(1 for r in done if (r["path"].get("mfe_R") or 0) < 0.25),
+        "avg_given_back_R": _r(sum(((r["path"].get("mfe_R") or 0) - (r["outcome"]["net_R"] or 0)) for r in done
+                                   if r["outcome"]["result"] == "WIN") / max(1, sum(1 for r in done if r["outcome"]["result"] == "WIN"))),
+    }
+
+
+def daily_report(rows: list[dict[str, Any]], day: str | None = None) -> dict[str, Any]:
+    """Consolidated report for each trading day: a table of every day, and for the chosen day (default the latest)
+    the summary, breakdowns, ratchet behaviour, warning tags and every trade. Rule-based; nothing estimated."""
+    allrev = review_all(rows)
+    rev = allrev["trades"]
+    days: dict[str, list] = {}
+    for r in rev:
+        days.setdefault(r["id"]["day"] or "—", []).append(r)
+    table = []
+    for d in sorted(days):
+        s = summary(days[d])
+        table.append({"day": d, "trades": len(days[d]), "closed": s["closed"], "wins": s["wins"], "losses": s["losses"],
+                      "win_rate": s["win_rate"], "net": s["net_total"], "gross": s["gross_total"], "costs": s["costs_total"],
+                      "avg_win": s["avg_win"], "avg_loss": s["avg_loss"], "payoff": s["payoff_ratio"],
+                      "sources": sorted({r["id"]["source"] for r in days[d] if r["id"]["source"]})})
+    cum = 0.0
+    for t in table:
+        cum += t["net"] or 0
+        t["cumulative_net"] = round(cum, 2)
+    day = day if day in days else (table[-1]["day"] if table else None)
+    out: dict[str, Any] = {"version": REVIEW_VERSION, "rule_based": True, "days": table, "day": day,
+                           "all_days": summary(rev) if rev else None, "tags": allrev["tags"]}
+    if day:
+        dr = sorted(days[day], key=lambda r: r["timing"]["entry"] or "")
+        curve, run = [], 0.0
+        for r in sorted([r for r in dr if r["outcome"]["net_pnl"] is not None], key=lambda r: r["timing"]["exit"] or ""):
+            run += r["outcome"]["net_pnl"]
+            curve.append({"time": r["timing"]["exit"], "net": round(run, 2), "trade_id": r["id"]["trade_id"]})
+        done = [r for r in dr if r["outcome"]["net_pnl"] is not None]
+        out["report"] = {
+            "summary": summary(dr), "by_strategy": _group(dr, lambda r: f'{r["id"]["strategy_id"]} {r["id"]["strategy_name"] or ""}'.strip()),
+            "by_underlying": _group(dr, lambda r: r["id"]["underlying"]), "by_entry_path": _group(dr, lambda r: r["id"]["entry_path"]),
+            "by_exit": _group(dr, lambda r: r["outcome"]["exit_reason"]), "by_regime": _group(dr, lambda r: r["regime"]["name"]),
+            "ratchet": _ratchet_stats(dr), "pnl_curve": curve,
+            "best": max(done, key=lambda r: r["outcome"]["net_pnl"])["id"]["trade_id"] if done else None,
+            "worst": min(done, key=lambda r: r["outcome"]["net_pnl"])["id"]["trade_id"] if done else None,
+            "trades": dr,
+        }
+    return out

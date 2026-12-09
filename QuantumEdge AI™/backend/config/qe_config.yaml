@@ -189,6 +189,12 @@ ratchet:
   confirm_quotes: 2
   confirm_gap_ms: 500
   partial_booking_r: 2.0
+  # 9 Dec 2026 second review (OFF until Manoj chooses):
+  # keep a larger share of the peak as the trade runs, e.g. [[1.0, 0.65], [2.0, 0.75]]; [] = step_keep_share only.
+  keep_share_tiers: []
+  # once the ratchet protects a trade, do not close it at the strategy's maximum hold time; the ratchet,
+  # target and 15:15 square-off still close it.
+  extend_hold_when_protected: false
 
 data_outage:
   degraded_ms: 3000

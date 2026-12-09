@@ -157,3 +157,45 @@ def test_partial_exit_keeps_trade_open_scenario_h(cfg):
     r = reconcile(cfg, "t1", led, legs)
     assert r["status"] == "CLOSED" and r["gross_pnl"] == (110 - 100) * 75 + (112 - 100) * 75
     assert r["net_pnl"] < r["gross_pnl"]
+
+
+def test_keep_share_tiers_and_hold_extension_off_by_default(cfg):
+    """9 Dec 2026 ratchet options: off by default (no tiers, max hold still closes)."""
+    assert cfg["ratchet"]["keep_share_tiers"] == [] and cfg["ratchet"]["extend_hold_when_protected"] is False
+    em = ExitManager(cfg, lambda *_: "id")
+    t = ms(10, 0)
+    pos = _pos(t)
+    for i, bid in enumerate([110, 120]):                    # +1R, +2R
+        em.evaluate(pos, {CE: obs(CE, t + i * 1000, bid=bid, ask=bid + 0.5)}, t + i * 1000, "NORMAL", None, None, False)
+    assert pos.stop == 110.0                                 # half of +2R (lock at 1.5R keeps 0.5R, step keeps 1R)
+
+
+def test_keep_share_tiers_keep_more_of_a_bigger_peak(cfg):
+    import copy
+    c = copy.deepcopy(cfg)
+    c["ratchet"]["keep_share_tiers"] = [[1.0, 0.65], [2.0, 0.75]]
+    em = ExitManager(c, lambda *_: "id")
+    t = ms(10, 0)
+    pos = _pos(t)
+    stops = []
+    for i, bid in enumerate([108, 110, 120]):                # +0.8R, +1R, +2R
+        em.evaluate(pos, {CE: obs(CE, t + i * 1000, bid=bid, ask=bid + 0.5)}, t + i * 1000, "NORMAL", None, None, False)
+        stops.append(pos.stop)
+    assert stops == [103.75, 106.5, 115.0]                   # 0.5 x 0.75R, 0.65 x 1R, 0.75 x 2R
+
+
+def test_hold_extension_lets_the_ratchet_manage_a_protected_trade(cfg):
+    import copy
+    c = copy.deepcopy(cfg)
+    c["ratchet"]["extend_hold_when_protected"] = True
+    em = ExitManager(c, lambda *_: "id")
+    t = ms(10, 0)
+    pos = _pos(t)
+    pos.max_hold_min = 1
+    em.evaluate(pos, {CE: obs(CE, t, bid=110, ask=110.5)}, t, "NORMAL", None, None, False)   # ratchet active
+    reason, _ = em.evaluate(pos, {CE: obs(CE, t + 120_000, bid=111, ask=111.5)}, t + 120_000, "NORMAL", None, None, False)
+    assert reason is None                                    # past max hold, still open
+    p2 = _pos(t)
+    p2.max_hold_min = 1
+    reason, _ = em.evaluate(p2, {CE: obs(CE, t + 120_000, bid=101, ask=101.5)}, t + 120_000, "NORMAL", None, None, False)
+    assert reason == "EXIT_TIME_MAX_HOLD"                    # unprotected trade still closes on time
