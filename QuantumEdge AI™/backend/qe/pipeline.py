@@ -568,6 +568,14 @@ class Platform:
             why.extend(bad)
             return
         risk_pts = abs(s["entry"] - s["stop"])
+        # Optional (9 Dec 2026, off by default): a scalp's index stop is at least scalp_min_stop_atr x ATR (5-min)
+        # from its entry, so ordinary 1-minute noise does not stop it out. The setup's own stop is kept when wider.
+        k_atr = float(flt.get("scalp_min_stop_atr") or 0)
+        atr0 = last[0].ctx.get("atr")
+        if k_atr > 0 and atr0 and risk_pts < k_atr * atr0:
+            risk_pts = k_atr * atr0
+            s = {**s, "stop": s["entry"] - d * risk_pts, "stop_widened_from": s["stop"]}
+            rec["stop_widened"] = round(risk_pts, 2)
         tgts = [t for t in (s.get("targets") or []) if (t - s["entry"]) * d > 0]
         reward_pts = abs(tgts[0] - s["entry"]) if tgts else 2 * risk_pts
         eco = self.strategy._economics_long(q, 1, reward_pts, risk_pts, 15.0)
@@ -612,9 +620,14 @@ class Platform:
         """Optional entry filters from config entry_filters (9 Dec 2026), applied on every entry path.
         "Move already spent": an earlier same-direction entry on this underlying within the lookback, and the
         index has since moved move_spent_atr x ATR further in the trade's direction; optionally also the
-        regime's momentum dimension reading WEAKENING. Paper only."""
+        regime's momentum dimension reading WEAKENING. Paper only.
+        "Options unsuitable" (block_unsuitable): the regime's options_suitability dimension reads UNSUITABLE
+        (thin liquidity / whipsaw), reason FLT_OPTIONS_UNSUITABLE."""
         flt = self.cfg.get("entry_filters") or {}
         out: list[str] = []
+        if flt.get("block_unsuitable") and regime is not None and \
+                (getattr(regime, "dimensions", None) or {}).get("options_suitability") == "UNSUITABLE":
+            out.append("FLT_OPTIONS_UNSUITABLE")
         if not flt.get("move_spent_enabled") or not direction:
             return out
         look = float(flt.get("move_spent_lookback_min") or 60) * 60_000

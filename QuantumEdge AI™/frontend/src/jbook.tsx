@@ -5,7 +5,7 @@
  *   Trade Review one trade in depth (5 layers, checklist, options metrics, quality scores, chart, review, psychology,
  *                screenshots)
  *   Session log  the running session's trades with ratchet charts (the 7 Dec journal)
- *   Daily check-in, Formulas, Schema
+ *   Daily check-in, Formulas, Schema; 360° Review (9 Dec 2026, review360.tsx)
  * Every number comes from saved paper trades, the engine's own snapshot at entry, ORACLE validation records or
  * Manoj's own entries. Missing sources and small samples are shown as statuses, never as made-up values.
  * Paper trading only; live execution stays locked. */
@@ -14,11 +14,12 @@ import { fmt, inr, post, usePoll } from "./api";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { ManualExitButton, TradeChart, TradeJournal } from "./journal";
 import { Badge, Card, Empty, Table } from "./ui";
+import { Review360 } from "./review360";
 
 type Src = "live" | "replay" | "all";
 const SRC_LABEL: Record<Src, string> = { live: "Live paper", replay: "Replays", all: "All" };
 const SRC_KEYS: Record<Src, string[]> = { live: ["LIVE_PAPER"], replay: ["REPLAY_RECORDED", "REPLAY_HISTORICAL"], all: ["LIVE_PAPER", "REPLAY_RECORDED", "REPLAY_HISTORICAL"] };
-const TABS = ["Executive", "Analytics", "Trade Review", "Session log", "Daily check-in", "Formulas", "Schema"] as const;
+const TABS = ["Executive", "Analytics", "Trade Review", "360° Review", "Session log", "Daily check-in", "Formulas", "Schema"] as const;
 type Tab = typeof TABS[number];
 const PERIODS = [["today", "Today"], ["week", "This week"], ["month", "This month"], ["30d", "30 days"], ["all", "All"]] as const;
 
@@ -130,6 +131,7 @@ export function JournalHub() {
       {tab === "Executive" && <Executive src={src} onOpen={open} />}
       {tab === "Analytics" && <Analytics src={src} />}
       {tab === "Trade Review" && <TradeReview src={src} id={trade} setId={setTrade} />}
+      {tab === "360° Review" && <Review360 src={src} onOpen={open} />}
       {tab === "Session log" && <TradeJournal />}
       {tab === "Daily check-in" && <DailyCheckIn />}
       {tab === "Formulas" && <Formulas />}

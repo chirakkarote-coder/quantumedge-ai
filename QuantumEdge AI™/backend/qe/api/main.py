@@ -21,7 +21,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -2885,6 +2885,38 @@ def jbook_trades(source: str = "live", period: str = "all") -> dict:
     rows = [r for r in jm.period_filter(b.rows(source), period, _today()) if r["trade_id"] not in ids]
     return {"trades": [b._light(r) for r in sorted(opn + rows, key=lambda r: r.get("entry_ms") or 0, reverse=True)],
             "counts": b.counts(), "grades": jformulas.GRADES}
+
+
+def _review360(source: str, period: str) -> dict:
+    from ..journal_book import metrics as jm
+    from ..journal_book import review360 as r360
+    b = _jbook()
+    opn = _open_rows(source)
+    ids = {r["trade_id"] for r in opn}
+    rows = [r for r in jm.period_filter(b.rows(source), period, _today()) if r["trade_id"] not in ids]
+    return r360.review_all(rows + opn)
+
+
+@app.get("/api/jbook/review360")
+def jbook_review360(source: str = "all", period: str = "all") -> dict:
+    """360-degree review of every journal trade (9 Dec 2026): identity, timing, market, regime, signal, option,
+    plan, path, outcome and rule-based diagnosis tags. Also written to <data>/journal/review360.csv."""
+    from ..journal_book import review360 as r360
+    out = _review360(source, period)
+    try:
+        (DATA_DIR / "journal").mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / "journal" / "review360.csv").write_text(r360.to_csv(out["trades"]), encoding="utf-8")
+        out["csv_file"] = str(DATA_DIR / "journal" / "review360.csv")
+    except OSError as e:
+        out["csv_file_error"] = str(e)
+    return out
+
+
+@app.get("/api/jbook/review360.csv")
+def jbook_review360_csv(source: str = "all", period: str = "all") -> Response:
+    from ..journal_book import review360 as r360
+    return Response(r360.to_csv(_review360(source, period)["trades"]), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="trade-review-360-{source}-{period}.csv"'})
 
 
 @app.get("/api/jbook/trade/{trade_id}")
