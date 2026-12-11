@@ -3,7 +3,7 @@
 Four separate forecast views, never mixed:
   OPEN  the Market-Open ORACLE, created once from the first index print at or after 09:15 and frozen, with
         1-, 5- and 15-minute forecast paths to 15:30 and Bull / Range / Bear scenario paths;
-  1M, 5M, 15M  rolling engines. At each completed 1/5/15-minute boundary T (exchange time, 09:15 = boundary 0)
+  1M, 3M, 5M, 15M  rolling engines. At each completed 1/5/15-minute boundary T (exchange time, 09:15 = boundary 0)
         each engine forecasts the index close at T+H, stores the record, and attaches the actual only when the
         1-minute bar ending at T+H has closed. No target is set after 15:30.
 
@@ -39,7 +39,9 @@ from typing import Any, Callable, Iterable
 from ..common.clock import IST
 
 MODEL_VERSION = "emp-cond-1.0"
-ENGINES = (1, 5, 15)
+ENGINES = (1, 5, 15)                     # opening-forecast paths
+ROLLING = (1, 3, 5, 15)                  # rolling engines (3M added 11 Dec 2026, same empirical model)
+ROLL_NAMES = tuple(f"{H}M" for H in ROLLING)
 SESSION_MIN = 375                        # 09:15-15:30
 MIN_HISTORY_DAYS = 5
 ALPHA_ROLL, ALPHA_OPEN = 20.0, 5.0
@@ -150,7 +152,7 @@ class EmpiricalModel:
         if not self.ok:
             self.note += f"; needs at least {MIN_HISTORY_DAYS}"
             return
-        self.roll = {H: self._build_roll(H) for H in ENGINES}
+        self.roll = {H: self._build_roll(H) for H in ROLLING}
         self._build_open()
 
     # rolling --------------------------------------------------------
@@ -546,7 +548,7 @@ class OracleValidator:
         if st.snapshot.get("status") == "FROZEN" and not st.survival:
             st.survival.append({"ms": st.snapshot["forecast_ms"], "probs": {s["scenario"]: s["probability"]
                                                                             for s in st.snapshot["scenarios"]}, "kl_from_open": 0.0})
-        for H in ENGINES:
+        for H in ROLLING:
             self._make(und, st, H, _open_ms(self.session_date), price, price, regime, rebuilt)
 
     def on_bar(self, und: str, end_ms: int, close: float, high: float, low: float, regime: int | None,
@@ -560,7 +562,7 @@ class OracleValidator:
         bisect.insort(st.ends, end_ms)
         self._resolve(und, st, end_ms)
         m = (end_ms - _open_ms(self.session_date)) // 60_000
-        for H in ENGINES:
+        for H in ROLLING:
             if m % H == 0 and end_ms + H * 60_000 <= self.close_ms:
                 prev_ms = end_ms - H * 60_000
                 prev = st.bars.get(prev_ms, (st.day_open,))[0] if prev_ms > _open_ms(self.session_date) else st.day_open
@@ -744,7 +746,7 @@ class OracleValidator:
 
     def scorecard(self, und: str) -> dict[str, Any]:
         st = self._state(und)
-        eng = {e: metrics([st.recs[f] for f in st.order if st.recs[f]["engine"] == e]) for e in ("1M", "5M", "15M")}
+        eng = {e: metrics([st.recs[f] for f in st.order if st.recs[f]["engine"] == e]) for e in ROLL_NAMES}
         openm = {str(H): metrics(self.open_path(st, H)) for H in ENGINES}
         dirs = [st.recs[f]["predicted_direction"] for f in st.order if st.recs[f]["engine"] == "15M"]
         regs = [st.recs[f].get("regime") for f in st.order if st.recs[f]["engine"] == "1M"]
@@ -759,7 +761,7 @@ class OracleValidator:
                 "market_open": {k: s.get(k) for k in ("status", "direction", "p_up", "p_down", "p_sideways", "expected_high",
                                                       "expected_low", "expected_close", "regime", "confidence", "origin")},
                 "rolling": eng, "opening_paths": openm, "decay": self.decay(st),
-                "errors": {e: error_summary([st.recs[f] for f in st.order if st.recs[f]["engine"] == e]) for e in ("1M", "5M", "15M")},
+                "errors": {e: error_summary([st.recs[f] for f in st.order if st.recs[f]["engine"] == e]) for e in ROLL_NAMES},
                 "drift": {"avg": (sum(d["score"] for d in st.drift) / len(st.drift)) if st.drift else None,
                           "max": max((d["score"] for d in st.drift), default=None),
                           "classes": {c: sum(1 for d in st.drift if d["class"] == c) for c in {d["class"] for d in st.drift}}},
@@ -780,7 +782,7 @@ class OracleValidator:
         if s:
             out["open"] = {k: v for k, v in s.items() if k != "paths"}
             out["open_paths"] = {str(H): self.open_path(st, H) for H in ENGINES}
-        for e in ("1M", "5M", "15M"):
+        for e in ROLL_NAMES:
             recs = [st.recs[f] for f in st.order if st.recs[f]["engine"] == e]
             out["engines"][e] = {"latest": recs[-1] if recs else None, "history": recs[-limit:][::-1], "metrics": metrics(recs),
                                  "status": "RUNNING" if st.model.ok and st.day_open is not None else
@@ -790,7 +792,7 @@ class OracleValidator:
         out["survival"] = st.survival
         out["drift"] = st.drift[-30:]
         out["decay"] = self.decay(st)
-        out["errors"] = {e: error_summary([st.recs[f] for f in st.order if st.recs[f]["engine"] == e]) for e in ("1M", "5M", "15M")}
+        out["errors"] = {e: error_summary([st.recs[f] for f in st.order if st.recs[f]["engine"] == e]) for e in ROLL_NAMES}
         out["scorecard"] = st.scorecard
         out["actual_path"] = [{"t": e, "c": st.bars[e][0]} for e in st.ends]
         return out

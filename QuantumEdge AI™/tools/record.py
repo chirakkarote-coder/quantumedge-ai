@@ -84,10 +84,64 @@ if ARGV[0] == "record":
         other = int(pid_file.read_text().strip())
     except (OSError, ValueError):
         other = 0
+    def _fp() -> str:
+        import hashlib
+        tok = ""
+        try:
+            for line in (APP / ".env").read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.strip().startswith("DHAN_ACCESS_TOKEN="):
+                    tok = line.split("=", 1)[1].strip().strip('"').strip("'")
+        except OSError:
+            pass
+        return hashlib.sha256(tok.encode("utf-8")).hexdigest()[:16] if tok else ""
+
+    def _stale(pid_f: Path) -> str | None:
+        """Why the running recorder should be replaced (11 Dec 2026, Manoj: a restart must use the latest token/data)."""
+        try:
+            return None if (DATA / "recorder.token").read_text(encoding="utf-8").strip() == _fp() else \
+                "it uses an older DhanHQ token than the one in .env"
+        except OSError:
+            pass
+        try:
+            if (APP / ".env").stat().st_mtime > pid_f.stat().st_mtime + 5:
+                return "it started before the DhanHQ token in .env was saved"
+        except OSError:
+            pass
+        return None
+
     if _alive(other):
-        sys.exit(f"A DhanHQ recorder is already running (process {other}); the app follows that one. Nothing to do.")
+        why = _stale(pid_file)
+        if not why:
+            sys.exit(f"A DhanHQ recorder is already running (process {other}); the app follows that one. Nothing to do.")
+        import subprocess
+        import time as _t
+        print(f"A DhanHQ recorder is already running (process {other}), but {why}. Stopping it (it saves its session) ...", flush=True)
+        stop_file.write_text("replaced by a new recorder with the latest token\n", encoding="utf-8")
+        for _ in range(45):
+            if not _alive(other):
+                break
+            _t.sleep(1)
+        if _alive(other):
+            print(f"Process {other} did not stop; ending it (taskkill /PID {other} /F).", flush=True)
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(other), "/F"], capture_output=True)
+            else:
+                import signal
+                os.kill(other, signal.SIGTERM)
+            _t.sleep(2)
     stop_file.unlink(missing_ok=True)
     pid_file.write_text(str(os.getpid()))
+    # Fingerprint (never the token) of the token this recorder uses, so the app can see when .env holds a newer
+    # one and restart the recorder with it (11 Dec 2026: a refreshed token never reached the running recorder).
+    try:
+        import hashlib
+        from qe_recorder.config import load_dotenv as _ld
+        _ld(APP / ".env")
+        _tok = os.environ.get("DHAN_ACCESS_TOKEN", "")
+        (DATA / "recorder.token").write_text(hashlib.sha256(_tok.encode("utf-8")).hexdigest()[:16] if _tok else "",
+                                             encoding="utf-8")
+    except OSError:
+        pass
 
     import _thread
     import threading

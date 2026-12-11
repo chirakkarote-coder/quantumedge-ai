@@ -828,6 +828,11 @@ def regime() -> dict:
                 "forecast_accuracy": p.oracle.tracker.summary()}
 
 
+def _kpi_info() -> dict:
+    """Run info for the KPI tiles, plus when the last record reached the engine (wall clock) to spot a stalled feed."""
+    return {**runner.info, "last_received_wall": getattr(runner.rate, "last_wall", None)}
+
+
 @app.get("/api/ribbon")
 def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
     """Summary-ribbon KPIs (UI spec v2.0): scope = global | tab:<section id> | sub:<subtab name>.
@@ -857,7 +862,7 @@ def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
     if runner.platform is None:
         return {"scope": scope, "underlying": u, "items": [kpis._na(k, k, "No session running") for k in keys]}
     with runner.lock:
-        return kpis.ribbon(runner.p(), runner.info, scope, u, breadth=lambda: breadth,
+        return kpis.ribbon(runner.p(), _kpi_info(), scope, u, breadth=lambda: breadth,
                            backtest=last_bt, context=lambda: cx, news=lambda: nw, last_chain=last_chains.get,
                            iv_rank=last_chains.iv.rank, last_index=_last_index_value)
 
@@ -877,7 +882,7 @@ def ribbon_split_ep() -> dict:
         return {"scope": "global_split", "indices": list(kpis.SPLIT_INDICES), "shared": na(kpis.SPLIT_SHARED),
                 "per": {u: na([k.replace("{u}", u) for k in kpis.SPLIT_PER]) for u in kpis.SPLIT_INDICES}}
     with runner.lock:
-        return kpis.ribbon_split(runner.p(), runner.info, breadth=lambda: breadth, context=lambda: None,
+        return kpis.ribbon_split(runner.p(), _kpi_info(), breadth=lambda: breadth, context=lambda: None,
                                  news=lambda: nw, last_chain=last_chains.get, iv_rank=last_chains.iv.rank,
                                  last_index=_last_index_value)
 
@@ -1455,7 +1460,7 @@ def _board() -> Board | None:
     return b
 
 
-rest_board = RestBoardService(ENV_FILE, DATA_DIR, APP_ROOT)
+rest_board = RestBoardService(ENV_FILE, DATA_DIR, APP_ROOT, background=True)
 
 
 def _board_or_rest() -> tuple[Board | None, dict | None]:
@@ -1501,14 +1506,16 @@ def board_markets() -> dict:
         v = board_mod.markets_view(b)
     if st:
         v.update(available=True, note=None, rest=st)
-    elif not v["stocks"] or not v["etfs"]:
+    elif not v["stocks"] or not v["etfs"] or _unpriced(v["stocks"]):
         # The recording in progress has no stock/ETF subscriptions (for example a recorder started by an
-        # older version that could not read the detailed instrument master). Fill from the DhanHQ quote snapshot.
+        # older version that could not read the detailed instrument master), or it has them but no prices
+        # arrived (11 Dec 2026: the recorder could not connect, so breadth showed N/A all morning).
+        # Fill from the DhanHQ quote snapshot (real REST prices, every 10 s).
         rb, st2 = rest_board.get()
         if rb is not None:
             with rb.lock:
                 r = board_mod.markets_view(rb)
-            filled = [k for k in ("stocks", "etfs") if not v[k] and r[k]]
+            filled = [k for k in ("stocks", "etfs") if (not v[k] or _unpriced(v[k])) and r[k] and not _unpriced(r[k])]
             for k in filled:
                 v[k] = r[k]
             if "stocks" in filled:
@@ -1519,6 +1526,11 @@ def board_markets() -> dict:
                              "in progress has no subscriptions for them. Restart the recorder (run.bat option 2, or stop it in "
                              "Administration › Data Library) to stream them live.")
     return v
+
+
+def _unpriced(rows: list[dict]) -> bool:
+    """Fewer than half of the rows have a price change (no live prices for them yet)."""
+    return bool(rows) and sum(1 for r in rows if r.get("change") is not None) < len(rows) / 2
 
 
 def _fill_prev_close(b: Board) -> None:

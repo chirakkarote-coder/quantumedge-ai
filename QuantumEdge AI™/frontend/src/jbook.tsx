@@ -490,7 +490,7 @@ function ForecastFull({ fc, byConf, byScore }: { fc: any; byConf: any[]; byScore
           { k: "st", label: "Stability", num: true, r: (r) => pct(r.stability) },
           { k: "n", label: "Validated", num: true, r: (r) => r.n ?? 0 },
         ]} />
-        <p className="small muted">Accuracy, precision, recall and F1 appear once a horizon has {fc.need} validated forecasts; before that the running figure is shown in brackets as a description only. The 3M engine does not exist in ORACLE validation (it issues 1M, 5M, 15M). Regime detection accuracy: {fc.regime_accuracy?.why}.</p>
+        <p className="small muted">Accuracy, precision, recall and F1 appear once a horizon has {fc.need} validated forecasts; before that the running figure is shown in brackets as a description only. ORACLE validation issues 1M, 3M, 5M and 15M forecasts (3M from 11 Dec 2026). Regime detection accuracy: {fc.regime_accuracy?.why}.</p>
         <h4 className="small">Win rate by ORACLE 5M confidence at entry</h4>
         <StatsTable rows={byConf} keyLabel="Confidence" money={false} />
         <h4 className="small">Win rate by strategy score at entry</h4>
