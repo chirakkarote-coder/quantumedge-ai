@@ -3,7 +3,7 @@ import { GlossaryPage, Reg } from "./glossary";
 import { fmt, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, GapStatus, Unavailable } from "./ui";
 import {
-  AnalyticsWs, ExecutionWs, LearningWs, MarketWs, RegimeWs, RunPanel, SettingsView, StrategyWs, pickFeatured,
+  AnalyticsWs, ExecutionWs, LearningWs, MarketWs, RegimeWs, RunPanel, SettingsView, PaperCapitalCard, StrategyWs, pickFeatured,
 } from "./views";
 import {
   AlertsView, ApiList, AuditPage, DailyActivity, Dashboard, DecisionTrace, DhanHQ, ExecutionAnalytics, ExecutionOverview, Go, IndianMarkets,
@@ -120,11 +120,12 @@ const NAV: Section[] = [
     { name: "Reconciliation", view: () => <Reconciliation />, split: false },
   ] },
   { id: "risk", n: "07", icon: "🛡", name: "Portfolio & Risk", items: [
+    { name: "Paper Capital", top: () => <div className="grid two"><PaperCapitalCard /></div>, view: () => <></>, split: false },
     { name: "Portfolio Dashboard", view: () => stack(<PortfolioSummary />, <AnalyticsWs sub="P&L" />) },
     { name: "Risk Engine", view: (c) => <ExecutionWs sub="Decisions" dtype="RISK" st={c.st} /> },
     { name: "Position Sizing", view: (c) => <PositionSizing st={c.st} /> },
     { name: "Portfolio Optimizer", view: () => <PortfolioOptimizer /> },
-    { name: "Risk Limits", view: (c) => <ExecutionWs sub="Risk limits" st={c.st} /> },
+    { name: "Risk Limits", top: () => <div className="grid two"><PaperCapitalCard /></div>, view: (c) => <ExecutionWs sub="Risk limits" st={c.st} /> },
     { name: "Supervisory Coordination", view: (c) => <ExecutionWs sub="Decisions" dtype="SUPERVISOR" st={c.st} /> },
     { name: "Safety Controls", view: (c) => <SafetyPanel st={c.st} /> },
   ] },
@@ -186,7 +187,8 @@ const NAV: Section[] = [
     { name: "Context Data Sources", view: () => <ContextSources /> },
     { name: "Market Session", view: () => stack(<ScheduleVersions />, <div className="grid two"><HolidayCalendar /><SourceRegister /></div>) },
     { name: "API Management", view: () => <ApiList /> },
-    { name: "Application Configuration", view: () => <SettingsView /> },
+    { name: "Paper Capital", top: () => <div className="grid two"><PaperCapitalCard /></div>, view: () => <></>, split: false },
+    { name: "Application Configuration", top: () => <div className="grid two"><PaperCapitalCard /></div>, view: () => <SettingsView /> },
   ] },
   { id: "system", n: "15", icon: "🖥", name: "System Health & Governance", items: [
     { name: "Data Quality Workspace", view: (c) => <DataQualityWorkspace go={c.go} /> },

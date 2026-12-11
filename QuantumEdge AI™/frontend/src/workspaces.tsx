@@ -554,7 +554,7 @@ export function DataQualityWorkspace({ go }: { go: Go }) {
 
       <Card title="API and component health" className="c4" right={<button className="link" onClick={() => go("system", "System Health")}>Detail</button>}>
         {!sys ? <Empty>Loading…</Empty> : <ul className="comps">{(sys.components ?? []).map((c: any) => (
-          <li key={c.component} title={c.state}><span className={`dot ${c.state === "OK" ? "pos" : c.state === "WARN" || c.state === "DEGRADED" ? "" : "neg"}`} /><b>{c.component}</b><span className="small muted">{c.detail}</span></li>))}</ul>}
+          <li key={c.component} title={c.state}><span className={`dot ${c.state === "OK" ? "pos" : c.state === "WARN" || c.state === "DEGRADED" || c.state === "NOT USED" ? "" : "neg"}`} /><b>{c.component}</b><span className="small muted">{c.detail}</span></li>))}</ul>}
       </Card>
     </div>
   );

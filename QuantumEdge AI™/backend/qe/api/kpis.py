@@ -545,7 +545,7 @@ class KpiContext:
 
     def k_capital(self) -> dict[str, Any]:
         b = self._book()
-        return _k("capital", "Paper capital", f"₹{b['capital']:,.0f}", status="STATIC", hint="Configured paper capital.")
+        return _k("capital", "Paper capital", f"₹{b['capital']:,.0f}", status="STATIC", hint="Configured paper capital. Change it in Administration › Application Configuration.")
 
     # ---- backtesting (last finished job) ---------------------------------------------
     def _bt(self) -> dict | None:
