@@ -537,7 +537,9 @@ export function Legs({ legs }: { legs: any[] }) {
       { k: "lot_size", label: "Lot", num: true },
       { k: "ref_bid", label: "Bid", num: true, r: (l) => fmt(l.ref_bid) }, { k: "ref_ask", label: "Ask", num: true, r: (l) => fmt(l.ref_ask) },
       { k: "px", label: "Entry at", num: true, r: (l) => <b>{fmt(l.side === "BUY" ? l.ref_ask : l.ref_bid)}</b> },
-      { k: "delta", label: "Δ", num: true, r: (l) => fmt(l.delta, 2) }, { k: "iv", label: "IV %", num: true, r: (l) => fmt(l.iv, 1) },
+      { k: "delta", label: "Δ", num: true, r: (l) => fmt(l.delta, 2) }, { k: "gamma", label: "Γ", num: true, r: (l) => fmt(l.gamma, 4) },
+      { k: "theta", label: "Θ", num: true, r: (l) => fmt(l.theta, 2) }, { k: "vega", label: "Vega", num: true, r: (l) => fmt(l.vega, 2) },
+      { k: "iv", label: "IV %", num: true, r: (l) => fmt(l.iv, 1) },
     ]} rows={legs ?? []} />
   );
 }
@@ -676,7 +678,7 @@ export function ExecutionWs({ sub, st, dtype }: { sub: string; st: any; dtype?: 
         ]} rows={data.fills} />
       </Card>}
       {sub === "Exits & ratchet" && <Card title="Ratchet stages R0–R7">
-        <ol className="steps one">{["R0 inactive", "R1 activated (+0.5 R)", "R2 initial protection, then a step up every +0.25 R keeping half the peak gain", "R3 profit locked (+1.5 R)", "R4 profit extending", "R5 strong protection", "R6 exit triggered", "R7 closed"].map((s) => <li key={s}>{s}</li>)}</ol>
+        <ol className="steps one">{["R0 inactive", "R1 activated (at the configured start, see Trading › Entry & Exit Decisions)", "R2 initial protection, then stepped trailing", "R3 profit locked", "R4 profit extending", "R5 strong protection", "R6 exit triggered", "R7 closed"].map((s) => <li key={s}>{s}</li>)}</ol>
         <p className="small muted">The stop only ever moves up (monotonic). Exit priority: manual exit (button), emergency, hard stop, ratchet stop, thesis invalidation, regime flip, target, max hold, time square-off, session end, outage square-off.</p>
       </Card>}
       {sub === "Exits & ratchet" && <Card title="Exit events">
@@ -929,6 +931,51 @@ export function AuditView({ data }: { data: any }) {
   );
 }
 
+/** Administration › Application Configuration: change the paper trading capital (9 Dec 2026). Paper only. */
+export function PaperCapitalCard() {
+  const { data, error } = usePoll<any>("/api/settings/paper-capital", 10000);
+  const [val, setVal] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
+  const [st, setSt] = useState<any>(null);
+  const d = st ?? data;
+  const err = (e: any) => { const t = String(e.message || e); const m = t.match(/"detail":"([^"]+)"/); return m ? m[1] : t; };
+  const num = Number(val.replace(/[,₹\s]/g, ""));
+  const ok = val.trim() !== "" && Number.isFinite(num) && d && num >= d.min && num <= d.max;
+  const save = async (reset = false) => {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await post("/api/settings/paper-capital", { capital: reset ? null : num });
+      setSt(r); setVal("");
+      setMsg({ kind: "ok", text: (reset ? `Back to the qe_config.yaml value, ₹${fmt(r.capital, 0)}.` : `Saved: paper capital is now ₹${fmt(r.capital, 0)}.`) +
+        (r.pending_restart ? " The session that is running keeps its old capital; it applies from the next session start (start a session again, or restart run.bat)." : " It applies to the next session you start.") });
+    } catch (e) { setMsg({ kind: "bad", text: err(e) }); } finally { setBusy(false); }
+  };
+  return (
+    <Card title="Paper trading capital" className="span2" right={<Badge kind="warn">PAPER ONLY</Badge>}>
+      {!d ? <Empty>{error ?? "Loading…"}</Empty> : <>
+        <div className="kv small">
+          <div><span>Paper capital now</span><b>₹{fmt(d.capital, 0)}</b> <span className="muted">from {d.source}</span></div>
+          <div><span>qe_config.yaml value</span><b>₹{fmt(d.yaml_capital, 0)}</b></div>
+          <div><span>Running session uses</span><b>{d.running_session_capital == null ? "no session running" : `₹${fmt(d.running_session_capital, 0)}`}</b>
+            {d.pending_restart && <span className="warn"> · new value applies at the next session start</span>}</div>
+          <div><span>Saved in</span><b><code>{d.settings_file}</code></b></div>
+        </div>
+        <form className="cred-form" onSubmit={(e) => { e.preventDefault(); if (ok) save(); }} autoComplete="off">
+          <label>New paper capital (₹)<input inputMode="numeric" value={val} onChange={(e) => setVal(e.target.value)} placeholder={`e.g. ${fmt(d.capital, 0)}`} /></label>
+          <div className="row">
+            <button type="submit" disabled={busy || !ok}>Save</button>
+            <button type="button" className="ghost" disabled={busy || d.override == null} onClick={() => save(true)}>Use qe_config.yaml value</button>
+          </div>
+        </form>
+        {val.trim() !== "" && !ok && <p className="small neg">Enter an amount between ₹{fmt(d.min, 0)} and ₹{fmt(d.max, 0)}.</p>}
+        {msg && <p className={`small ${msg.kind === "ok" ? "pos" : "neg"}`}>{msg.text}</p>}
+        <p className="small muted">Paper capital sets the risk limits (max loss per trade, daily and weekly loss limits, premium at risk are percentages of it), the position sizes, and the starting point of the journal equity curve and returns. Journal figures use the new value straight away; a running session keeps the capital it started with, because its open positions and limits were sized on it. The value is saved in the data folder, so app updates keep it. No real money is involved: live execution stays locked.</p>
+      </>}
+    </Card>
+  );
+}
+
 export function SettingsView() {
   const { data, error } = usePoll<any>("/api/config", 60000);
   if (!data) return <Empty>{error ?? "Loading…"}</Empty>;
@@ -938,7 +985,7 @@ export function SettingsView() {
   return (
     <div className="grid two">
       <Card title="Configuration (read-only)" className="span2" right={<span className="muted small">hash <code>{String(data.config_hash).slice(0, 12)}</code></span>}>
-        <p className="small muted">Starting values from backend/config/qe_config.yaml. The platform never changes these itself; edit the file and restart to change them. Operating mode is fixed to PAPER.</p>
+        <p className="small muted">Starting values from backend/config/qe_config.yaml, with any value you changed in this app laid over them (today only the paper capital, set in the card at the top of this page). The platform never changes these itself; for any other value edit the file and restart. Operating mode is fixed to PAPER.</p>
       </Card>
       {sections.map(([name, v]) => (
         <Card key={name} title={name.replace(/_/g, " ")}>

@@ -373,6 +373,9 @@ abbr.gl { text-decoration: underline dotted; cursor: help; }
 .scroll-y { overflow-y: auto; }
 .grid.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 @media (max-width: 900px) { .grid.three { grid-template-columns: 1fr; } }
+.grid.four { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1200px) { .grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .grid.four { grid-template-columns: 1fr; } }
 .card-sub { border: 1px solid var(--line, rgba(128,128,128,.25)); border-radius: 8px; padding: 8px 10px; }
 .card-sub .kv span { min-width: 120px; }
 
@@ -861,3 +864,137 @@ table.verif td.st { white-space: normal; min-width: 120px; }
 .jr-detail h4 { margin: 12px 0 4px; }
 button.danger { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad); border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 button.danger:disabled { opacity: 0.6; cursor: wait; }
+
+/* ---------- Trade journal hub (8 Dec 2026): heat tiles, executive banner, review layout ---------- */
+.jb-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; }
+.jb-head nav.subtabs { padding: 0; }
+.jb-head-right, .jb-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.jb-row { justify-content: space-between; margin-bottom: 10px; }
+.jb-banner { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; }
+.jb-banner > div { min-width: 0; }
+.jb-banner span { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .4px; }
+.jb-banner b { display: block; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jb-banner small { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jb-tiles { display: grid; gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.jb-tiles.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.jb-tiles.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.jb-tiles.eight { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+.jb-tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; position: relative; }
+.jb-tile > span { display: block; color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+.jb-tile > b { display: block; font-size: 20px; font-weight: 700; margin: 3px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-tile > small { display: block; color: var(--ink); opacity: .8; font-size: 11.5px; line-height: 1.3; }
+.jb-tile .badge { margin-top: 4px; }
+.jb-tile.tone-good { border-color: color-mix(in srgb, var(--pos) 55%, var(--line)); }
+.jb-tile.tone-bad { border-color: color-mix(in srgb, var(--neg) 55%, var(--line)); }
+.jb-tile.tone-mid { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+ul.jb-say { margin: 8px 0 0; padding: 8px 10px 8px 26px; background: var(--bg); border-radius: 8px; font-size: 13px; line-height: 1.45; }
+ul.jb-say li + li { margin-top: 3px; }
+.jb-cell { display: inline-block; min-width: 80px; padding: 1px 6px; border-radius: 4px; text-align: right; }
+.jb-kv { display: grid; gap: 8px; }
+.jb-reg { background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+.jb-reg-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.jb-pill { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.jb-reg dl, dl.jb-dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 4px 0; font-size: 13px; }
+.jb-reg dt, dl.jb-dl dt { color: var(--muted); }
+.jb-reg dd, dl.jb-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+table.jb-int { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.jb-int th, table.jb-int td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+table.jb-int thead th { color: var(--muted); font-weight: 500; font-size: 12px; }
+table.jb-int tbody th { color: var(--muted); font-weight: 500; }
+.jb-meter { height: 12px; border-radius: 6px; background: var(--bg); overflow: hidden; margin: 2px 0 8px; }
+.jb-meter i { display: block; height: 100%; border-radius: 6px; }
+.jb-open { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); }
+.jb-otrade { background: var(--bg); border-radius: 10px; padding: 10px; }
+.jb-otrade header { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.jb-matrix td { height: 34px !important; font-size: 12px !important; }
+.jb-matrix td small { opacity: .75; margin-left: 3px; }
+.jb-matrix tbody th { width: 170px !important; }
+.jb-review { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; align-items: start; }
+.jb-list .card-body { max-height: 80vh; overflow: auto; }
+ul.jb-tlist { list-style: none; margin: 0; padding: 0; }
+ul.jb-tlist li { border-bottom: 1px solid var(--line); }
+ul.jb-tlist li.on { background: var(--info-bg); }
+ul.jb-tlist button { display: grid; grid-template-columns: 1fr auto; gap: 0 6px; width: 100%; text-align: left; padding: 6px 4px; color: inherit; }
+ul.jb-tlist button span { font-size: 12.5px; }
+ul.jb-tlist button small { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; }
+.jb-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; align-items: start; }
+.jb-form label { display: grid; gap: 3px; font-size: 13px; min-width: 0; }
+.jb-form label > span { color: var(--muted); font-size: 12px; }
+.jb-form label small { color: var(--muted); font-size: 11px; }
+.jb-form label.wide { grid-column: span 2; }
+.jb-form input, .jb-form select, .jb-form textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.jb-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.jb-shot { display: grid; gap: 4px; background: var(--bg); border-radius: 8px; padding: 8px; }
+.jb-shot img { width: 100%; max-height: 160px; object-fit: contain; border-radius: 6px; background: var(--panel); }
+.jb-noshot { height: 90px; display: flex; align-items: center; justify-content: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 6px; font-size: 12px; }
+.jb-shot input { font-size: 11px; }
+code.jb-code { font-size: 12px; white-space: pre-wrap; }
+pre.jb-pre { font-size: 11.5px; max-height: 520px; overflow: auto; background: var(--bg); padding: 10px; border-radius: 8px; white-space: pre; }
+@media (max-width: 1400px) { .jb-tiles.eight, .jb-banner { grid-template-columns: repeat(4, minmax(0, 1fr)); } .jb-tiles.six { grid-template-columns: repeat(3, minmax(0, 1fr)); } .jb-form { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .jb-review { grid-template-columns: 1fr; } .jb-tiles, .jb-tiles.eight, .jb-tiles.six, .jb-banner { grid-template-columns: repeat(2, minmax(0, 1fr)); } .jb-open { grid-template-columns: 1fr; } }
+.jb-note { padding: 8px 12px; border-left: 3px solid var(--warn); font-size: 13px; }
+
+/* 06 · Trading (9 Dec 2026): Live Desk, Orders & Fills, Entry & Exit Decisions, Reconciliation */
+.td { gap: 12px; }
+.td-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; }
+.td-head > b { font-size: 15px; }
+.td-head-right { margin-left: auto; display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.jb-tiles.td-ten { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+@media (max-width: 1600px) { .jb-tiles.td-ten { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (max-width: 800px) { .jb-tiles.td-ten { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.td-ledger .td-parent, .td .td-parent { cursor: pointer; }
+.td .td-parent:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.td .td-child > td { background: var(--bg); padding: 8px 10px; }
+.td-cal { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
+.td-calday { border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.td-calday span { font-weight: 600; font-size: 11px; letter-spacing: .02em; }
+.td-exits { list-style: none; margin: 0; padding: 0; }
+.td-exits > li { padding: 4px 0; border-bottom: 1px solid var(--line, rgba(128,128,128,.2)); }
+.td-timeline { margin: 6px 0 6px 18px; padding-left: 14px; border-left: 2px solid var(--accent); }
+.td-timeline li { margin: 3px 0; }
+.td-scroll { max-height: 560px; overflow: auto; }
+.td-scroll thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+
+/* 10 Dec 2026: global ribbon as NIFTY | BANK NIFTY columns plus a shared row (India VIX first). */
+.gribbon.gsplit-wrap { display: flex; flex-direction: column; gap: 6px; }
+.gsplit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.gcol, .gshared { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.gribbon .gch { align-self: flex-start; background: none; border: 0; padding: 0 2px; cursor: pointer; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
+.gshared .gch { cursor: default; }
+.gcol.left { border-left: 3px solid var(--c1); padding-left: 8px; } .gcol.right { border-left: 3px solid var(--c4); padding-left: 8px; }
+.gcol.on .gch { color: var(--text, inherit); }
+.gribbon.gsplit-wrap .gcol .kpis, .gribbon.gsplit-wrap .gshared .kpis,
+.gribbon.gsplit-wrap.compact .gcol .kpis, .gribbon.gsplit-wrap.compact .gshared .kpis {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; overflow: visible; flex-wrap: wrap; }
+.gribbon.gsplit-wrap .gshared .kpis { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.gribbon.gsplit-wrap.compact .kpi { max-width: none; min-width: 0; }
+.kpi .prov.LASTAVAILABLE { background: color-mix(in srgb, var(--warn) 25%, transparent); }
+@media (max-width: 1100px) { .gsplit { grid-template-columns: minmax(0, 1fr); } }
+
+/* 11 Dec 2026 (Manoj: "make this panel smaller"): dense global ribbon. One thin row per index with aligned
+   columns, one shared row; label and value sit on two tight lines. Heatmap colours come from tileHeat as before. */
+.gribbon.gdense { display: flex; flex-direction: column; gap: 3px; padding: 4px 34px 4px 12px; }
+.gdense .grow { display: grid; grid-template-columns: 78px minmax(0, 1fr); align-items: stretch; gap: 6px; min-width: 0; }
+.gdense .grow .gch { align-self: center; justify-self: start; font-size: 10px; line-height: 1.1; letter-spacing: .5px; padding: 0 0 0 6px; }
+.gdense .grow.left .gch { border-left: 3px solid var(--c1); } .gdense .grow.right .gch { border-left: 3px solid var(--c4); }
+.gdense .grow.shared .gch { border-left: 3px solid var(--line); cursor: default; }
+.gdense .grow.on .gch { color: var(--text, inherit); }
+.gribbon.gdense .kpis { display: grid; grid-template-columns: repeat(var(--gcols, 10), minmax(0, 1fr)); gap: 4px; overflow: visible; }
+/* The price tile gets more room so the price and its change never truncate on a 1366 px screen. */
+.gribbon.gdense .grow:not(.shared) .kpis { grid-template-columns: minmax(150px, 1.5fr) repeat(var(--gcols1, 9), minmax(0, 1fr)); }
+.gribbon.gdense .kpi.compact, .gribbon.gmini .kpi.compact { min-width: 0; max-width: none; padding: 2px 7px 3px 8px; border-radius: 5px; gap: 0; }
+.gribbon.gdense .kpi.compact .kl, .gribbon.gmini .kpi.compact .kl { font-size: 8.5px; letter-spacing: .3px; line-height: 1.15; }
+.gribbon.gdense .kpi.compact .kv, .gribbon.gmini .kpi.compact .kv { line-height: 1.2; gap: 3px; }
+.gribbon.gdense .kpi.compact .kv b, .gribbon.gmini .kpi.compact .kv b { font-size: 12.5px; }
+.gribbon.gdense .kpi.compact .kv b.txt, .gribbon.gmini .kpi.compact .kv b.txt { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+.gribbon.gdense .kpi.compact .kv small, .gribbon.gmini .kpi.compact .kv small { font-size: 9.5px; white-space: nowrap; }
+.gdense .gerr { font-size: 11px; }
+.gribbon.gmini { padding: 3px 34px 3px 12px; }
+.gribbon.gmini .kpis { display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; }
+.gribbon.gmini .kpi.compact { flex: 1 1 0; }
+.gribbon.gdense .gtoggle, .gribbon.gmini .gtoggle { top: 4px; }
+@media (max-width: 1100px) {
+  .gribbon.gdense .kpis { display: flex; overflow-x: auto; scrollbar-width: thin; }
+  .gribbon.gdense .kpi.compact { flex: none; min-width: 104px; }
+}

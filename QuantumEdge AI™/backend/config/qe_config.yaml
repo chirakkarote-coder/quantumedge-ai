@@ -69,6 +69,15 @@ regime:
   confidence_bands: {high: 0.80, moderate: 0.65, weak: 0.50}
   hysteresis_bars: 2
   hysteresis_margin: 0.15
+  # SDD decision 10 (8 Dec 2026): a new label may replace the incumbent before
+  # hysteresis_bars when its rule margin (how far its own condition clears its
+  # threshold, 0-1) beats the incumbent's by hysteresis_margin. Changes when the
+  # regime switches, so OFF by default.
+  margin_switch_enabled: false
+  # SDD decision 8 (8 Dec 2026): regime quality Q = 0 (status INDETERMINATE) also when
+  # futures volume, futures OI or both ATM option quotes are missing, not only when
+  # the DQ-04 underlying gate fails. Blocks more regimes, so OFF by default.
+  mandatory_inputs_extended: false
   direction_bands: {strong: 50, normal: 20, weak: 8}
   adx_bands: {strong: 30, moderate: 20, weak: 15}
   atr_pct_percentile: {high: 80, low: 20, abnormal: 95}
@@ -112,12 +121,12 @@ contract:
 
 risk:
   paper_capital: 1000000
-  max_loss_per_trade_pct: 0.5
-  daily_loss_limit_pct: 1.5
-  weekly_loss_limit_pct: 4.0
+  max_loss_per_trade_pct: 1.5   # 10 Dec 2026, Manoj (capital 1,00,000): was 0.5
+  daily_loss_limit_pct: 4.5   # 10 Dec 2026, Manoj: was 1.5
+  weekly_loss_limit_pct: 12.0   # 10 Dec 2026, Manoj: was 4.0
   max_concurrent_positions: 2
   max_positions_per_underlying: 1
-  aggregate_premium_at_risk_pct: 2.0
+  aggregate_premium_at_risk_pct: 15.0   # 10 Dec 2026, Manoj: capital kept at 1,00,000; was 2.0 (one NIFTY lot ~10.7k)
   same_direction_correlation_factor: 1.5
   consecutive_losses_cooldown: 3
   cooldown_minutes: 30
@@ -125,6 +134,37 @@ risk:
 
 supervisor:
   duplicate_window_s: 300
+  # 8 Dec 2026 (Manoj approved building it; OFF until he switches it on after seeing the replays):
+  # no new entry in the same direction on the same underlying within this many minutes of the last
+  # entry, on every entry path (5-minute signal, 10-second re-check, scalps). Unlike duplicate_window_s
+  # it ignores the expiry and also covers scalps. Paper only.
+  reentry_block_enabled: true    # Manoj switched it on, 9 Dec 2026
+  reentry_block_min: 10
+
+# Extra entry filters (9 Dec 2026, Manoj asked to build and test them; each is a separate switch).
+# Paper only. A rejected entry is logged with the reason code shown.
+entry_filters:
+  # Scalps obey the main engine's regime gates: regime CLASSIFIED (with or without limitations),
+  # confidence >= regime.min_confidence_gate, and not Choppy / Whipsaw (code 20). Reasons SCALP_REG_*.
+  scalp_regime_gates: false
+  # "Move already spent": skip an entry in the same direction as an entry on the same underlying in the
+  # last move_spent_lookback_min minutes when the index has already moved move_spent_atr x ATR (5-min)
+  # in the trade's direction since that entry. Reason FLT_MOVE_SPENT. All entry paths.
+  move_spent_enabled: false
+  move_spent_atr: 1.0
+  move_spent_lookback_min: 60
+  # With move_spent_enabled: also skip when the regime's momentum dimension reads WEAKENING. Reason FLT_MOMENTUM_WEAKENING.
+  move_spent_weakening: true
+  # Scalps obey session.expiry_day_entry_cutoff on the expiry day of the option they would buy. Reason SCALP_EXPIRY_DAY_CUTOFF.
+  scalp_expiry_cutoff: true      # on since 9 Dec 2026 (7/8 Dec replays: removed the 14:05 expiry-day scalp loss)
+  # 9 Dec 2026 (second review, OFF until Manoj approves):
+  # Skip any entry when the regime's options_suitability reads UNSUITABLE (thin liquidity / whipsaw). Reason FLT_OPTIONS_UNSUITABLE.
+  block_unsuitable: false
+  # Scalp index stop at least this many x ATR (5-min) from entry; 0 = off (setup's own stop, often 2-5 premium points).
+  scalp_min_stop_atr: 0
+  # Skip a trade whose round-trip charges at the approved size exceed this % of the money at risk; 0 = off.
+  # (9 Dec live: 13-83% of risk on 1-lot trades vs 2-4% on 8 Dec.) Reason RSK_COSTS_VS_RISK.
+  max_cost_to_risk_pct: 15       # Manoj switched it on, 9 Dec 2026 (18:14 IST); 0 = off
 
 execution:
   fill_model_version: fill-1.0.0
@@ -136,9 +176,11 @@ execution:
 ratchet:
   # 8 Dec 2026 (Manoj approved): activate at +0.5R (was 0.75R) and trail in steps: every further 0.25R of peak
   # gain moves the stop up to keep half of that gain. Paper only.
-  activate_r: 0.5
+  # 9 Dec 2026: activation moved back to +0.75R (stepped trail kept) after the 7/8 Dec replays showed the
+  # +0.5R start closing winners too early (8 Dec +0.93k -> +8.3k, 7 Dec -0.17k -> +2.6k). Set 0.5 to undo.
+  activate_r: 0.75
   step_r: 0.25
-  step_keep_share: 0.5
+  step_keep_share: 0.65   # Manoj chose 65% (was 0.5), 9 Dec 2026: 7/8/9 Dec replays better on every day
   lock_r: 1.5
   lock_stop_r: 0.5
   strong_r: 3.0
@@ -147,6 +189,12 @@ ratchet:
   confirm_quotes: 2
   confirm_gap_ms: 500
   partial_booking_r: 2.0
+  # 9 Dec 2026 second review (OFF until Manoj chooses):
+  # keep a larger share of the peak as the trade runs, e.g. [[1.0, 0.65], [2.0, 0.75]]; [] = step_keep_share only.
+  keep_share_tiers: []
+  # once the ratchet protects a trade, do not close it at the strategy's maximum hold time; the ratchet,
+  # target and 15:15 square-off still close it.
+  extend_hold_when_protected: false
 
 data_outage:
   degraded_ms: 3000

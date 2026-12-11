@@ -365,7 +365,7 @@ export function LiveCard() {
 export function DataFreshness() {
   const { data: f } = usePoll<any>("/api/freshness", 5000);
   if (!f) return <Card title="Data freshness"><Empty>Loading…</Empty></Card>;
-  const kind = (s: string) => s === "OK" ? "ok" : s === "CATCHING UP" ? "info" : s === "OFF" ? "muted" : "warn";
+  const kind = (s: string) => s === "OK" ? "ok" : s === "CATCHING UP" || s === "LAST AVAILABLE" ? "info" : s === "OFF" ? "muted" : "warn";
   const ago = (s: number | null) => s == null ? "—" : s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
   return (
     <Card title="Data freshness" right={<Badge kind={kind(f.overall)}>{f.overall}</Badge>}>

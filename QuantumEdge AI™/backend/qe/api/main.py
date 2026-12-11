@@ -21,7 +21,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -69,6 +69,8 @@ def _data_dir() -> Path:
 
 DATA_DIR = _data_dir()
 os.environ.setdefault("QE_INTEL_STATE_DIR", str(DATA_DIR / "regime_intel"))   # warm start of the advisory regime engine
+os.environ.setdefault("QE_USER_SETTINGS", str(DATA_DIR / "settings" / "user_settings.json"))  # paper capital etc. (9 Dec 2026)
+get_config.cache_clear()
 
 
 class RunRequest(BaseModel):
@@ -204,6 +206,9 @@ class Runner:
             platform.heads.history = oracle_history     # 1M-60M heads (off with QE_ORACLE_HEADS=0)
         if req.mode == "live":
             platform.ofv.store_root = lambda u, _d=platform.session_date: DATA_DIR / "oracle" / _d.isoformat() / u
+        _journal_hook(platform, req.mode, req.session, label,
+                      bool(load_manifest(sdir).get("modelled_spreads")) if (sdir is not None and req.mode == "replay") else False,
+                      bool(load_manifest(sdir).get("simulated")) if sdir is not None else req.mode == "simulate")
         self.platform = platform
         chain_history.reset()
         self.session_dir = sdir
@@ -823,6 +828,11 @@ def regime() -> dict:
                 "forecast_accuracy": p.oracle.tracker.summary()}
 
 
+def _kpi_info() -> dict:
+    """Run info for the KPI tiles, plus when the last record reached the engine (wall clock) to spot a stalled feed."""
+    return {**runner.info, "last_received_wall": getattr(runner.rate, "last_wall", None)}
+
+
 @app.get("/api/ribbon")
 def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
     """Summary-ribbon KPIs (UI spec v2.0): scope = global | tab:<section id> | sub:<subtab name>.
@@ -852,9 +862,29 @@ def ribbon_ep(scope: str = "global", underlying: str = "NIFTY") -> dict:
     if runner.platform is None:
         return {"scope": scope, "underlying": u, "items": [kpis._na(k, k, "No session running") for k in keys]}
     with runner.lock:
-        return kpis.ribbon(runner.p(), runner.info, scope, u, breadth=lambda: breadth,
+        return kpis.ribbon(runner.p(), _kpi_info(), scope, u, breadth=lambda: breadth,
                            backtest=last_bt, context=lambda: cx, news=lambda: nw, last_chain=last_chains.get,
-                           iv_rank=last_chains.iv.rank)
+                           iv_rank=last_chains.iv.rank, last_index=_last_index_value)
+
+
+@app.get("/api/ribbon_split")
+def ribbon_split_ep() -> dict:
+    """Global ribbon as two columns, NIFTY | BANK NIFTY, plus shared tiles (India VIX, risk, P&L, data, system)."""
+    from . import kpis
+    breadth = None
+    try:
+        breadth = board_markets().get("breadth")
+    except Exception:  # noqa: BLE001
+        breadth = None
+    nw = context.news_view(limit=40)
+    if runner.platform is None:
+        na = lambda keys, u="": [kpis._na(k, k, "No session running") for k in keys]  # noqa: E731
+        return {"scope": "global_split", "indices": list(kpis.SPLIT_INDICES), "shared": na(kpis.SPLIT_SHARED),
+                "per": {u: na([k.replace("{u}", u) for k in kpis.SPLIT_PER]) for u in kpis.SPLIT_INDICES}}
+    with runner.lock:
+        return kpis.ribbon_split(runner.p(), _kpi_info(), breadth=lambda: breadth, context=lambda: None,
+                                 news=lambda: nw, last_chain=last_chains.get, iv_rank=last_chains.iv.rank,
+                                 last_index=_last_index_value)
 
 
 @app.get("/api/verification")
@@ -931,6 +961,46 @@ def config_ep() -> dict:
     """Read-only view of the starting values in qe_config.yaml (no secrets live there)."""
     cfg = get_config()
     return {"config_hash": cfg.hash, "operating_mode": "PAPER", "config": dict(cfg)}
+
+
+class PaperCapitalRequest(BaseModel):
+    capital: float | None = None      # None = go back to the qe_config.yaml value
+
+
+def _paper_capital_state() -> dict:
+    from ..config import load_config, read_user_settings, user_settings_path, PAPER_CAPITAL_MIN, PAPER_CAPITAL_MAX
+    yaml_cap = float(load_config()["risk"]["paper_capital"])
+    ov = read_user_settings().get("risk.paper_capital")
+    with runner.lock:
+        p = runner.platform
+        running = float(p.risk.book.capital) if p is not None else None
+    eff = ov if ov is not None else yaml_cap
+    return {"capital": eff, "yaml_capital": yaml_cap, "override": ov,
+            "source": "app setting" if ov is not None else "qe_config.yaml",
+            "settings_file": str(user_settings_path()), "yaml_file": "backend/config/qe_config.yaml › risk.paper_capital",
+            "running_session_capital": running,
+            "pending_restart": running is not None and abs(running - eff) > 0.005,
+            "min": PAPER_CAPITAL_MIN, "max": PAPER_CAPITAL_MAX, "mode": "PAPER"}
+
+
+@app.get("/api/settings/paper-capital")
+def paper_capital_get() -> dict:
+    return _paper_capital_state()
+
+
+@app.post("/api/settings/paper-capital")
+def paper_capital_set(body: PaperCapitalRequest, request: Request) -> dict:
+    """Change the paper trading capital (paper only; there is no live money anywhere in the app). Saved to
+    <data>/settings/user_settings.json, so it survives app updates; a running session keeps its capital until
+    the next session start, because its risk limits and open positions were sized on the old value."""
+    _local_only(request)
+    from ..config import set_paper_capital
+    try:
+        set_paper_capital(body.capital)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    log.info("paper capital set to %s", "yaml value" if body.capital is None else f"{body.capital:,.0f}")
+    return _paper_capital_state()
 
 
 @app.get("/api/lifecycle/{correlation_id}")
@@ -1390,7 +1460,7 @@ def _board() -> Board | None:
     return b
 
 
-rest_board = RestBoardService(ENV_FILE, DATA_DIR, APP_ROOT)
+rest_board = RestBoardService(ENV_FILE, DATA_DIR, APP_ROOT, background=True)
 
 
 def _board_or_rest() -> tuple[Board | None, dict | None]:
@@ -1436,14 +1506,16 @@ def board_markets() -> dict:
         v = board_mod.markets_view(b)
     if st:
         v.update(available=True, note=None, rest=st)
-    elif not v["stocks"] or not v["etfs"]:
+    elif not v["stocks"] or not v["etfs"] or _unpriced(v["stocks"]):
         # The recording in progress has no stock/ETF subscriptions (for example a recorder started by an
-        # older version that could not read the detailed instrument master). Fill from the DhanHQ quote snapshot.
+        # older version that could not read the detailed instrument master), or it has them but no prices
+        # arrived (11 Dec 2026: the recorder could not connect, so breadth showed N/A all morning).
+        # Fill from the DhanHQ quote snapshot (real REST prices, every 10 s).
         rb, st2 = rest_board.get()
         if rb is not None:
             with rb.lock:
                 r = board_mod.markets_view(rb)
-            filled = [k for k in ("stocks", "etfs") if not v[k] and r[k]]
+            filled = [k for k in ("stocks", "etfs") if (not v[k] or _unpriced(v[k])) and r[k] and not _unpriced(r[k])]
             for k in filled:
                 v[k] = r[k]
             if "stocks" in filled:
@@ -1454,6 +1526,11 @@ def board_markets() -> dict:
                              "in progress has no subscriptions for them. Restart the recorder (run.bat option 2, or stop it in "
                              "Administration › Data Library) to stream them live.")
     return v
+
+
+def _unpriced(rows: list[dict]) -> bool:
+    """Fewer than half of the rows have a price change (no live prices for them yet)."""
+    return bool(rows) and sum(1 for r in rows if r.get("change") is not None) < len(rows) / 2
 
 
 def _fill_prev_close(b: Board) -> None:
@@ -2683,6 +2760,61 @@ if FRONTEND_DIST.is_dir():
         return FileResponse(FRONTEND_DIST / "index.html")
 
 
+def _last_index_value(u: str) -> dict | None:
+    """Newest REAL index value on disk or in the REST cache when the running session has no tick for `u`
+    (10 Dec 2026, Manoj: outside market hours show the last available value with its time and source, not NO DATA).
+    Candidates: the DhanHQ REST market quote (fresh or last saved CSV) and the last bar of the rolling
+    DhanHQ 1-minute history. The newest one wins. Display only."""
+    from ..datalib import index_day
+    cands: list[dict] = []
+    q = dhan_quotes.cache or {}
+    row = (q.get("rows") or {}).get(u) or {}
+    ts = q.get("fetched_ms") if q.get("status") == "OK" else q.get("saved_ms") if q.get("status") == "SAVED" else None
+    if row.get("last") and ts:
+        cands.append({"value": float(row["last"]), "ms": int(ts), "change_pct": row.get("change_pct"),
+                      "source": "DhanHQ REST market quote" + (" (last saved)" if q.get("status") == "SAVED" else "")})
+    p = index_day.rolling_path(DATA_DIR, u)
+    try:
+        if p.exists():
+            with open(p, "rb") as fh:
+                fh.seek(0, 2)
+                fh.seek(max(0, fh.tell() - 4096))
+                lines = [x for x in fh.read().decode("utf-8", "replace").splitlines() if x.strip()]
+            parts = lines[-1].split(",") if lines else []
+            if len(parts) >= 6 and parts[1].isdigit():
+                cands.append({"value": float(parts[5]), "ms": int(parts[1]) * 1000 + 59_000,
+                              "source": "DhanHQ 1-minute history (last bar close)"})
+    except (OSError, ValueError):
+        pass
+    return max(cands, key=lambda c: c["ms"]) if cands else None
+
+
+_HELD_CACHE: dict[str, list[str] | None] = {}
+
+
+def _session_underlyings() -> list[str] | None:
+    """Indices (NIFTY / BANKNIFTY) the running session's universe actually holds; None when not known.
+    A history day built for one index (sessions/<day>_HIST_BANKNIFTY) holds only that index."""
+    sdir = runner.session_dir
+    if sdir is None:
+        return None
+    key = str(sdir)
+    if key not in _HELD_CACHE:
+        held: list[str] | None = None
+        try:
+            ids = set(load_universe(sdir))
+            held = [u for u in ("NIFTY", "BANKNIFTY") if f"NSE_IDX_{u}" in ids]
+        except Exception:  # noqa: BLE001
+            held = None
+        _HELD_CACHE[key] = held
+    return _HELD_CACHE[key]
+
+
+def _freshness_session_open(now_ist: datetime) -> bool:
+    from ..datalib.market_hours import is_trading_day
+    return is_trading_day(now_ist.date()) and (9, 15) <= (now_ist.hour, now_ist.minute) < (15, 30)
+
+
 @app.get("/api/freshness")
 def freshness_ep() -> dict:
     """How current each data source is that the screens use (7 Dec 2026: "ensure the latest info is used").
@@ -2691,7 +2823,7 @@ def freshness_ep() -> dict:
     now = time.time()
     now_ist = datetime.now(IST)
     today = now_ist.date().isoformat()
-    session_open = is_trading_day(now_ist.date()) and (9, 15) <= (now_ist.hour, now_ist.minute) < (15, 30)
+    session_open = _freshness_session_open(now_ist)
     info = runner.info
     mode = info.get("mode")
     live = mode == "live" and info.get("state") in ("RUNNING", "WAITING")
@@ -2711,7 +2843,7 @@ def freshness_ep() -> dict:
         rows.append({"source": source, "feeds": feeds, "last_ms": ms, "last_ist": ist_iso(ms) if ms else None,
                      "age_s": age, "status": status, "note": note})
 
-    day_shown = info.get("replay_day") or (today if live else None)
+    day_shown = info.get("replay_day") or (today if live else runner.session_dir.name if runner.session_dir else None)
     screens = ("LIVE (today)" if live else f"{'last market day' if info.get('auto') else 'replay'} {day_shown}" if mode == "replay"
                else (mode or "nothing").upper())
     f = feed()
@@ -2723,15 +2855,47 @@ def freshness_ep() -> dict:
         with runner.lock:
             h = p.cvmd.health(p.now_ms)
             chains = dict(p.cvmd.chains)
+        held = _session_underlyings()
         for u in p.underlyings:
             age = (h.get(u) or {}).get("age_ms")
-            add(f"{u} index ticks", "charts, indicators, regime, features",
-                int(p.now_ms - age) if age is not None and p.now_ms else None, 30 if live else None,
-                ", ".join((h.get(u) or {}).get("reasons") or []))
+            ms = int(p.now_ms - age) if age is not None and p.now_ms else None
+            why = ("not in this session: the day being shown holds " + ", ".join(held) + " only"
+                   if held is not None and u not in held else "no tick for this index in the running session")
+            if ms is None:
+                # No tick in the running session. Show the last REAL value on disk with its time and source
+                # (status LAST AVAILABLE); in market hours this stays NO DATA because live data must be today's.
+                lv = _last_index_value(u)
+                if lv:
+                    rows_before = len(rows)
+                    add(f"{u} index ticks", "charts, indicators, regime, features", lv["ms"], None,
+                        f"{why}. Last real value {lv['value']:,.2f} · {lv['source']}",
+                        status="NO DATA" if session_open else "LAST AVAILABLE")
+                    rows[rows_before]["value"] = lv["value"]
+                else:
+                    add(f"{u} index ticks", "charts, indicators, regime, features", None, None,
+                        f"{why}; no saved value on disk either")
+            else:
+                add(f"{u} index ticks", "charts, indicators, regime, features", ms, 30 if live else None,
+                    ", ".join((h.get(u) or {}).get("reasons") or []))
             cs = [c for (uu, _e), c in chains.items() if uu == u]
             last = max((c.captured_ms for c in cs), default=None)
-            add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", last, 120 if live else None,
-                f"{len(cs)} expiries" if cs else "")
+            if last is None:
+                lc = None
+                try:
+                    lc = last_chains.get(u)
+                except Exception:  # noqa: BLE001
+                    lc = None
+                if lc and lc.get("as_of_ms"):
+                    add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", int(lc["as_of_ms"]), None,
+                        f"{why}. Last real chain: {lc.get('source', 'DhanHQ option chain')}"
+                        + (f" · expiry {lc['expiry']}" if lc.get("expiry") else ""),
+                        status="NO DATA" if session_open else "LAST AVAILABLE")
+                else:
+                    add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", None, None,
+                        f"{why}; no saved chain on disk either")
+            else:
+                add(f"{u} option chain", "options analytics, Greeks, strategy candidates, payoff", last, 120 if live else None,
+                    f"{len(cs)} expiries")
     q = dhan_quotes.cache or {}
     add("DhanHQ REST quotes", "India tiles (NIFTY, BANK NIFTY, SENSEX, VIX)", q.get("fetched_ms") if q.get("status") == "OK" else q.get("saved_ms"),
         180, q.get("message") or q.get("status") or "not fetched yet", status=None if q.get("status") in ("OK", "SAVED") else ("OFF" if q else "NO DATA"))
@@ -2773,66 +2937,13 @@ def manual_exit_ep(trade_id: str) -> dict:
 def journal_ep() -> dict:
     """Trading journal (7 Dec 2026): every paper trade of the running session with entry and exit times and prices,
     stop, target, each ratchet step, gross P&L, costs and net P&L, and the 10-second marks for its chart."""
+    from ..journal_book.rows import ratchet_index, trade_row
     with runner.lock:
         p = runner.p()
-        rat: dict[str, list[dict]] = {}
-        for e in p.bus.latest("qe.ratchet.event.v1", 100_000):
-            pl = e["payload"]
-            rat.setdefault(pl["trade_id"], []).append(pl)
-        rows = []
-        for t in p.trades.values():
-            pos = t.position
-            if pos is None:
-                continue
-            rec = t.record or {}
-            fills = p.ledger.for_trade(t.trade_id)
-            ent = [f for f in fills if f["purpose"] == "ENTRY"]
-            ext = [f for f in fills if f["purpose"] == "EXIT"]
-            qty = pos.legs[0]["qty"] if pos.legs else 0
-            sign = {"BUY": 1, "SELL": -1}
-
-            def per_unit(fs: list[dict]) -> float | None:
-                if not fs:
-                    return None
-                by: dict[str, list[dict]] = {}
-                for f in fs:
-                    by.setdefault(f["instrument_id"], []).append(f)
-                v = 0.0
-                for iid, xs in by.items():
-                    q = sum(x["qty"] for x in xs)
-                    avg = sum(x["price"] * x["qty"] for x in xs) / q if q else 0.0
-                    leg = next((l for l in pos.legs if l["instrument_id"] == iid), None)
-                    side = (leg or {}).get("side") or xs[0]["side"]
-                    v += sign.get(side, 1) * avg       # value of the position per unit, as the entry_value is defined
-                return round(v, 2)
-
-            costs = (rec.get("costs") or {})
-            steps = [{"t": ist_iso(r["ts_ms"]), "ms": r["ts_ms"], "from": r["from_state"], "to": r["to_state"],
-                      "stop_from": r["previous_stop"], "stop_to": r["new_stop"], "value": r["reference_value"],
-                      "locked_pnl": round((r["new_stop"] - pos.entry_value) * qty, 2), "reason": r["reason"]}
-                     for r in sorted(rat.get(t.trade_id, []), key=lambda r: r["ts_ms"])]
-            c = t.candidate
-            rows.append({
-                "trade_id": t.trade_id, "underlying": pos.underlying, "status": t.status,
-                "strategy": f"{pos.strategy_id} · {pos.engine_id}",
-                "legs": [f"{l['side']} {l['instrument_id'].replace('NSE_OPT_', '')} × {l['qty']}" for l in pos.legs],
-                "qty": qty, "entry_trigger": rec.get("entry_trigger"),
-                "entry_ms": ent[0]["fill_ms"] if ent else pos.opened_ms, "entry_ist": ist_iso(ent[0]["fill_ms"] if ent else pos.opened_ms),
-                "exit_ms": rec.get("closed_ms") or (ext[-1]["fill_ms"] if ext else None),
-                "exit_ist": ist_iso(rec.get("closed_ms") or ext[-1]["fill_ms"]) if (rec.get("closed_ms") or ext) else None,
-                "held_min": rec.get("held_min"),
-                "entry_value": round(pos.entry_value, 2), "exit_value": per_unit(ext),
-                "initial_stop": round(pos.initial_stop, 2), "final_stop": round(pos.stop, 2), "target": round(pos.target, 2),
-                "R": round(pos.R, 2), "last_value": pos.last_value,
-                "gross_pnl": rec.get("gross_pnl"), "costs": costs.get("total") if isinstance(costs, dict) else None,
-                "cost_detail": costs if isinstance(costs, dict) else None, "net_pnl": rec.get("net_pnl"),
-                "open_pnl": round((pos.last_value - pos.entry_value) * qty, 2) if t.status in ("OPEN", "EXITING") and pos.last_value is not None else None,
-                "exit_reason": pos.exit_reason, "exit_label": pos.exit_label, "ratchet_final": pos.ratchet,
-                "mfe": round(pos.mfe, 2), "mae": round(pos.mae, 2),
-                "ratchet_steps": steps,
-                "marks": [{"t": m["t"], "value": m["value"], "stop": round(m["stop"], 2), "target": m.get("target")} for m in pos.marks],
-                "score": getattr(c, "score", None),
-            })
+        rat = ratchet_index(p)
+        rows = [r for r in (trade_row(p, t, rat) for t in p.trades.values()) if r is not None]
+        for r in rows:
+            r.pop("entry_snapshot", None)
         rows.sort(key=lambda r: r["entry_ms"] or 0)
         closed = [r for r in rows if r["net_pnl"] is not None]
         tot = {"trades": len(rows), "closed": len(closed), "wins": sum(1 for r in closed if r["net_pnl"] > 0),
@@ -2842,3 +2953,365 @@ def journal_ep() -> dict:
                 "totals": tot, "trades": rows, "decision_use": False,
                 "note": "Paper trades only. Values are per unit of the position (premium, net of legs); P&L is in rupees for the "
                         "filled quantity. Locked P&L = (ratchet stop − entry) × quantity, before costs."}
+
+
+# ---------------------------------------------------------------- saved trade journal (Manoj, 8 Dec 2026)
+# Trading › Trading Journal: Executive, Analytics, Trade Review, Daily notes, Formulas, Schema. Files under
+# <data>/journal/ (no database server). Paper trades only; live execution stays locked.
+from ..journal_book.store import JournalStore  # noqa: E402
+from ..journal_book import service as jsvc  # noqa: E402
+from ..journal_book import formulas as jformulas  # noqa: E402
+
+journal_store = JournalStore(DATA_DIR / "journal")
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _jbook() -> jsvc.Book:
+    cfg = get_config()
+    return jsvc.Book(journal_store, dict(cfg.risk), dict(cfg.contract), current_run=_journal_run["key"])
+
+
+_journal_run: dict[str, Any] = {"key": None}
+
+
+def _journal_hook(platform: Platform, mode: str, session: str | None, label: str, modelled: bool, simulated: bool) -> None:
+    """Save every paper trade of a run on real or recorded/history data to <data>/journal/ as it happens: on entry,
+    on each ratchet step, every 30 s while open, and on close (8 Dec 2026: a restart must never lose a trade).
+    Simulated (synthetic) runs are never saved."""
+    try:
+        platform.journal_iv_rank = last_chains.iv.rank
+    except Exception:  # noqa: BLE001
+        platform.journal_iv_rank = None
+    src = None if simulated else jsvc.source_of(mode, session, modelled)
+    run_key = f"{os.getpid()}-{time.time_ns()}"
+    _journal_run["key"] = run_key
+    if src is None:
+        platform.on_trade_closed = platform.on_trade_update = platform.on_event = None
+        return
+    from ..journal_book.rows import ratchet_index, trade_row
+
+    def save(t) -> None:
+        row = trade_row(platform, t, ratchet_index(platform))
+        if row is not None:
+            journal_store.save_trade(row, src, label, platform.session_date.isoformat(), run_key)
+    platform.on_trade_closed = save
+    platform.on_trade_update = save
+
+    def event(kind: str, rec: dict) -> None:
+        journal_store.append_event(platform.session_date.isoformat(),
+                                   {**rec, "kind": kind, "run_key": run_key, "source": src, "session": label})
+    platform.on_event = event
+
+
+def _today() -> str:
+    return datetime.now(_IST).date().isoformat()
+
+
+def _open_rows(source: str) -> list[dict]:
+    """Open positions of the running session, when that session belongs to the chosen source."""
+    from ..journal_book.rows import ratchet_index, trade_row
+    p = runner.platform
+    if p is None:
+        return []
+    src = jsvc.source_of(runner.info.get("mode"), getattr(runner.session_dir, "name", None))
+    if src is None or src not in jsvc.SOURCES.get(source, ()):
+        return []
+    with runner.lock:
+        rat = ratchet_index(p)
+        out = []
+        for t in list(p.trades.values()):
+            if t.status in ("OPEN", "EXITING"):
+                r = trade_row(p, t, rat)
+                if r is not None:
+                    out.append({**r, "source": src, "day": p.session_date.isoformat(), "session": runner.info.get("label")})
+        return out
+
+
+@app.get("/api/jbook/counts")
+def jbook_counts() -> dict:
+    return {"counts": _jbook().counts(), "folder": str(DATA_DIR / "journal")}
+
+
+@app.get("/api/jbook/executive")
+def jbook_executive(source: str = "live") -> dict:
+    return _jbook().executive(source, _today(), _open_rows(source), jsvc.load_oracle(DATA_DIR))
+
+
+@app.get("/api/jbook/analytics")
+def jbook_analytics(source: str = "live", period: str = "all") -> dict:
+    return _jbook().analytics(source, period, _today(), jsvc.load_oracle(DATA_DIR))
+
+
+@app.get("/api/jbook/trades")
+def jbook_trades(source: str = "live", period: str = "all") -> dict:
+    from ..journal_book import metrics as jm
+    b = _jbook()
+    opn = [jm.enrich(r, None) for r in _open_rows(source)]
+    ids = {r["trade_id"] for r in opn}
+    rows = [r for r in jm.period_filter(b.rows(source), period, _today()) if r["trade_id"] not in ids]
+    return {"trades": [b._light(r) for r in sorted(opn + rows, key=lambda r: r.get("entry_ms") or 0, reverse=True)],
+            "counts": b.counts(), "grades": jformulas.GRADES}
+
+
+def _review360(source: str, period: str) -> dict:
+    from ..journal_book import metrics as jm
+    from ..journal_book import review360 as r360
+    b = _jbook()
+    opn = _open_rows(source)
+    ids = {r["trade_id"] for r in opn}
+    rows = [r for r in jm.period_filter(b.rows(source), period, _today()) if r["trade_id"] not in ids]
+    return r360.review_all(rows + opn)
+
+
+@app.get("/api/jbook/review360")
+def jbook_review360(source: str = "all", period: str = "all") -> dict:
+    """360-degree review of every journal trade (9 Dec 2026): identity, timing, market, regime, signal, option,
+    plan, path, outcome and rule-based diagnosis tags. Also written to <data>/journal/review360.csv."""
+    from ..journal_book import review360 as r360
+    out = _review360(source, period)
+    try:
+        (DATA_DIR / "journal").mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / "journal" / "review360.csv").write_text(r360.to_csv(out["trades"]), encoding="utf-8")
+        out["csv_file"] = str(DATA_DIR / "journal" / "review360.csv")
+    except OSError as e:
+        out["csv_file_error"] = str(e)
+    return out
+
+
+@app.get("/api/jbook/daily_report")
+def jbook_daily_report(source: str = "all", day: str | None = None) -> dict:
+    """Consolidated report per trading day (Manoj, 9 Dec 2026): every day in one table, and the chosen day's
+    summary, breakdowns, ratchet behaviour and trades. Built from the 360-degree review; rule-based."""
+    from ..journal_book import metrics as jm
+    from ..journal_book import review360 as r360
+    b = _jbook()
+    opn = _open_rows(source)
+    ids = {r["trade_id"] for r in opn}
+    return r360.daily_report([r for r in b.rows(source) if r["trade_id"] not in ids] + opn, day)
+
+
+@app.get("/api/jbook/review360.csv")
+def jbook_review360_csv(source: str = "all", period: str = "all", day: str | None = None) -> Response:
+    from ..journal_book import review360 as r360
+    rows = _review360(source, period)["trades"]
+    if day:
+        rows = [r for r in rows if r["id"]["day"] == day]
+        period = day
+    return Response(r360.to_csv(rows), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="trade-review-360-{source}-{period}.csv"'})
+
+
+def _live_rows(source: str) -> list[dict]:
+    """Every trade of the running session (open and closed), built fresh from the engine, when that session belongs
+    to the chosen source. These replace their saved copies, which can be up to 30 s old."""
+    from ..journal_book.rows import ratchet_index, trade_row
+    p = runner.platform
+    if p is None:
+        return []
+    src = jsvc.source_of(runner.info.get("mode"), getattr(runner.session_dir, "name", None))
+    if src is None or src not in jsvc.SOURCES.get(source, ()):
+        return []
+    with runner.lock:
+        rat = ratchet_index(p)
+        out = []
+        for t in list(p.trades.values()):
+            r = trade_row(p, t, rat)
+            if r is not None:
+                out.append({**r, "source": src, "day": p.session_date.isoformat(), "session": runner.info.get("label"),
+                            "run_key": _journal_run["key"]})
+        return out
+
+
+def _trading_rows(source: str, period: str = "all", day: str | None = None) -> list[dict]:
+    from ..journal_book import metrics as jm
+    b = _jbook()
+    live = _live_rows(source)
+    ids = {r["trade_id"] for r in live}
+    rows = [r for r in b.rows(source) if r["trade_id"] not in ids] + [b._mark(r) for r in live]
+    rows = jm.period_filter(rows, period, _today()) if not day else [r for r in rows if r.get("day") == day]
+    return rows
+
+
+def _quote_limits() -> dict:
+    prof = get_config().cvmd["profiles"]
+    return {"ENTRY": prof["DQ-07"]["max_age_ms"], "EXIT": prof["DQ-09"]["max_age_ms"]}
+
+
+def _reconciliation(source: str, period: str) -> dict:
+    from ..journal_book import reconcile_book as rb
+    from ..p07_strategy.costs import order_cost
+    cfg = get_config()
+    rows = _trading_rows(source, period)
+    realised, closed_ids = None, []
+    p = runner.platform
+    if p is not None and _live_rows(source):
+        with runner.lock:
+            realised = float(p.risk.book.realised_today)
+            closed_ids = [tid for tid, t in p.trades.items() if t.status == "CLOSED"]
+    elif p is not None:
+        src = jsvc.source_of(runner.info.get("mode"), getattr(runner.session_dir, "name", None))
+        if src is not None and src in jsvc.SOURCES.get(source, ()):
+            realised = float(p.risk.book.realised_today)
+    return rb.reconcile_all(rows, _journal_run["key"], realised, _today(),
+                            cost_fn=lambda side, px, q: order_cost(cfg, side, px, q).to_dict(),
+                            cost_version=cfg.costs["version"], engine_closed=closed_ids)
+
+
+@app.get("/api/jbook/reconciliation")
+def jbook_reconciliation(source: str = "all", period: str = "all") -> dict:
+    """Trading › Reconciliation (9 Dec 2026): per-trade checks (quantity, price, costs, fill ledger vs journal), the
+    session total and the cost build-up. Also written to <data>/journal/reconciliation.csv. Paper only: no broker."""
+    from ..journal_book import reconcile_book as rb
+    out = _reconciliation(source, period)
+    try:
+        (DATA_DIR / "journal").mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / "journal" / "reconciliation.csv").write_text(rb.to_csv(out), encoding="utf-8")
+        out["csv_file"] = str(DATA_DIR / "journal" / "reconciliation.csv")
+    except OSError as e:
+        out["csv_file_error"] = str(e)
+    return out
+
+
+@app.get("/api/jbook/reconciliation.csv")
+def jbook_reconciliation_csv(source: str = "all", period: str = "all") -> Response:
+    from ..journal_book import reconcile_book as rb
+    return Response(rb.to_csv(_reconciliation(source, period)), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="reconciliation-{source}-{period}.csv"'})
+
+
+def _trading_days(source: str) -> list[str]:
+    days = {r.get("day") for r in _jbook().rows(source)} | set(journal_store.event_days())
+    if runner.platform is not None:
+        days.add(runner.platform.session_date.isoformat())
+    return sorted((d for d in days if d), reverse=True)
+
+
+@app.get("/api/trading/orders")
+def trading_orders(source: str = "all", day: str | None = None) -> dict:
+    """Trading › Orders & Fills (9 Dec 2026): saved paper orders with their fills, for one day (default: newest)."""
+    from ..journal_book import trading as jt
+    days = _trading_days(source)
+    d = day or (days[0] if days else _today())
+    allowed = jsvc.SOURCES.get(source, jsvc.SOURCES["all"])
+    unfilled = [e for e in journal_store.events(d) if e.get("kind") == "order" and e.get("source") in allowed]
+    out = jt.orders_view(_trading_rows(source, day=d), _quote_limits(), unfilled)
+    return {**out, "day": d, "days": days, "source": source}
+
+
+@app.get("/api/trading/decisions")
+def trading_decisions(source: str = "all", day: str | None = None) -> dict:
+    """Trading › Entry & Exit Decisions (9 Dec 2026): every 5-minute evaluation (and 10 s re-check / scalp entry) of
+    the day with one final outcome, from <data>/journal/decisions/<day>.jsonl, plus each trade's exit timeline."""
+    from ..journal_book import trading as jt
+    days = _trading_days(source)
+    d = day or (days[0] if days else _today())
+    allowed = jsvc.SOURCES.get(source, jsvc.SOURCES["all"])
+    events = [e for e in journal_store.events(d) if e.get("source") in allowed]
+    trades = _trading_rows(source, day=d)
+    out = jt.decisions_view(events, trades)
+    rc = get_config().ratchet
+    return {**out, "day": d, "days": days, "source": source, "saved": bool(events),
+            "ratchet": {k: rc.get(k) for k in ("activate_r", "step_r", "step_keep_share", "lock_r", "lock_stop_r", "strong_r", "strong_keep_share") if k in rc} | {"source": "backend/config/qe_config.yaml › ratchet"},
+            "exits": [{"trade_id": t["trade_id"], "underlying": t.get("underlying"), "strategy": f"{t.get('strategy_id', '')} {t.get('strategy_name') or ''}".strip(),
+                       "status": t.get("status"), "net_pnl": t.get("net_pnl"), "exit_reason": t.get("exit_reason"),
+                       "entry_ms": t.get("entry_ms"), "timeline": jt.exit_timeline(t)} for t in sorted(trades, key=lambda x: x.get("entry_ms") or 0, reverse=True)]}
+
+
+@app.get("/api/jbook/trade/{trade_id}")
+def jbook_trade(trade_id: str) -> dict:
+    opn = next((r for r in _open_rows("all") if r["trade_id"] == trade_id), None)
+    if opn is None and runner.platform is not None and trade_id in runner.platform.trades:
+        from ..journal_book.rows import ratchet_index, trade_row
+        with runner.lock:
+            p = runner.platform
+            opn = trade_row(p, p.trades[trade_id], ratchet_index(p))
+            if opn is not None:
+                opn.update(source="SESSION (not saved)", day=p.session_date.isoformat())
+    r = _jbook().trade(trade_id, opn)
+    if r is None:
+        raise HTTPException(404, "trade not found in the journal or the running session")
+    return r
+
+
+class JAnnotIn(BaseModel):
+    fields: dict[str, Any]
+
+
+@app.post("/api/jbook/trade/{trade_id}/annotate")
+def jbook_annotate(trade_id: str, body: JAnnotIn) -> dict:
+    return journal_store.annotate(trade_id, body.fields)
+
+
+@app.get("/api/jbook/daily/{day}")
+def jbook_daily_get(day: str) -> dict:
+    return journal_store.daily().get(day) or {"date": day}
+
+
+@app.post("/api/jbook/daily/{day}")
+def jbook_daily_set(day: str, body: JAnnotIn) -> dict:
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        raise HTTPException(400, "day must be YYYY-MM-DD")
+    return journal_store.set_daily(day, body.fields)
+
+
+class JShotIn(BaseModel):
+    kind: str
+    data_url: str
+
+
+@app.post("/api/jbook/trade/{trade_id}/shot")
+def jbook_shot(trade_id: str, body: JShotIn) -> dict:
+    try:
+        return journal_store.save_shot(trade_id, body.kind, body.data_url)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/jbook/shot/{trade_id}/{file}")
+def jbook_shot_file(trade_id: str, file: str) -> FileResponse:
+    p = journal_store.shot_path(trade_id, file)
+    if p is None:
+        raise HTTPException(404, "no such screenshot")
+    return FileResponse(p)
+
+
+@app.get("/api/jbook/reference")
+def jbook_reference() -> dict:
+    from ..journal_book import metrics as jm
+    return {"formulas": jformulas.FORMULAS, "schema": jformulas.SCHEMA, "no_source": jformulas.NO_SOURCE_FIELDS,
+            "min": jm.MIN, "folder": str(DATA_DIR / "journal")}
+
+
+@app.get("/api/jbook/context")
+def jbook_context() -> dict:
+    """Market context for the journal's Executive screen: the same fields the entry snapshot records, right now."""
+    from ..journal_book.snapshot import NO_SOURCE, regime_family
+    p = runner.platform
+    out: dict[str, Any] = {"no_source": NO_SOURCE, "indices": {}, "session": runner.info.get("label"), "mode": runner.info.get("mode")}
+    if p is None:
+        out["status"] = "NO SESSION"
+        return out
+    with runner.lock:
+        for u in p.underlyings:
+            f = (p.latest_features.get(u) or {})
+            ctx = f.get("ctx") or {}
+            rg = p.latest_regime.get(u) or {}
+            st = ctx.get("structure") if isinstance(ctx.get("structure"), dict) else {}
+            try:
+                ivr = last_chains.iv.rank(u, ctx.get("atm_iv"))
+            except Exception:  # noqa: BLE001
+                ivr = {"status": "NOT COMPUTED"}
+            out["indices"][u] = {
+                "as_of_ms": f.get("as_of_ms"), "regime": rg.get("regime_name"), "regime_code": rg.get("regime_code"),
+                "family": regime_family(rg.get("regime_code")), "status": rg.get("status"), "confidence": rg.get("confidence"),
+                "band": rg.get("confidence_band"), "maturity": rg.get("maturity"),
+                "spot": ctx.get("close"), "vwap": ctx.get("vwap"), "pcr": ctx.get("pcr"), "max_pain": ctx.get("max_pain"),
+                "atm_iv": ctx.get("atm_iv"), "iv_rank": ivr, "adx": ctx.get("adx"), "rvol": ctx.get("rvol"),
+                "buildup": ctx.get("buildup"), "trend": st.get("trend"), "support": st.get("support"),
+                "resistance": st.get("resistance"), "liquidity": ctx.get("liquidity_state"),
+                "families": {k: (v or {}).get("F") for k, v in (f.get("families") or {}).items()}, "D": f.get("D"),
+            }
+    out["status"] = "OK"
+    return out

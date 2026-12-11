@@ -33,7 +33,7 @@ from .p00_platform.state import PlatformState
 from .p03_cvmd.service import CVMD
 from .p04_features.candles import CandleBook
 from .p04_features.features import FeatureEngine
-from .p05_regime.classifier import RegimeClassifier
+from .p05_regime.classifier import RegimeClassifier, missing_mandatory_inputs
 from .p05_regime.intelligence import RegimeIntelligence
 from .p06_oracle.oracle import Oracle
 from .p06_oracle.horizons import LiveHeads
@@ -65,6 +65,7 @@ class Trade:
     position: Position | None = None
     exit_order: PaperOrder | None = None
     record: dict[str, Any] = field(default_factory=dict)
+    snapshot: dict[str, Any] = field(default_factory=dict)   # journal entry snapshot (display only, not published)
 
 
 def _scale_payoff(pf: dict | None, qty: int) -> dict | None:
@@ -110,6 +111,11 @@ class Platform:
         self.scalp_paper = os.environ.get("QE_SCALP_PAPER", "1").strip() != "0"
         self.scalp_log: list[dict] = []
         self.recheck_stats = {"checks": 0, "selected": 0, "entered": 0}   # display only: any-interval chart bars
+        self.on_trade_closed = None       # host hook: save each closed paper trade to the journal (8 Dec 2026)
+        self.journal_iv_rank = None       # host hook: IV Rank from stored IV history for the entry snapshot
+        self.on_trade_update = None       # host hook: save an OPEN / EXITING trade as it happens (8 Dec 2026)
+        self.on_event = None              # host hook: save each selection and decision record (9 Dec 2026, display only)
+        self._jsaved: dict[str, tuple[int, float]] = {}   # trade id -> (engine ms, wall s) of the last open save
         self.features = FeatureEngine(self.cfg, self.candles)
         self.regime = RegimeClassifier(self.cfg)
         # Regime spec v1.0: advisory only, never gates a trade. Warm start from saved REAL histories when the app sets a folder.
@@ -300,8 +306,15 @@ class Platform:
         days = 1.0
         if expiries:
             days = max((date.fromisoformat(expiries[0]) - self.session_date).days, 0) + self.minutes_left() / 375
+        blocked = not g4.ok
+        if self.cfg.regime.get("mandatory_inputs_extended", False):
+            # SDD decision 8 (off by default): futures volume/OI and ATM quotes are mandatory too.
+            missing = missing_mandatory_inputs(fs)
+            if missing:
+                blocked = True
+                fs.limitations.extend(f"MANDATORY_MISSING_{m}" for m in missing)
         regime = self.regime.evaluate(fs, minutes_left=self.minutes_left(), days_to_expiry=days,
-                                      mandatory_blocked=not g4.ok, any_degraded=g4.result.value == "PASS_WITH_RESTRICTIONS")
+                                      mandatory_blocked=blocked, any_degraded=g4.result.value == "PASS_WITH_RESTRICTIONS")
         rd = regime.to_dict()
         self.latest_regime[u] = rd
         self.publish("regime", rd, "P05", und_id, corr)
@@ -348,6 +361,7 @@ class Platform:
             self.publish("candidate", c.to_dict(), "P07", und_id, corr)
         self.publish("selection", sel, "P07", und_id, corr)
         self.selections.append(sel)
+        self._emit("selection", sel)
 
         if sel["decision"] != "SELECTED":
             if sel["decision"] == "NO_TRADE":
@@ -367,6 +381,9 @@ class Platform:
         ent = self.entry.validate(keep, regime, now, now, self.risk.daily_halted())
         if not allowed:
             ent["outcome"], ent["reason_codes"] = "REJECTED", ent["reason_codes"] + [why]
+        extra = self._entry_filter_reasons(u, keep.direction, regime, fs.ctx.get("close"), fs.ctx.get("atr"), now)
+        if extra:
+            ent["outcome"], ent["reason_codes"] = "REJECTED", ent["reason_codes"] + extra
         self._decision(ent, corr)
         if ent["outcome"] != "ENTRY_VALID":
             keep.state = "REJECTED"
@@ -424,6 +441,8 @@ class Platform:
         ent = self.entry.validate(keep, regime, self.now_ms, self.now_ms, self.risk.daily_halted())
         if not allowed or ent["outcome"] != "ENTRY_VALID":
             return
+        if self._entry_filter_reasons(u, keep.direction, regime, und.ltp, fs0.ctx.get("atr"), self.now_ms):
+            return
         rsk = self.risk.approve(keep, regime, self.now_ms)
         if rsk["outcome"] not in ("APPROVED", "REDUCED"):
             return
@@ -431,6 +450,7 @@ class Platform:
         self.recheck_stats["selected"] += 1
         sel.update(correlation_id=corr, trigger="10S_RECHECK")
         self.selections.append(sel)
+        self._emit("selection", sel)
         self.publish("selection", sel, "P07", f"NSE_IDX_{u}", corr)
         for r in sup_recs:
             self._decision(r, corr)
@@ -497,6 +517,8 @@ class Platform:
             why.append("SCALP_OUTSIDE_09:20-15:00")
         if any(t.candidate.underlying == u and t.status in ("ORDERED", "OPEN", "EXITING") for t in self.trades.values()):
             why.append("SUP_POSITION_OPEN_ON_UNDERLYING")
+        if d and self.supervisor.reentry_blocked(u, d, now):
+            why.append("SUP_REENTRY_BLOCK")
         ok, w = self.state.new_entries_allowed(u)
         if not ok:
             why.append(w)
@@ -504,6 +526,19 @@ class Platform:
         last = self._last_signal.get(u)
         if regime is None or last is None:
             why.append("SCALP_NO_REGIME_YET")
+        if why:
+            return
+        flt = self.cfg.get("entry_filters") or {}
+        if flt.get("scalp_regime_gates"):
+            if regime.status not in ("CLASSIFIED", "CLASSIFIED_WITH_LIMITATIONS"):
+                why.append("SCALP_REG_NOT_CLASSIFIED")
+            if regime.confidence < self.cfg.regime["min_confidence_gate"]:
+                why.append("SCALP_REG_CONFIDENCE")
+            if regime.regime_code == 20:
+                why.append("SCALP_REG_CHOPPY")
+        und0 = self.cvmd.latest.get(f"NSE_IDX_{u}")
+        why.extend(self._entry_filter_reasons(u, d, regime, und0.ltp if und0 and und0.ltp else s.get("entry"),
+                                              last[0].ctx.get("atr"), now))
         if why:
             return
         und = self.cvmd.latest.get(f"NSE_IDX_{u}")
@@ -526,12 +561,24 @@ class Platform:
             return
         self.strategy._fill_greeks(q, ctx)
         expiry_day = exp == self.session_date.isoformat()
+        if expiry_day and flt.get("scalp_expiry_cutoff") and \
+                not in_window(now, self.cfg.session["open"], self.cfg.session["expiry_day_entry_cutoff"]):
+            why.append("SCALP_EXPIRY_DAY_CUTOFF")
+            return
         act = self.strategy._activity_pct(chains.get(exp), q.strike, kind, spot, step)
         bad = self.strategy._filters(q, 1, act, expiry_day, True, ctx)
         if bad:
             why.extend(bad)
             return
         risk_pts = abs(s["entry"] - s["stop"])
+        # Optional (9 Dec 2026, off by default): a scalp's index stop is at least scalp_min_stop_atr x ATR (5-min)
+        # from its entry, so ordinary 1-minute noise does not stop it out. The setup's own stop is kept when wider.
+        k_atr = float(flt.get("scalp_min_stop_atr") or 0)
+        atr0 = last[0].ctx.get("atr")
+        if k_atr > 0 and atr0 and risk_pts < k_atr * atr0:
+            risk_pts = k_atr * atr0
+            s = {**s, "stop": s["entry"] - d * risk_pts, "stop_widened_from": s["stop"]}
+            rec["stop_widened"] = round(risk_pts, 2)
         tgts = [t for t in (s.get("targets") or []) if (t - s["entry"]) * d > 0]
         reward_pts = abs(tgts[0] - s["entry"]) if tgts else 2 * risk_pts
         eco = self.strategy._economics_long(q, 1, reward_pts, risk_pts, 15.0)
@@ -544,7 +591,7 @@ class Platform:
                       regime.as_of_ms, regime.regime_code, [f.forecast_id for f in last[1]],
                       legs=[Leg(q.instrument_id, "BUY", kind, q.strike, exp, q.lot_size, q.bid, q.ask, q.delta, q.iv)],
                       score=s.get("score"))
-        c.economics = {**eco, "invalidation_level": s["stop"]}
+        c.economics = {**eco, "invalidation_level": s["stop"], "spot": spot}
         c.design = {"entry_price_limit": eco["entry_ref"], "time_stop_min": 15, "scalp_setup": {
             k: s.get(k) for k in ("sid", "name", "entry", "stop", "targets", "trigger", "invalidation", "score")}}
         c.state = "ENTRY_VALID"
@@ -558,6 +605,7 @@ class Platform:
                "underlying": u, "direction": d, "ts_ms": now, "correlation_id": corr, "trigger": "SCALP_TRIGGER",
                "regime_ts": regime.as_of_ms, "forecast_ids": c.forecast_ids, "validation": "UNVALIDATED"}
         self.publish("selection", sel, "P07", f"NSE_IDX_{u}", corr)
+        self._emit("selection", sel)
         self._decision(rsk, corr)
         auth = self.supervisor.authorise(c, rsk, now)
         self._decision(auth, corr)
@@ -570,6 +618,33 @@ class Platform:
             t.record.update(entry_trigger="SCALP_TRIGGER", scalp_setup=c.design["scalp_setup"],
                             validation="UNVALIDATED (scalping setup, not yet walk-forward validated)")
             rec.update(outcome="ORDERED", trade_id=t.trade_id, lots=rsk.get("lots"))
+
+    def _entry_filter_reasons(self, u: str, direction: int, regime, spot: float | None, atr: float | None,
+                              now_ms: int) -> list[str]:
+        """Optional entry filters from config entry_filters (9 Dec 2026), applied on every entry path.
+        "Move already spent": an earlier same-direction entry on this underlying within the lookback, and the
+        index has since moved move_spent_atr x ATR further in the trade's direction; optionally also the
+        regime's momentum dimension reading WEAKENING. Paper only.
+        "Options unsuitable" (block_unsuitable): the regime's options_suitability dimension reads UNSUITABLE
+        (thin liquidity / whipsaw), reason FLT_OPTIONS_UNSUITABLE."""
+        flt = self.cfg.get("entry_filters") or {}
+        out: list[str] = []
+        if flt.get("block_unsuitable") and regime is not None and \
+                (getattr(regime, "dimensions", None) or {}).get("options_suitability") == "UNSUITABLE":
+            out.append("FLT_OPTIONS_UNSUITABLE")
+        if not flt.get("move_spent_enabled") or not direction:
+            return out
+        look = float(flt.get("move_spent_lookback_min") or 60) * 60_000
+        prev = [r for r in self.supervisor.recent if r["underlying"] == u and r["direction"] == direction
+                and 0 <= now_ms - r["ts_ms"] < look and r.get("spot")]
+        if prev and spot is not None and atr:
+            moved = (spot - prev[-1]["spot"]) * direction
+            if moved >= float(flt.get("move_spent_atr") or 1.0) * atr:
+                out.append("FLT_MOVE_SPENT")
+        if flt.get("move_spent_weakening", True) and regime is not None and \
+                (getattr(regime, "dimensions", None) or {}).get("momentum") == "WEAKENING":
+            out.append("FLT_MOMENTUM_WEAKENING")
+        return out
 
     def _ctx_stub(self, u: str) -> MarketContext:
         return MarketContext(u, self.now_ms, None, None, [], {}, {}, self.universe, self.session_date)  # type: ignore[arg-type]
@@ -605,6 +680,24 @@ class Platform:
         rec["config_hash"] = self.cfg.hash
         self.decisions.append(rec)
         self.journal.record(corr, "decision", rec)
+        self._emit("decision", rec)
+
+    def _emit(self, kind: str, rec: dict) -> None:
+        """Hand a selection or decision record to the host (Trading › Entry & Exit Decisions keeps them on disk).
+        A copy is passed, with the selected candidate's strategy, direction and score for a selection; the hook
+        never changes a decision and an error in it never stops the feed."""
+        if self.on_event is None:
+            return
+        try:
+            out = dict(rec)
+            if kind == "selection" and out.get("best") and not out.get("strategy_id"):
+                c = next((x for x in self.latest_candidates.get(out.get("underlying"), []) if x.get("candidate_id") == out["best"]), None)
+                if c:
+                    out.update(strategy_id=c.get("strategy_id"), strategy_name=c.get("strategy_name"),
+                               direction=c.get("direction"), score=c.get("score"))
+            self.on_event(kind, out)
+        except Exception:  # noqa: BLE001  saving must never stop the feed
+            pass
 
     # ---- Stage 15: paper execution -----------------------------------------------
     def _place_entry(self, c, rsk: dict, auth: dict, corr: str) -> None:
@@ -625,6 +718,11 @@ class Platform:
                     "snapshot_refs": {"regime_ts": c.regime_eval_ts, "forecasts": c.forecast_ids},
                     "entry_trigger": "5M_SIGNAL"}
         self.trades[trade_id] = t
+        try:   # trade journal (8 Dec 2026): what the engine knew at entry, for attribution; never affects a decision
+            from .journal_book.snapshot import entry_snapshot
+            t.snapshot = entry_snapshot(self, c, self.journal_iv_rank)
+        except Exception as e:  # noqa: BLE001
+            t.snapshot = {"error": f"{type(e).__name__}: {e}"}
         self.publish("order", order.to_dict(), "P09", c.legs[0].instrument_id, corr)
 
     def _work_orders(self) -> None:
@@ -650,6 +748,11 @@ class Platform:
             t.record.update(status="UNFILLED", reason=t.entry_order.reason)
             self.publish("position", {"trade_id": t.trade_id, "status": "UNFILLED"}, "P09", None,
                          t.record["correlation_id"])
+            if self.on_event is not None:      # Orders & Fills keeps unfilled orders too (9 Dec 2026, display only)
+                from .journal_book.rows import order_dict
+                self._emit("order", {**order_dict(t.entry_order), "correlation_id": t.record["correlation_id"],
+                                     "underlying": c.underlying, "strategy_id": c.strategy_id,
+                                     "strategy_name": getattr(c, "strategy_name", None), "ts_ms": self.now_ms})
             return
         qty = min(l.filled for l in t.entry_order.legs)
         entry_value = 0.0
@@ -678,6 +781,7 @@ class Platform:
         t.record.update(status="OPEN", position_id=pos.position_id, entry_value=pos.entry_value,
                         quantity=qty, entry_status=t.entry_order.status)
         self.risk.on_open(t.trade_id, c, t.risk["risk_rupees"], t.risk["premium_at_risk"])
+        self._journal_update(t, force=True)
         self.publish("position", pos.to_dict(), "P09", c.legs[0].instrument_id, t.record["correlation_id"])
 
     # ---- Stage 16: position management ---------------------------------------------
@@ -702,10 +806,27 @@ class Platform:
                     stale_with_open = stale_with_open or e["type"] == "VALUATION_UNKNOWN"
             if reason:
                 self._exit(t, reason)
+            self._journal_update(t, force=bool(reason) or any(e["type"] == "RATCHET" for e in events))
         if stale_with_open and self.state.state == OperatingState.NORMAL:
             self.state.set(OperatingState.PROTECT_ONLY, "HELD_CONTRACT_FEED_STALE")
         elif not stale_with_open and self.state.state == OperatingState.PROTECT_ONLY:
             self.state.set(OperatingState.NORMAL, "FEED_RECOVERED")
+
+    def _journal_update(self, t: Trade, force: bool = False) -> None:
+        """Save an open trade to the journal file on entry, on each ratchet step / exit order, and otherwise at
+        most every 30 s of market time and 2 s of wall time, so a restart never loses it. Never stops the feed."""
+        if self.on_trade_update is None:
+            return
+        import time as _t
+        last = self._jsaved.get(t.trade_id)
+        now_w = _t.monotonic()
+        if not force and last and (self.now_ms - last[0] < 30_000 or now_w - last[1] < 2.0):
+            return
+        self._jsaved[t.trade_id] = (self.now_ms, now_w)
+        try:
+            self.on_trade_update(t)
+        except Exception as e:  # noqa: BLE001
+            self.journal_errors = getattr(self, "journal_errors", [])[-9:] + [f"{type(e).__name__}: {e}"]
 
     def manual_exit(self, trade_id: str) -> str | None:
         """Close an open paper position now, at the executable bid, as requested from the screen (Manoj, 8 Dec
@@ -767,6 +888,11 @@ class Platform:
         t.record["learning"] = learning_eligibility(t.record)
         self.risk.on_close(t.trade_id, rec["net_pnl"], self.now_ms)
         self.publish("reconciled", t.record, "P10", None, t.record["correlation_id"])
+        if self.on_trade_closed is not None:     # saved trade journal (set by the app; never stops the feed)
+            try:
+                self.on_trade_closed(t)
+            except Exception as e:  # noqa: BLE001
+                self.journal_errors = getattr(self, "journal_errors", [])[-9:] + [f"{type(e).__name__}: {e}"]
 
     # ---- end of session -----------------------------------------------------------
     def _ofv_call(self, fn, *a) -> None:

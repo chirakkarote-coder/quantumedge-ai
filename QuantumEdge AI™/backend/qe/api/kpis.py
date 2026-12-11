@@ -59,8 +59,10 @@ class KpiContext:
                  backtest: Callable[[], dict | None] | None = None, context: Callable[[], dict] | None = None,
                  last_chain: Callable[[str], dict | None] | None = None,
                  news: Callable[[], dict] | None = None,
-                 iv_rank: Callable[[str, float | None], dict] | None = None) -> None:
+                 iv_rank: Callable[[str, float | None], dict] | None = None,
+                 last_index: Callable[[str], dict | None] | None = None) -> None:
         self.p, self.info, self.u = p, info or {}, u
+        self._last_index = last_index
         self._last_chain, self._news, self._iv_rank = last_chain, news, iv_rank
         self.now = getattr(p, "now_ms", 0) or 0
         self._breadth, self._backtest, self._context = breadth, backtest, context
@@ -93,6 +95,23 @@ class KpiContext:
         st = self.p.intel.u.get(u or self.u)
         return (st.last if st else None) or {}
 
+    def live_stalled_s(self) -> float | None:
+        """Seconds of real time since the newest record, when live mode has had no data for over 30 s (else None).
+        11 Dec 2026: the recorder could not connect, the engine clock stood still, and the tiles read LIVE, 0.0 s."""
+        lw = self.info.get("last_received_wall")
+        if not self.live or not lw or self.info.get("state") not in ("RUNNING", "WAITING"):
+            return None
+        gap = time.time() - lw
+        if gap <= 30:
+            return None
+        try:
+            from ..datalib import market_hours as mh
+            if mh.status().get("state") != "OPEN":     # no ticks expected outside the session
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        return gap
+
     # ------------------------------------------------------------------ KPIs
     def get(self, key: str) -> dict[str, Any]:
         m = re.match(r"^px:(\w+)$", key)
@@ -116,7 +135,23 @@ class KpiContext:
                           sub=(f"{row['change_pct']:+.2f}% today" if row.get("change_pct") is not None else None),
                           tone=_tone(row.get("change_pct")), ts=row.get("receive_ms"),
                           hint="DhanHQ index quote; change from this session's first tick. Display only.")
-            return _na(f"px:{u}", _LABEL.get(u, u), "Not in this session's DhanHQ feed")
+            lv = None
+            if self._last_index is not None:
+                try:
+                    lv = self._last_index(u)
+                except Exception:  # noqa: BLE001
+                    lv = None
+            if lv and lv.get("value") is not None:
+                # 10 Dec 2026 (Manoj): when the running session has no tick for this index, show the newest REAL
+                # value on disk with its time and source, never NO DATA. Marked LAST AVAILABLE, not live.
+                from datetime import datetime, timedelta, timezone
+                when = datetime.fromtimestamp(lv["ms"] / 1000, timezone(timedelta(hours=5, minutes=30))).strftime("%d %b %H:%M")
+                pct = lv.get("change_pct")
+                return _k(f"px:{u}", _LABEL.get(u, u), _f(lv["value"], 2), status="LAST AVAILABLE",
+                          sub=(f"{pct:+.2f}% · " if pct is not None else "") + f"as of {when} IST",
+                          tone=_tone(pct), ts=lv["ms"], raw=lv["value"],
+                          hint=f"Not in the running session. Last real value from {lv['source']}. Display only.")
+            return _na(f"px:{u}", _LABEL.get(u, u), "Not in this session's DhanHQ feed and no saved value on disk")
         first = self.day_open(iid)
         chg = (o.ltp - first) if first else None
         pct = (chg / first * 100) if first else None
@@ -217,11 +252,64 @@ class KpiContext:
                   tone="pos" if c >= 0.7 else "warn" if c >= 0.5 else "neg", ts=i.get("ts_ms"),
                   hint="Share of the spec's evidence weight that has data (delta, breadth, sector, FII are unavailable).")
 
+    def vol_vs_history(self) -> dict[str, Any] | None:
+        """Today's mean 1-minute true range (as % of price) so far, ranked against the same minutes of the last
+        20 trading days in the DhanHQ 1-minute history. Real data on both sides; used while the regime
+        classifier's ATR percentile is still warming up (it needs 14 five-minute bars, i.e. until ~10:25)."""
+        hist_fn = getattr(getattr(self.p, "ofv", None), "history", None)
+        s = self.p.candles.get(f"NSE_IDX_{self.u}", 1) if getattr(self.p, "candles", None) is not None else None
+        if hist_fn is None or s is None:
+            return None
+        closed = [c for c in list(s.closed) if None not in (c.high, c.low, c.close)]
+        if len(closed) < 10:
+            return None
+        o0 = closed[0].start_ms - ((closed[0].start_ms // 60_000 - 555 + 330) % 1440) * 60_000   # 09:15 IST that day
+        bars = {int((c.start_ms - o0) // 60_000): (c.high, c.low, c.close) for c in closed}
+        ks = sorted(k for k in bars if 1 <= k < 375 and (k - 1) in bars)
+
+        def tr(h: float, lo: float, pc: float, c: float) -> float:
+            return max(h - lo, abs(h - pc), abs(lo - pc)) / c * 100
+        if len(ks) < 9:
+            return None
+        today = sum(tr(bars[k][0], bars[k][1], bars[k - 1][2], bars[k][2]) for k in ks) / len(ks)
+        try:
+            sd = getattr(self.p, "session_date", None)
+            days = [d for d in (hist_fn(self.u) or []) if sd is None or d.day < sd][-20:]
+        except Exception:  # noqa: BLE001
+            return None
+        past = []
+        for d in days:
+            v = [tr(d.h[k], d.lo[k], d.c[k - 1], d.c[k]) for k in ks
+                 if k < len(d.c) and None not in (d.h[k], d.lo[k], d.c[k - 1], d.c[k]) and d.c[k]]
+            if len(v) >= len(ks) / 2:
+                past.append(sum(v) / len(v))
+        M = len(ks) + 1
+        if len(past) < 10:
+            return None
+        pct = 100 * sum(1 for x in past if x <= today) / len(past)
+        vb = (getattr(getattr(self.p, "cfg", None), "regime", None) or {}).get("atr_pct_percentile") or {"high": 80, "low": 20, "abnormal": 95}
+        state = "ABNORMAL" if pct > vb["abnormal"] else "HIGH" if pct >= vb["high"] else "LOW" if pct <= vb["low"] else "NORMAL"
+        return {"state": state, "percentile": round(pct), "days": len(past), "minutes": M, "today_pct": today}
+
     def k_vol_state(self) -> dict[str, Any]:
         r = self.regime()
         v = (r.get("dimensions") or {}).get("volatility")
-        if not v:
-            return _na("vol_state", "Volatility state", "No regime evaluation yet")
+        if not v or v == "UNKNOWN":
+            fb = self.vol_vs_history()
+            if fb:
+                return _k("vol_state", "Volatility state", fb["state"].title(), status="DERIVED", ts=r.get("as_of_ms"),
+                          tone="warn" if fb["state"] in ("HIGH", "ABNORMAL") else "", sub=f"{fb['percentile']}th pct vs {fb['days']} days",
+                          meter=fb["percentile"] / 100,
+                          hint=(f"Today's average 1-minute range over the first {fb['minutes']} minutes is at the "
+                                f"{fb['percentile']}th percentile of the same minutes on the last {fb['days']} trading days "
+                                "(DhanHQ 1-minute history). Shown while the regime classifier's ATR percentile warms up "
+                                "(it needs 14 five-minute bars, about 10:25 IST)."))
+            if not v:
+                return _na("vol_state", "Volatility state", "No regime evaluation yet")
+            return _k("vol_state", "Volatility state", "Warming up", status="DERIVED", tone="muted", ts=r.get("as_of_ms"),
+                      sub="needs 14 five-minute bars",
+                      hint="The regime classifier's ATR percentile needs 14 five-minute bars (about 10:25 IST), and fewer than "
+                           "10 history days or 10 one-minute bars are available for the history comparison.")
         return _k("vol_state", "Volatility state", v.replace("_", " ").title(), status="DERIVED", ts=r.get("as_of_ms"),
                   tone="warn" if "HIGH" in v or "EXPAND" in v else "", hint="Volatility dimension of the regime classifier.")
 
@@ -545,7 +633,7 @@ class KpiContext:
 
     def k_capital(self) -> dict[str, Any]:
         b = self._book()
-        return _k("capital", "Paper capital", f"₹{b['capital']:,.0f}", status="STATIC", hint="Configured paper capital.")
+        return _k("capital", "Paper capital", f"₹{b['capital']:,.0f}", status="STATIC", hint="Configured paper capital. Change it in Administration › Application Configuration.")
 
     # ---- backtesting (last finished job) ---------------------------------------------
     def _bt(self) -> dict | None:
@@ -637,6 +725,10 @@ class KpiContext:
         ok = all(r == "PASS" for r in res)
         mode = self.info.get("mode")
         src = {"live": "live DhanHQ", "replay": "past day", "simulate": "SYNTHETIC"}.get(mode, "—")
+        bad = [u for u in self.p.underlyings if h.get(u, {}).get("result") != "PASS"]
+        if bad:
+            src = ", ".join(f"{_LABEL.get(u, u)}: {'no data' if 'DQ_NO_DATA' in (h.get(u, {}).get('reasons') or []) else 'check'}"
+                            for u in bad) + f" · {src}"
         return _k("data", "Data quality", "Valid" if ok else "Degraded", status="DERIVED",
                   tone="pos" if ok and mode != "simulate" else "warn", sub=src, drill="system:Data Governance",
                   hint="DQ-04 gate on each index feed (freshness and validity).")
@@ -647,6 +739,10 @@ class KpiContext:
         if not ages:
             return _na("feed", "Feed age", "No data yet")
         a = max(0.0, max(ages) / 1000)
+        stalled = self.live_stalled_s()
+        if stalled is not None:
+            return _k("feed", "Feed age", f"{stalled:.0f}", unit="s", status="DERIVED", tone="neg", sub="no new data",
+                      hint=(f"Live mode, but no new market data for {stalled:.0f} s of real time . Check the recorder in Administration › DhanHQ Administration."))
         return _k("feed", "Feed age", f"{a:.1f}", unit="s", status="DERIVED", tone="pos" if a < 5 else "warn" if a < 15 else "neg",
                   sub="live" if self.live else "session clock", hint="Age of the oldest index quote at the engine clock.")
 
@@ -672,6 +768,11 @@ class KpiContext:
         mode = self.info.get("mode")
         day = self.info.get("replay_day")
         v = {"live": "Live", "replay": f"Past day {day or ''}".strip(), "simulate": "SYNTHETIC"}.get(mode, "None")
+        stalled = self.live_stalled_s()
+        if stalled is not None:
+            return _k("mode", "Data source", "Live · stalled", status="REAL", tone="neg",
+                      sub=f"no data for {stalled / 60:.0f} min" if stalled >= 90 else f"no data for {stalled:.0f} s",
+                      hint="Live mode, but nothing new is arriving from the DhanHQ recorder. " + self.info.get("label", ""))
         return _k("mode", "Data source", v, status="SYNTHETIC" if mode == "simulate" else "REAL",
                   tone="pos" if mode == "live" else "warn" if mode == "simulate" else "", sub=self.info.get("day_source"),
                   hint=self.info.get("label", ""))
@@ -769,6 +870,31 @@ def ribbon(p: Any, info: dict, scope: str, u: str, **sources: Any) -> dict[str, 
         it["stale"] = ctx.stale(it.get("ts_ms"))
     return {"scope": scope, "underlying": u, "now_ms": ctx.now, "generated_ms": int(time.time() * 1000),
             "items": items, "decision_use": False,
+            "note": "Values come from the engines; UNAVAILABLE and NOT COMPUTED are shown as such, never as zero."}
+
+
+# Global ribbon split into NIFTY | BANK NIFTY columns (10 Dec 2026, Manoj): the per-index KPIs once per index,
+# side by side like the rest of the app, and the account / market-wide KPIs (India VIX first) once, shared.
+SPLIT_INDICES = ("NIFTY", "BANKNIFTY")
+SPLIT_PER = ["px:{u}", "regime", "regime_score", "confidence", "transition", "pcr", "max_pain", "iv_rank", "pop", "risk"]
+SPLIT_SHARED = ["vix", "paper_pnl", "margin", "sentiment", "breadth", "data", "system", "px:FINNIFTY", "px:MIDCPNIFTY"]
+
+
+def ribbon_split(p: Any, info: dict, **sources: Any) -> dict[str, Any]:
+    per: dict[str, list[dict[str, Any]]] = {}
+    ctx = None
+    for u in SPLIT_INDICES:
+        ctx = KpiContext(p, info, u, **sources)
+        items = [ctx.get(k.replace("{u}", u)) for k in SPLIT_PER]
+        for it in items:
+            it["stale"] = ctx.stale(it.get("ts_ms"))
+        per[u] = items
+    assert ctx is not None
+    shared = [ctx.get(k) for k in SPLIT_SHARED]
+    for it in shared:
+        it["stale"] = ctx.stale(it.get("ts_ms"))
+    return {"scope": "global_split", "indices": list(SPLIT_INDICES), "per": per, "shared": shared, "now_ms": ctx.now,
+            "generated_ms": int(time.time() * 1000), "decision_use": False,
             "note": "Values come from the engines; UNAVAILABLE and NOT COMPUTED are shown as such, never as zero."}
 
 

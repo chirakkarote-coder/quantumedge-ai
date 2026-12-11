@@ -17,7 +17,12 @@ const reasonTxt = (r?: string | null) => (r ? REASON[r] ?? r.replace(/^EXIT_/, "
 const stateTxt = (s: string) => s.replace(/^R\d_/, "").replace(/_/g, " ").toLowerCase();
 
 export function TradeChart({ tr, height = 300 }: { tr: any; height?: number }) {
-  const m: any[] = tr.marks ?? [];
+  // A trade that closed within seconds has 0-1 ten-second marks: draw it from its entry and exit fills (9 Dec 2026).
+  const m: any[] = [...(tr.marks ?? [])];
+  if (tr.entry_ms && tr.entry_value != null && (!m.length || tr.entry_ms < m[0].t))
+    m.unshift({ t: tr.entry_ms, value: tr.entry_value, stop: tr.initial_stop });
+  if (tr.exit_ms && tr.exit_value != null && tr.exit_ms > m[m.length - 1].t)
+    m.push({ t: tr.exit_ms, value: tr.exit_value, stop: tr.final_stop ?? m[m.length - 1]?.stop ?? tr.initial_stop });
   if (m.length < 2) return <Empty>Not enough 10-second marks to draw this trade yet.</Empty>;
   const x0 = tr.entry_ms ?? m[0].t;
   const x1 = tr.exit_ms ?? m[m.length - 1].t;
@@ -43,7 +48,7 @@ export function TradeChart({ tr, height = 300 }: { tr: any; height?: number }) {
 
 /** Manual exit of an open PAPER position (Manoj, 8 Dec 2026), next to the ratchet and automatic exits. It places a
  *  paper exit order at once, filled at the executable bid like every other exit. No live order is ever sent. */
-export function ManualExitButton({ tradeId, status }: { tradeId: string; status: string }) {
+export function ManualExitButton({ tradeId, status, onDone }: { tradeId: string; status: string; onDone?: () => void }) {
   const [state, setState] = useState<"idle" | "busy" | "done" | string>("idle");
   if (status !== "OPEN" && state !== "done") return null;
   const go = async () => {
@@ -52,6 +57,7 @@ export function ManualExitButton({ tradeId, status }: { tradeId: string; status:
     try {
       await post(`/api/trades/${tradeId}/exit`, {});
       setState("done");
+      onDone?.();
     } catch (e: any) {
       setState(`Could not exit: ${e.message || e}`);
     }
@@ -85,6 +91,16 @@ function TradeDetail({ tr }: { tr: any }) {
       <h4 className="small">Entry to exit</h4>
       <TradeChart tr={tr} />
       <h4 className="small">Ratchet steps</h4>
+      <RatchetSteps tr={tr} />
+      {cd.total != null && <p className="small muted">Costs: {Object.entries(cd).filter(([k, v]) => typeof v === "number" && k !== "total").map(([k, v]) => `${k.replace(/_/g, " ")} ${inr(v)}`).join(" · ")}.</p>}
+    </div>
+  );
+}
+
+/** Each ratchet step with the stop it set and the P&L it locked (moved here from the Session log, 9 Dec 2026). */
+export function RatchetSteps({ tr }: { tr: any }) {
+  return (
+    <>
       {!tr.ratchet_steps?.length ? <p className="small muted">The ratchet never activated: the position did not gain enough (it starts at the configured share of 1R) before it closed.</p> :
         <Table dense rows={[
           { k: "entry", t: t(tr.entry_ist), from: "—", to: "entry", stop: tr.initial_stop, value: tr.entry_value, locked: (tr.initial_stop - tr.entry_value) * tr.qty, reason: "initial stop" },
@@ -97,8 +113,7 @@ function TradeDetail({ tr }: { tr: any }) {
           { k: "locked", label: "P&L locked by the stop", num: true, r: (r) => <span className={pnlCls(r.locked)}>{inr(r.locked)}</span> },
           { k: "reason", label: "Why", r: (r) => <span className="small">{r.reason}</span> },
         ]} />}
-      {cd.total != null && <p className="small muted">Costs: {Object.entries(cd).filter(([k, v]) => typeof v === "number" && k !== "total").map(([k, v]) => `${k.replace(/_/g, " ")} ${inr(v)}`).join(" · ")}.</p>}
-    </div>
+    </>
   );
 }
 

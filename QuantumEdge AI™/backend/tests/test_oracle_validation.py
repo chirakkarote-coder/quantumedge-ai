@@ -111,3 +111,12 @@ def test_unavailable_without_history():
     v.on_open("NIFTY", ov._open_ms(SESSION) + 1000, 25100.0, None, False)
     view = v.view("NIFTY")
     assert view["open"]["status"] == "UNAVAILABLE" and view["engines"]["1M"]["latest"] is None
+
+
+def test_3m_engine_issues_and_validates():
+    """11 Dec 2026: the scorecard showed 3M NOT COMPUTED; the empirical model now runs a 3M rolling engine."""
+    v = _session(ov.OracleValidator(SESSION, history=lambda u: _history()))
+    recs = [r for r in v._state("NIFTY").recs.values() if r["engine"] == "3M"]
+    assert len(recs) >= 100 and all(r["target_ms"] - r["created_ms"] == 180_000 for r in recs)
+    assert any(r["status"] == "VALIDATED" for r in recs)
+    assert "3M" in v.view("NIFTY")["engines"]
