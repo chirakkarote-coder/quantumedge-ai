@@ -16,6 +16,7 @@ from ..config import Config
 from ..p03_cvmd.service import CVMD
 from ..p05_regime.classifier import RegimeState
 from ..p07_strategy.catalogue import CATALOGUE
+from ..p07_strategy.costs import round_trip
 from ..p07_strategy.engine import Candidate
 
 RISK_VERSION = "risk-1.0.0"
@@ -168,6 +169,21 @@ class RiskService:
                 reasons.append("RSK_PREMIUM_AT_RISK")
             lots, qty = new_lots, new_lots * lot_size
             risk_rupees, premium = lots * (L_lot or 0), per_lot * new_lots
+        cost_pct = None
+        lim_cost = float((self.cfg.get("entry_filters") or {}).get("max_cost_to_risk_pct") or 0)
+        if lim_cost > 0 and lots > 0 and risk_rupees > 0:
+            # Optional (9 Dec 2026, off by default): skip a trade whose round-trip charges at the approved size
+            # take more than max_cost_to_risk_pct of the money at risk (tiny stops / tiny size: costs eat the edge).
+            stop_px = (c.economics or {}).get("initial_stop_premium")
+            cost = 0.0
+            for l in c.legs:
+                if l.side == "BUY":
+                    cost += round_trip(self.cfg, l.ref_ask, stop_px if (stop_px and len(c.legs) == 1) else l.ref_bid, qty).total
+                else:
+                    cost += round_trip(self.cfg, l.ref_ask, l.ref_bid, qty).total
+            cost_pct = round(100.0 * cost / risk_rupees, 1)
+            if cost_pct > lim_cost:
+                reasons.append("RSK_COSTS_VS_RISK")
         corr = [o for o in self.book.open.values() if o.underlying != c.underlying and o.direction == c.direction]
         if corr and lots > 0:
             combined = (risk_rupees + sum(o.risk_rupees for o in corr)) * self.cfg.risk["same_direction_correlation_factor"]
@@ -179,7 +195,7 @@ class RiskService:
         return decision(self.new_id, now_ms, "RISK", outcome, reasons,
                         {"candidate_id": c.candidate_id, "confidence_band": regime.confidence_band},
                         "P08-risk", lots=lots, quantity=qty, risk_rupees=round(risk_rupees, 2),
-                        premium_at_risk=round(premium, 2), multiplier=m, limits=lim,
+                        premium_at_risk=round(premium, 2), multiplier=m, limits=lim, cost_to_risk_pct=cost_pct,
                         version=RISK_VERSION)
 
     # ---- book updates (from P10) ------------------------------------------

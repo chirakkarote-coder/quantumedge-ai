@@ -21,7 +21,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -2825,7 +2825,7 @@ def _journal_hook(platform: Platform, mode: str, session: str | None, label: str
     run_key = f"{os.getpid()}-{time.time_ns()}"
     _journal_run["key"] = run_key
     if src is None:
-        platform.on_trade_closed = platform.on_trade_update = None
+        platform.on_trade_closed = platform.on_trade_update = platform.on_event = None
         return
     from ..journal_book.rows import ratchet_index, trade_row
 
@@ -2835,6 +2835,11 @@ def _journal_hook(platform: Platform, mode: str, session: str | None, label: str
             journal_store.save_trade(row, src, label, platform.session_date.isoformat(), run_key)
     platform.on_trade_closed = save
     platform.on_trade_update = save
+
+    def event(kind: str, rec: dict) -> None:
+        journal_store.append_event(platform.session_date.isoformat(),
+                                   {**rec, "kind": kind, "run_key": run_key, "source": src, "session": label})
+    platform.on_event = event
 
 
 def _today() -> str:
@@ -2885,6 +2890,154 @@ def jbook_trades(source: str = "live", period: str = "all") -> dict:
     rows = [r for r in jm.period_filter(b.rows(source), period, _today()) if r["trade_id"] not in ids]
     return {"trades": [b._light(r) for r in sorted(opn + rows, key=lambda r: r.get("entry_ms") or 0, reverse=True)],
             "counts": b.counts(), "grades": jformulas.GRADES}
+
+
+def _review360(source: str, period: str) -> dict:
+    from ..journal_book import metrics as jm
+    from ..journal_book import review360 as r360
+    b = _jbook()
+    opn = _open_rows(source)
+    ids = {r["trade_id"] for r in opn}
+    rows = [r for r in jm.period_filter(b.rows(source), period, _today()) if r["trade_id"] not in ids]
+    return r360.review_all(rows + opn)
+
+
+@app.get("/api/jbook/review360")
+def jbook_review360(source: str = "all", period: str = "all") -> dict:
+    """360-degree review of every journal trade (9 Dec 2026): identity, timing, market, regime, signal, option,
+    plan, path, outcome and rule-based diagnosis tags. Also written to <data>/journal/review360.csv."""
+    from ..journal_book import review360 as r360
+    out = _review360(source, period)
+    try:
+        (DATA_DIR / "journal").mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / "journal" / "review360.csv").write_text(r360.to_csv(out["trades"]), encoding="utf-8")
+        out["csv_file"] = str(DATA_DIR / "journal" / "review360.csv")
+    except OSError as e:
+        out["csv_file_error"] = str(e)
+    return out
+
+
+@app.get("/api/jbook/review360.csv")
+def jbook_review360_csv(source: str = "all", period: str = "all") -> Response:
+    from ..journal_book import review360 as r360
+    return Response(r360.to_csv(_review360(source, period)["trades"]), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="trade-review-360-{source}-{period}.csv"'})
+
+
+def _live_rows(source: str) -> list[dict]:
+    """Every trade of the running session (open and closed), built fresh from the engine, when that session belongs
+    to the chosen source. These replace their saved copies, which can be up to 30 s old."""
+    from ..journal_book.rows import ratchet_index, trade_row
+    p = runner.platform
+    if p is None:
+        return []
+    src = jsvc.source_of(runner.info.get("mode"), getattr(runner.session_dir, "name", None))
+    if src is None or src not in jsvc.SOURCES.get(source, ()):
+        return []
+    with runner.lock:
+        rat = ratchet_index(p)
+        out = []
+        for t in list(p.trades.values()):
+            r = trade_row(p, t, rat)
+            if r is not None:
+                out.append({**r, "source": src, "day": p.session_date.isoformat(), "session": runner.info.get("label"),
+                            "run_key": _journal_run["key"]})
+        return out
+
+
+def _trading_rows(source: str, period: str = "all", day: str | None = None) -> list[dict]:
+    from ..journal_book import metrics as jm
+    b = _jbook()
+    live = _live_rows(source)
+    ids = {r["trade_id"] for r in live}
+    rows = [r for r in b.rows(source) if r["trade_id"] not in ids] + [b._mark(r) for r in live]
+    rows = jm.period_filter(rows, period, _today()) if not day else [r for r in rows if r.get("day") == day]
+    return rows
+
+
+def _quote_limits() -> dict:
+    prof = get_config().cvmd["profiles"]
+    return {"ENTRY": prof["DQ-07"]["max_age_ms"], "EXIT": prof["DQ-09"]["max_age_ms"]}
+
+
+def _reconciliation(source: str, period: str) -> dict:
+    from ..journal_book import reconcile_book as rb
+    from ..p07_strategy.costs import order_cost
+    cfg = get_config()
+    rows = _trading_rows(source, period)
+    realised, closed_ids = None, []
+    p = runner.platform
+    if p is not None and _live_rows(source):
+        with runner.lock:
+            realised = float(p.risk.book.realised_today)
+            closed_ids = [tid for tid, t in p.trades.items() if t.status == "CLOSED"]
+    elif p is not None:
+        src = jsvc.source_of(runner.info.get("mode"), getattr(runner.session_dir, "name", None))
+        if src is not None and src in jsvc.SOURCES.get(source, ()):
+            realised = float(p.risk.book.realised_today)
+    return rb.reconcile_all(rows, _journal_run["key"], realised, _today(),
+                            cost_fn=lambda side, px, q: order_cost(cfg, side, px, q).to_dict(),
+                            cost_version=cfg.costs["version"], engine_closed=closed_ids)
+
+
+@app.get("/api/jbook/reconciliation")
+def jbook_reconciliation(source: str = "all", period: str = "all") -> dict:
+    """Trading › Reconciliation (9 Dec 2026): per-trade checks (quantity, price, costs, fill ledger vs journal), the
+    session total and the cost build-up. Also written to <data>/journal/reconciliation.csv. Paper only: no broker."""
+    from ..journal_book import reconcile_book as rb
+    out = _reconciliation(source, period)
+    try:
+        (DATA_DIR / "journal").mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / "journal" / "reconciliation.csv").write_text(rb.to_csv(out), encoding="utf-8")
+        out["csv_file"] = str(DATA_DIR / "journal" / "reconciliation.csv")
+    except OSError as e:
+        out["csv_file_error"] = str(e)
+    return out
+
+
+@app.get("/api/jbook/reconciliation.csv")
+def jbook_reconciliation_csv(source: str = "all", period: str = "all") -> Response:
+    from ..journal_book import reconcile_book as rb
+    return Response(rb.to_csv(_reconciliation(source, period)), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="reconciliation-{source}-{period}.csv"'})
+
+
+def _trading_days(source: str) -> list[str]:
+    days = {r.get("day") for r in _jbook().rows(source)} | set(journal_store.event_days())
+    if runner.platform is not None:
+        days.add(runner.platform.session_date.isoformat())
+    return sorted((d for d in days if d), reverse=True)
+
+
+@app.get("/api/trading/orders")
+def trading_orders(source: str = "all", day: str | None = None) -> dict:
+    """Trading › Orders & Fills (9 Dec 2026): saved paper orders with their fills, for one day (default: newest)."""
+    from ..journal_book import trading as jt
+    days = _trading_days(source)
+    d = day or (days[0] if days else _today())
+    allowed = jsvc.SOURCES.get(source, jsvc.SOURCES["all"])
+    unfilled = [e for e in journal_store.events(d) if e.get("kind") == "order" and e.get("source") in allowed]
+    out = jt.orders_view(_trading_rows(source, day=d), _quote_limits(), unfilled)
+    return {**out, "day": d, "days": days, "source": source}
+
+
+@app.get("/api/trading/decisions")
+def trading_decisions(source: str = "all", day: str | None = None) -> dict:
+    """Trading › Entry & Exit Decisions (9 Dec 2026): every 5-minute evaluation (and 10 s re-check / scalp entry) of
+    the day with one final outcome, from <data>/journal/decisions/<day>.jsonl, plus each trade's exit timeline."""
+    from ..journal_book import trading as jt
+    days = _trading_days(source)
+    d = day or (days[0] if days else _today())
+    allowed = jsvc.SOURCES.get(source, jsvc.SOURCES["all"])
+    events = [e for e in journal_store.events(d) if e.get("source") in allowed]
+    trades = _trading_rows(source, day=d)
+    out = jt.decisions_view(events, trades)
+    rc = get_config().ratchet
+    return {**out, "day": d, "days": days, "source": source, "saved": bool(events),
+            "ratchet": {k: rc.get(k) for k in ("activate_r", "step_r", "step_keep_share", "lock_r", "lock_stop_r", "strong_r", "strong_keep_share") if k in rc} | {"source": "backend/config/qe_config.yaml › ratchet"},
+            "exits": [{"trade_id": t["trade_id"], "underlying": t.get("underlying"), "strategy": f"{t.get('strategy_id', '')} {t.get('strategy_name') or ''}".strip(),
+                       "status": t.get("status"), "net_pnl": t.get("net_pnl"), "exit_reason": t.get("exit_reason"),
+                       "entry_ms": t.get("entry_ms"), "timeline": jt.exit_timeline(t)} for t in sorted(trades, key=lambda x: x.get("entry_ms") or 0, reverse=True)]}
 
 
 @app.get("/api/jbook/trade/{trade_id}")

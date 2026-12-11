@@ -28,6 +28,7 @@ import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValida
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { DataFreshness, DataLibrary, LiveCard, LiveStrip } from "./datalib";
 import { JournalHub } from "./jbook";
+import { Decisions, LiveDesk, OrdersFills, Reconciliation } from "./trading";
 import { ReplayBar, ReplayPage } from "./replay";
 import { ReplayTradeAnalysis } from "./replay_analysis";
 import { ChartWindowToggle } from "./charts";
@@ -110,19 +111,13 @@ const NAV: Section[] = [
     { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Strategy Decision", view: () => <StrategyWs sub="Decision log" /> },
   ] },
+  // 9 Dec 2026 (Manoj approved): 12 sub-tabs consolidated into five; DhanHQ lives in System › DhanHQ Administration.
   { id: "trading", n: "06", icon: "💹", name: "Trading", items: [
-    { name: "Paper Trading Workspace", view: (c) => <PaperTradingWorkspace focus={c.focus} go={c.go} /> },
+    { name: "Live Desk", view: (c) => <LiveDesk st={c.st} go={c.go} />, split: false },
+    { name: "Orders & Fills", view: () => <OrdersFills />, split: false },
+    { name: "Entry & Exit Decisions", view: () => <Decisions />, split: false },
     { name: "Trading Journal", view: () => <JournalHub />, split: false },
-    { name: "Execution Overview", view: (c) => <ExecutionOverview st={c.st} /> },
-    { name: "Order Management", view: (c) => <ExecutionWs sub="Orders" st={c.st} /> },
-    { name: "AI Entry", view: (c) => <ExecutionWs sub="Decisions" dtype="ENTRY" st={c.st} /> },
-    { name: "AI Exit", view: (c) => <ExecutionWs sub="Exits & ratchet" st={c.st} /> },
-    { name: "Open Positions", view: (c) => <ExecutionWs sub="Open positions" st={c.st} /> },
-    { name: "Closed Positions", view: (c) => <ExecutionWs sub="Closed positions" st={c.st} /> },
-    { name: "Execution Analytics", view: () => <ExecutionAnalytics /> },
-    { name: "DhanHQ Integration", view: (c) => <DhanHQ st={c.st} /> },
-    { name: "Paper Execution History", view: (c) => <ExecutionWs sub="Fills" st={c.st} /> },
-    { name: "Trade Reconciliation", view: () => stack(<AnalyticsWs sub="Trade ledger" />, <AnalyticsWs sub="Costs" />) },
+    { name: "Reconciliation", view: () => <Reconciliation />, split: false },
   ] },
   { id: "risk", n: "07", icon: "🛡", name: "Portfolio & Risk", items: [
     { name: "Portfolio Dashboard", view: () => stack(<PortfolioSummary />, <AnalyticsWs sub="P&L" />) },

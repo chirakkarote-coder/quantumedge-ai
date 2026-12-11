@@ -14,6 +14,7 @@ export const COMMENTARY_TOPIC: Record<string, string> = {
   "Greeks Dashboard": "options", "PCR Analytics": "pcr", "Max Pain": "options", "IV Analytics": "options", "Liquidity Analytics": "options",
   "Best Opportunities": "strategy", "AI Strategy Selector": "strategy", "Strategy Evaluation": "strategy", "Strategy Comparison": "strategy",
   "Strategy Decision": "strategy", "Strategy Marketplace": "strategy",
+  "Live Desk": "execution", "Orders & Fills": "execution", "Entry & Exit Decisions": "execution", "Reconciliation": "performance",
   "Execution Overview": "execution", "Order Management": "execution", "AI Entry": "execution", "AI Exit": "execution",
   "Open Positions": "execution", "Closed Positions": "execution", "Paper Execution History": "execution", "Trade Charts": "execution",
   "Portfolio Summary": "risk", "Risk Engine": "risk", "Position Sizing": "risk", "Risk Limits": "risk", "Supervisory Coordination": "risk",

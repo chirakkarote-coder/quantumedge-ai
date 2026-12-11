@@ -92,10 +92,10 @@ export function Dashboard({ st, focus, go }: { st: any; focus: string; go: Go })
           { k: "ltp", label: "LTP", num: true, r: (q) => fmt(q.ltp, 1) }, { k: "s", label: "State", r: (q) => <DataState ageMs={q.age_ms} prov={q.provenance} /> },
         ]} rows={mk?.quotes ?? []} />
       </Card>
-      <Card title="Paper orders" className="c3" right={<button className="link" onClick={() => go("trading", "Order Management")}>All</button>}>
+      <Card title="Paper orders" className="c3" right={<button className="link" onClick={() => go("trading", "Orders & Fills")}>All</button>}>
         <Table dense cols={[{ k: "created", label: "Time", r: (o) => o.created.slice(11, 19) }, { k: "purpose", label: "Purpose" }, { k: "status", label: "Status", r: (o) => <Badge kind={o.status === "FILLED" ? "ok" : "warn"}>{o.status}</Badge> }]} rows={(ex?.orders ?? []).slice(0, 5)} />
       </Card>
-      <Card title="Open positions" className="c3" right={<button className="link" onClick={() => go("trading", "Open Positions")}>Detail</button>}>
+      <Card title="Open positions" className="c3" right={<button className="link" onClick={() => go("trading", "Live Desk")}>Detail</button>}>
         {open.length === 0 ? <Empty>No open paper positions.</Empty> : <Table dense cols={[
           { k: "u", label: "Position", r: (p) => `${p.underlying} ${p.strategy_id}` }, { k: "ratchet", label: "Ratchet" },
           { k: "v", label: "Now", num: true, r: (p) => fmt(p.last_value) }, { k: "stop", label: "Stop", num: true, r: (p) => fmt(p.stop) },

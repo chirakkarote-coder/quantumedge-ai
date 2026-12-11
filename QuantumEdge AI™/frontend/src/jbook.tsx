@@ -4,21 +4,22 @@
  *                execution, risk ratios, psychology, grades, daily/weekly/monthly tables)
  *   Trade Review one trade in depth (5 layers, checklist, options metrics, quality scores, chart, review, psychology,
  *                screenshots)
- *   Session log  the running session's trades with ratchet charts (the 7 Dec journal)
- *   Daily check-in, Formulas, Schema
+ *   (Session log removed 9 Dec 2026: its ratchet steps table is in Trade Review; Trading › Live Desk lists today's trades)
+ *   Daily check-in, Formulas, Schema; 360° Review (9 Dec 2026, review360.tsx)
  * Every number comes from saved paper trades, the engine's own snapshot at entry, ORACLE validation records or
  * Manoj's own entries. Missing sources and small samples are shown as statuses, never as made-up values.
  * Paper trading only; live execution stays locked. */
 import React, { useEffect, useMemo, useState } from "react";
 import { fmt, inr, post, usePoll } from "./api";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
-import { ManualExitButton, TradeChart, TradeJournal } from "./journal";
+import { ManualExitButton, RatchetSteps, TradeChart } from "./journal";
 import { Badge, Card, Empty, Table } from "./ui";
+import { Review360 } from "./review360";
 
-type Src = "live" | "replay" | "all";
-const SRC_LABEL: Record<Src, string> = { live: "Live paper", replay: "Replays", all: "All" };
+export type Src = "live" | "replay" | "all";
+export const SRC_LABEL: Record<Src, string> = { live: "Live paper", replay: "Replays", all: "All" };
 const SRC_KEYS: Record<Src, string[]> = { live: ["LIVE_PAPER"], replay: ["REPLAY_RECORDED", "REPLAY_HISTORICAL"], all: ["LIVE_PAPER", "REPLAY_RECORDED", "REPLAY_HISTORICAL"] };
-const TABS = ["Executive", "Analytics", "Trade Review", "Session log", "Daily check-in", "Formulas", "Schema"] as const;
+const TABS = ["Executive", "Analytics", "Trade Review", "360° Review", "Daily check-in", "Formulas", "Schema"] as const;
 type Tab = typeof TABS[number];
 const PERIODS = [["today", "Today"], ["week", "This week"], ["month", "This month"], ["30d", "30 days"], ["all", "All"]] as const;
 
@@ -32,9 +33,9 @@ const safe = (s: any) => (s == null || s === "" ? "—" : String(s));
 const reasonTxt = (r?: string | null) => (r ? r.replace(/^EXIT_/, "").replace(/_/g, " ").toLowerCase() : "—");
 
 /* ---------------------------------------------------------------- shared pieces */
-type Tone = "good" | "mid" | "bad" | "none" | "info";
+export type Tone = "good" | "mid" | "bad" | "none" | "info";
 const TONE_VAR: Record<Tone, string> = { good: "--pos", mid: "--warn", bad: "--neg", none: "--muted", info: "--accent" };
-function HeatTile({ label, value, sub, tone = "none", status, title }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: Tone; status?: string | null; title?: string }) {
+export function HeatTile({ label, value, sub, tone = "none", status, title }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: Tone; status?: string | null; title?: string }) {
   const strength = tone === "none" ? 0 : tone === "info" ? 18 : 34;
   return (
     <div className={`jb-tile tone-${tone}`} title={title} style={{ background: `color-mix(in srgb, var(${TONE_VAR[tone]}) ${strength}%, var(--panel))` }}>
@@ -46,7 +47,7 @@ function HeatTile({ label, value, sub, tone = "none", status, title }: { label: 
   );
 }
 
-function StatusBadge({ s, title }: { s?: string | null; title?: string }) {
+export function StatusBadge({ s, title }: { s?: string | null; title?: string }) {
   if (!s) return null;
   const kind = s === "OK" ? "ok" : s === "SMALL SAMPLE" ? "warn" : s === "NO SOURCE" || s === "NOT COMPUTED" ? "muted" : s === "NOT ENTERED" ? "info" : "bad";
   return <Badge kind={kind} title={title}>{s}</Badge>;
@@ -67,7 +68,7 @@ function MetricTile({ label, m, fmtv = (v: any) => fmt(v, 2), good, bad }: { lab
 
 const toneWR = (v?: number | null): Tone => (v == null ? "none" : v >= 60 ? "good" : v >= 45 ? "mid" : "bad");
 const tonePF = (v?: number | null): Tone => (v == null ? "none" : v >= 1.5 ? "good" : v >= 1 ? "mid" : "bad");
-const toneSign = (v?: number | null): Tone => (v == null ? "none" : v > 0 ? "good" : v < 0 ? "bad" : "mid");
+export const toneSign = (v?: number | null): Tone => (v == null ? "none" : v > 0 ? "good" : v < 0 ? "bad" : "mid");
 const toneDD = (v?: number | null): Tone => (v == null ? "none" : v > -2 ? "good" : v > -5 ? "mid" : "bad");
 const toneAcc = (v?: number | null, base?: number | null): Tone => (v == null ? "none" : base != null ? (v > base + 3 ? "good" : v >= base ? "mid" : "bad") : v >= 55 ? "good" : v >= 45 ? "mid" : "bad");
 
@@ -94,7 +95,7 @@ function StatsTable({ rows, keyLabel, money = true }: { rows: any[]; keyLabel: s
   ]} />;
 }
 
-function SourcePicker({ src, setSrc, counts }: { src: Src; setSrc: (s: Src) => void; counts?: Record<string, number> }) {
+export function SourcePicker({ src, setSrc, counts }: { src: Src; setSrc: (s: Src) => void; counts?: Record<string, number> }) {
   return (
     <span className="seg" role="group" aria-label="Trades shown">
       {(Object.keys(SRC_LABEL) as Src[]).map((s) => (
@@ -108,9 +109,10 @@ function SourcePicker({ src, setSrc, counts }: { src: Src; setSrc: (s: Src) => v
 
 /* ---------------------------------------------------------------- hub */
 export function JournalHub() {
-  const [tab, setTab] = useState<Tab>(() => (localStorage.getItem("qe.jb.tab") as Tab) || "Executive");
+  const [tab, setTab] = useState<Tab>(() => { const t = localStorage.getItem("qe.jb.tab") as Tab; return TABS.includes(t) ? t : "Executive"; });
   const [src, setSrc] = useState<Src>(() => (localStorage.getItem("qe.jb.src2") as Src) || "all");
-  const [trade, setTrade] = useState<string | null>(null);
+  // A trade opened from Trading › Live Desk ("Review"): read once, then forgotten.
+  const [trade, setTrade] = useState<string | null>(() => { const id = localStorage.getItem("qe.jb.open"); try { localStorage.removeItem("qe.jb.open"); } catch { /* ignore */ } return id; });
   useEffect(() => { try { localStorage.setItem("qe.jb.tab", tab); localStorage.setItem("qe.jb.src2", src); } catch { /* private mode */ } }, [tab, src]);
   const open = (id: string) => { setTrade(id); setTab("Trade Review"); };
   const { data: cnt } = usePoll<any>("/api/jbook/counts", 30000);
@@ -121,16 +123,16 @@ export function JournalHub() {
           {TABS.map((t) => <button key={t} className={t === tab ? "on" : ""} onClick={() => setTab(t)}>{t}</button>)}
         </nav>
         <div className="jb-head-right">
-          {tab !== "Session log" && tab !== "Formulas" && tab !== "Schema" && tab !== "Daily check-in" && <SourcePicker src={src} setSrc={setSrc} counts={cnt?.counts} />}
+          {tab !== "Formulas" && tab !== "Schema" && tab !== "Daily check-in" && <SourcePicker src={src} setSrc={setSrc} counts={cnt?.counts} />}
           <Badge kind="warn">PAPER ONLY · LIVE EXECUTION LOCKED</Badge>
         </div>
       </div>
-      {src === "live" && !cnt?.counts?.LIVE_PAPER && ((cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)) > 0 && tab !== "Session log" &&
-        <div className="card jb-note">No live paper trade is saved yet, but {(cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)} trade(s) from replays are. <button className="link" onClick={() => setSrc("all")}>Show all trades</button></div>}
+      {src === "live" && ((cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)) > 0 &&
+        <div className="card jb-note">Showing live paper trades only ({cnt?.counts?.LIVE_PAPER ?? 0}). {(cnt?.counts?.REPLAY_RECORDED ?? 0) + (cnt?.counts?.REPLAY_HISTORICAL ?? 0)} more trade(s) from replays are saved and hidden by this choice. <button className="link" onClick={() => setSrc("all")}>Show all trades</button></div>}
       {tab === "Executive" && <Executive src={src} onOpen={open} />}
       {tab === "Analytics" && <Analytics src={src} />}
       {tab === "Trade Review" && <TradeReview src={src} id={trade} setId={setTrade} />}
-      {tab === "Session log" && <TradeJournal />}
+      {tab === "360° Review" && <Review360 src={src} onOpen={open} />}
       {tab === "Daily check-in" && <DailyCheckIn />}
       {tab === "Formulas" && <Formulas />}
       {tab === "Schema" && <Schema />}
@@ -652,6 +654,9 @@ function TradeDeep({ t, reload }: { t: any; reload: () => void }) {
     <>
       <Card title={<>Trade {t.trade_id.slice(0, 8)} · {t.underlying} · {t.setup}</>} right={<span className="jb-row">
         <Badge kind={t.net_pnl == null ? (t.status === "INTERRUPTED" ? "warn" : "info") : t.net_pnl >= 0 ? "ok" : "bad"}>{t.net_pnl == null ? (t.status ?? "OPEN") : `NET ${inr(t.net_pnl)}`}</Badge>
+        {/* Manual exit beside NET (Manoj, 9 Dec 2026): only for an OPEN paper trade of the running session; it calls the
+            same paper exit endpoint as Open Positions. Live execution stays locked. */}
+        {t.status === "OPEN" && <ManualExitButton key={t.trade_id} tradeId={t.trade_id} status={t.status} onDone={reload} />}
         <Badge kind="muted">{t.source}</Badge>{t.grade !== "Ungraded" && <Badge kind="info">GRADE {t.grade}</Badge>}</span>}>
         {t.status === "INTERRUPTED" && <p className="jb-note">This trade was still open when the app stopped (restart or a new session). Shown with its last saved value; its open P&L of {inr(t.open_pnl)} is not counted as realised.</p>}
         <div className="jb-tiles six">
@@ -664,6 +669,8 @@ function TradeDeep({ t, reload }: { t: any; reload: () => void }) {
         </div>
         <h4 className="small">Entry to exit (entry, initial stop, ratchet stop, target, exit)</h4>
         <TradeChart tr={t} height={260} />
+        <h4 className="small">Ratchet history (each stop move and the P&L it locked)</h4>
+        <RatchetSteps tr={t} />
       </Card>
 
       <div className="grid two">

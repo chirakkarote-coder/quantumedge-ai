@@ -537,7 +537,9 @@ export function Legs({ legs }: { legs: any[] }) {
       { k: "lot_size", label: "Lot", num: true },
       { k: "ref_bid", label: "Bid", num: true, r: (l) => fmt(l.ref_bid) }, { k: "ref_ask", label: "Ask", num: true, r: (l) => fmt(l.ref_ask) },
       { k: "px", label: "Entry at", num: true, r: (l) => <b>{fmt(l.side === "BUY" ? l.ref_ask : l.ref_bid)}</b> },
-      { k: "delta", label: "Δ", num: true, r: (l) => fmt(l.delta, 2) }, { k: "iv", label: "IV %", num: true, r: (l) => fmt(l.iv, 1) },
+      { k: "delta", label: "Δ", num: true, r: (l) => fmt(l.delta, 2) }, { k: "gamma", label: "Γ", num: true, r: (l) => fmt(l.gamma, 4) },
+      { k: "theta", label: "Θ", num: true, r: (l) => fmt(l.theta, 2) }, { k: "vega", label: "Vega", num: true, r: (l) => fmt(l.vega, 2) },
+      { k: "iv", label: "IV %", num: true, r: (l) => fmt(l.iv, 1) },
     ]} rows={legs ?? []} />
   );
 }
@@ -676,7 +678,7 @@ export function ExecutionWs({ sub, st, dtype }: { sub: string; st: any; dtype?: 
         ]} rows={data.fills} />
       </Card>}
       {sub === "Exits & ratchet" && <Card title="Ratchet stages R0–R7">
-        <ol className="steps one">{["R0 inactive", "R1 activated (+0.5 R)", "R2 initial protection, then a step up every +0.25 R keeping half the peak gain", "R3 profit locked (+1.5 R)", "R4 profit extending", "R5 strong protection", "R6 exit triggered", "R7 closed"].map((s) => <li key={s}>{s}</li>)}</ol>
+        <ol className="steps one">{["R0 inactive", "R1 activated (at the configured start, see Trading › Entry & Exit Decisions)", "R2 initial protection, then stepped trailing", "R3 profit locked", "R4 profit extending", "R5 strong protection", "R6 exit triggered", "R7 closed"].map((s) => <li key={s}>{s}</li>)}</ol>
         <p className="small muted">The stop only ever moves up (monotonic). Exit priority: manual exit (button), emergency, hard stop, ratchet stop, thesis invalidation, regime flip, target, max hold, time square-off, session end, outage square-off.</p>
       </Card>}
       {sub === "Exits & ratchet" && <Card title="Exit events">

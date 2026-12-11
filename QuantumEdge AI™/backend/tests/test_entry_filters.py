@@ -77,3 +77,38 @@ def test_scalp_switches_reject_with_reason_codes(monkeypatch):
         assert status in ("CLASSIFIED", "CLASSIFIED_WITH_LIMITATIONS") and code != 20 and conf >= gate
     reasons = {x for r in p.scalp_log for x in r["reasons"]}
     assert reasons, "scalp triggers were considered"
+
+
+def test_second_review_switches_off_by_default():
+    f = load_config()["entry_filters"]
+    assert f["block_unsuitable"] is False and f["scalp_min_stop_atr"] == 0
+    assert f["max_cost_to_risk_pct"] == 15                             # switched on by Manoj, 9 Dec 2026
+    p, _ = _platform()
+    bad = SimpleNamespace(dimensions={"options_suitability": "UNSUITABLE"})
+    assert p._entry_filter_reasons("NIFTY", -1, bad, 26000.0, 20.0, ms(12, 0)) == []
+
+
+def test_block_unsuitable():
+    p, _ = _platform(_with(block_unsuitable=True))
+    bad = SimpleNamespace(dimensions={"options_suitability": "UNSUITABLE"})
+    ok = SimpleNamespace(dimensions={"options_suitability": "SUITABLE"})
+    assert p._entry_filter_reasons("NIFTY", -1, bad, 26000.0, 20.0, ms(12, 0)) == ["FLT_OPTIONS_UNSUITABLE"]
+    assert p._entry_filter_reasons("NIFTY", -1, ok, 26000.0, 20.0, ms(12, 0)) == []
+
+
+def test_cost_to_risk_gate():
+    from qe.p08_authorisation.authorise import RiskService
+    from tests.test_authorisation import cand, regime
+    off = RiskService(_with(max_cost_to_risk_pct=0), lambda *_: "id").approve(cand("a", "REGIME_COMMANDER", 1, 80, 100.0), regime("HIGH"), ms(10, 0))
+    assert off["outcome"] in ("APPROVED", "REDUCED") and off["cost_to_risk_pct"] is None
+    rs = RiskService(_with(max_cost_to_risk_pct=15), lambda *_: "id")
+    # a Rs 250 option: the premium cap allows one lot, and a 4-point stop risks only Rs 300 on it
+    small = cand("a", "REGIME_COMMANDER", 1, 80, 300.0)
+    small.legs[0].ref_bid, small.legs[0].ref_ask = 249.5, 250.0
+    small.economics["initial_stop_premium"] = 246.0
+    d = rs.approve(small, regime("HIGH"), ms(10, 0))
+    assert d["outcome"] == "REJECTED" and "RSK_COSTS_VS_RISK" in d["reason_codes"] and d["cost_to_risk_pct"] > 15
+    big = cand("b", "REGIME_COMMANDER", 1, 80, 1000.0)
+    big.economics["initial_stop_premium"] = 7.0
+    d = rs.approve(big, regime("HIGH"), ms(10, 0))
+    assert d["outcome"] in ("APPROVED", "REDUCED") and d["cost_to_risk_pct"] < 15

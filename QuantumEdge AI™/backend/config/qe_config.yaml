@@ -157,6 +157,14 @@ entry_filters:
   move_spent_weakening: true
   # Scalps obey session.expiry_day_entry_cutoff on the expiry day of the option they would buy. Reason SCALP_EXPIRY_DAY_CUTOFF.
   scalp_expiry_cutoff: true      # on since 9 Dec 2026 (7/8 Dec replays: removed the 14:05 expiry-day scalp loss)
+  # 9 Dec 2026 (second review, OFF until Manoj approves):
+  # Skip any entry when the regime's options_suitability reads UNSUITABLE (thin liquidity / whipsaw). Reason FLT_OPTIONS_UNSUITABLE.
+  block_unsuitable: false
+  # Scalp index stop at least this many x ATR (5-min) from entry; 0 = off (setup's own stop, often 2-5 premium points).
+  scalp_min_stop_atr: 0
+  # Skip a trade whose round-trip charges at the approved size exceed this % of the money at risk; 0 = off.
+  # (9 Dec live: 13-83% of risk on 1-lot trades vs 2-4% on 8 Dec.) Reason RSK_COSTS_VS_RISK.
+  max_cost_to_risk_pct: 15       # Manoj switched it on, 9 Dec 2026 (18:14 IST); 0 = off
 
 execution:
   fill_model_version: fill-1.0.0
