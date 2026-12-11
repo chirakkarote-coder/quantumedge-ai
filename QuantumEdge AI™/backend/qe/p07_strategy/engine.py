@@ -388,7 +388,11 @@ class StrategyService:
             dS_s = st.nearest_resistance - spot
         else:
             dS_s = atr
-        dS_s = min(1.5 * atr, max(0.5 * atr, dS_s))
+        # Index stop between geometry.min_stop_atr (default 0.5) and geometry.max_stop_atr (1.5) x ATR (5-min).
+        # 11 Dec 2026: the floor is configurable so a wider minimum stop can be tested; default unchanged.
+        geo = self.cfg.get("geometry") or {}
+        lo, hi = float(geo.get("min_stop_atr", 0.5)), float(geo.get("max_stop_atr", 1.5))
+        dS_s = min(max(hi, lo) * atr, max(lo * atr, dS_s))
         # The target is not capped at the next opposing zone: that distance is
         # scored by the market-structure sub-score instead (spec 5.2).
         invalidation = spot - c.direction * dS_s

@@ -112,3 +112,37 @@ def test_cost_to_risk_gate():
     big.economics["initial_stop_premium"] = 7.0
     d = rs.approve(big, regime("HIGH"), ms(10, 0))
     assert d["outcome"] in ("APPROVED", "REDUCED") and d["cost_to_risk_pct"] < 15
+
+
+def test_participation_filters_off_by_default():
+    cfg = load_config()
+    f = cfg["entry_filters"]
+    assert f["min_rvol"] == 0 and f["min_adx"] == 0 and f["checklist_block"] == [] and f["checklist_max_fails"] is None
+    assert cfg["geometry"] == {"min_stop_atr": 0.5, "max_stop_atr": 1.5}
+    p, _ = _platform()
+    p.latest_features["NIFTY"] = {"ctx": {"rvol": 0.1, "adx": 5.0, "pcr": 0.5}}
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(12, 0)) == []
+
+
+def test_rvol_adx_floors():
+    p, _ = _platform(_with(min_rvol=0.5, min_adx=18))
+    p.latest_features["NIFTY"] = {"ctx": {"rvol": 0.16, "adx": 20.0}}
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(12, 0)) == ["FLT_LOW_RVOL"]
+    p.latest_features["NIFTY"] = {"ctx": {"rvol": 0.9, "adx": 15.0}}
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(12, 0)) == ["FLT_LOW_ADX"]
+    p.latest_features["NIFTY"] = {"ctx": {"rvol": None, "adx": None}}        # warming up: unknown never blocks
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(12, 0)) == []
+    p.cfg["entry_filters"]["block_unknown"] = True
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(12, 0)) == ["FLT_LOW_RVOL", "FLT_LOW_ADX"]
+
+
+def test_checklist_gate():
+    p, _ = _platform(_with(checklist_block=["volume", "pcr"]))
+    p.latest_features["NIFTY"] = {"ctx": {"rvol": 0.16, "pcr": 0.8, "close": 100.0, "vwap": 99.0}}
+    assert p._entry_filter_reasons("NIFTY", 1, None, 100.0, 20.0, ms(12, 0)) == ["FLT_CHECKLIST_VOLUME", "FLT_CHECKLIST_PCR"]
+    # a bearish trade passes the PCR item at PCR < 1
+    assert p._entry_filter_reasons("NIFTY", -1, None, 100.0, 20.0, ms(12, 0)) == ["FLT_CHECKLIST_VOLUME"]
+    p.cfg["entry_filters"].update(checklist_block=[], checklist_max_fails=1)
+    assert p._entry_filter_reasons("NIFTY", 1, None, 100.0, 20.0, ms(12, 0)) == ["FLT_CHECKLIST_FAILS"]
+    p.cfg["entry_filters"]["checklist_max_fails"] = 2
+    assert p._entry_filter_reasons("NIFTY", 1, None, 100.0, 20.0, ms(12, 0)) == []

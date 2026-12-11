@@ -381,7 +381,7 @@ class Platform:
         ent = self.entry.validate(keep, regime, now, now, self.risk.daily_halted())
         if not allowed:
             ent["outcome"], ent["reason_codes"] = "REJECTED", ent["reason_codes"] + [why]
-        extra = self._entry_filter_reasons(u, keep.direction, regime, fs.ctx.get("close"), fs.ctx.get("atr"), now)
+        extra = self._entry_filter_reasons(u, keep.direction, regime, fs.ctx.get("close"), fs.ctx.get("atr"), now, keep)
         if extra:
             ent["outcome"], ent["reason_codes"] = "REJECTED", ent["reason_codes"] + extra
         self._decision(ent, corr)
@@ -441,7 +441,7 @@ class Platform:
         ent = self.entry.validate(keep, regime, self.now_ms, self.now_ms, self.risk.daily_halted())
         if not allowed or ent["outcome"] != "ENTRY_VALID":
             return
-        if self._entry_filter_reasons(u, keep.direction, regime, und.ltp, fs0.ctx.get("atr"), self.now_ms):
+        if self._entry_filter_reasons(u, keep.direction, regime, und.ltp, fs0.ctx.get("atr"), self.now_ms, keep):
             return
         rsk = self.risk.approve(keep, regime, self.now_ms)
         if rsk["outcome"] not in ("APPROVED", "REDUCED"):
@@ -620,7 +620,7 @@ class Platform:
             rec.update(outcome="ORDERED", trade_id=t.trade_id, lots=rsk.get("lots"))
 
     def _entry_filter_reasons(self, u: str, direction: int, regime, spot: float | None, atr: float | None,
-                              now_ms: int) -> list[str]:
+                              now_ms: int, cand=None) -> list[str]:
         """Optional entry filters from config entry_filters (9 Dec 2026), applied on every entry path.
         "Move already spent": an earlier same-direction entry on this underlying within the lookback, and the
         index has since moved move_spent_atr x ATR further in the trade's direction; optionally also the
@@ -632,6 +632,7 @@ class Platform:
         if flt.get("block_unsuitable") and regime is not None and \
                 (getattr(regime, "dimensions", None) or {}).get("options_suitability") == "UNSUITABLE":
             out.append("FLT_OPTIONS_UNSUITABLE")
+        out.extend(self._participation_filter_reasons(u, direction, flt, cand))
         if not flt.get("move_spent_enabled") or not direction:
             return out
         look = float(flt.get("move_spent_lookback_min") or 60) * 60_000
@@ -644,6 +645,43 @@ class Platform:
         if flt.get("move_spent_weakening", True) and regime is not None and \
                 (getattr(regime, "dimensions", None) or {}).get("momentum") == "WEAKENING":
             out.append("FLT_MOMENTUM_WEAKENING")
+        return out
+
+    def _participation_filter_reasons(self, u: str, direction: int, flt: dict, cand=None) -> list[str]:
+        """Optional volume / trend-strength / checklist filters (11 Dec 2026, all OFF by default), read from the
+        last closed 5-minute bar's features, the same numbers the Trade Journal shows at entry. Paper only.
+        min_rvol: skip when relative volume (futures, intraday baseline) is below it (FLT_LOW_RVOL).
+        min_adx: skip when ADX is below it (FLT_LOW_ADX).
+        checklist_block: entry-checklist items (keys as in the journal: regime, trend, volume, vwap, pcr, oi,
+        forecast) that must not FAIL (FLT_CHECKLIST_<KEY>); checklist_max_fails: skip when more items fail
+        (FLT_CHECKLIST_FAILS). A value the engine could not compute yet never blocks, unless block_unknown."""
+        min_rvol = float(flt.get("min_rvol") or 0)
+        min_adx = float(flt.get("min_adx") or 0)
+        keys = [str(k) for k in (flt.get("checklist_block") or [])]
+        max_fails = flt.get("checklist_max_fails")
+        if not (min_rvol > 0 or min_adx > 0 or keys or max_fails is not None) or not direction:
+            return []
+        unknown = bool(flt.get("block_unknown"))
+        ctx = dict(((self.latest_features.get(u) or {}).get("ctx")) or {})
+        out: list[str] = []
+        rvol, adx = ctx.get("rvol"), ctx.get("adx")
+        if min_rvol > 0 and ((rvol is None and unknown) or (rvol is not None and rvol < min_rvol)):
+            out.append("FLT_LOW_RVOL")
+        if min_adx > 0 and ((adx is None and unknown) or (adx is not None and adx < min_adx)):
+            out.append("FLT_LOW_ADX")
+        if keys or max_fails is not None:
+            from .journal_book.snapshot import checklist
+            reg = dict(self.latest_regime.get(u) or {})
+            if reg.get("regime_code") and not reg.get("direction"):
+                code = reg["regime_code"]
+                reg["direction"] = 1 if code in (1, 2, 3, 4, 5, 18) else -1 if code in (7, 8, 9, 10, 11, 19) else 0
+            items = checklist(direction, reg, ctx, {}, dict(getattr(cand, "sub_scores", {}) or {}))
+            failed = [i["key"] for i in items if i["pass"] is False]
+            for k in keys:
+                if k in failed:
+                    out.append(f"FLT_CHECKLIST_{k.upper()}")
+            if max_fails is not None and len(failed) > int(max_fails):
+                out.append("FLT_CHECKLIST_FAILS")
         return out
 
     def _ctx_stub(self, u: str) -> MarketContext:
