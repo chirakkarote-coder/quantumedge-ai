@@ -50,7 +50,7 @@ export function tileHeat(k: Kpi): React.CSSProperties | undefined {
 
 export function KpiTile({ k, onDrill, compact, active, onClick }: { k: Kpi; onDrill?: (d: string) => void; compact?: boolean; active?: boolean; onClick?: () => void }) {
   const na = k.status === "UNAVAILABLE" || k.status === "NOT COMPUTED";
-  const tip = [k.label, k.hint, k.ts_ms ? `as of ${istTime(k.ts_ms)} IST` : "", `Source: ${k.status}`, k.stale ? "STALE: older than 15 s" : "",
+  const tip = [k.label + (na ? "" : `: ${k.value ?? ""}${k.unit ? " " + k.unit : ""}${k.sub ? " (" + k.sub + ")" : ""}`), k.hint, k.ts_ms ? `as of ${istTime(k.ts_ms)} IST` : "", `Source: ${k.status}`, k.stale ? "STALE: older than 15 s" : "",
     k.drill ? "Click for details" : ""].filter(Boolean).join("\n");
   const click = onClick ?? (k.drill && onDrill ? () => onDrill(k.drill!) : undefined);
   return (
@@ -109,35 +109,96 @@ function withNaTile(items: Kpi[], key: string, compact: boolean, render: (k: Kpi
 const IDX_NAME: Record<string, string> = { NIFTY: "NIFTY 50", BANKNIFTY: "BANK NIFTY" };
 
 /** Level 1 global intelligence ribbon: pinned under the header on every page.
- *  10 Dec 2026 (Manoj): two columns, NIFTY | BANK NIFTY, like the split pages, with the per-index KPIs in each
- *  column and the shared ones (India VIX first, then paper P&L, capital, news, breadth, data, system) below. */
+ *  10 Dec 2026 (Manoj): NIFTY | BANK NIFTY with the per-index KPIs, plus the shared ones (India VIX first, then
+ *  paper P&L, capital, news, breadth, data, system).
+ *  11 Dec 2026 (Manoj: "make this panel smaller"): three views, remembered per browser:
+ *   - dense (default): one thin row per index, columns aligned so NIFTY and BANK NIFTY read straight down, then
+ *     one shared row. About a third of the old height; every value and heatmap colour is kept.
+ *   - mini: a single line with the two index prices, regimes, India VIX and paper P&L.
+ *   - full: the larger tiles with trend lines and meters. */
+type GMode = "dense" | "mini" | "full";
+const GMODE_NEXT: Record<GMode, GMode> = { dense: "mini", mini: "full", full: "dense" };
+const GMODE_TIP: Record<GMode, string> = {
+  dense: "Shrink to one line (prices, regime, VIX, P&L)", mini: "Show larger tiles with trends", full: "Back to the thin rows" };
+const MINI_SHARED = new Set(["vix", "paper_pnl"]);
+
+function readMode(): GMode {
+  const v = safeGet("qe.rb.1m");
+  if (v === "dense" || v === "mini" || v === "full") return v;
+  return safeGet("qe.rb.1b") === "e" ? "full" : "dense";
+}
+
 export function GlobalRibbon({ focus, setFocus, onDrill }: { focus: string; setFocus: (u: string) => void; onDrill?: (d: string) => void }) {
-  const [compact, setCompact] = useState(() => safeGet("qe.rb.1b") !== "e");     // compact by default (4 Dec)
+  const [mode, setModeState] = useState<GMode>(readMode);
+  const setMode = (m: GMode) => { setModeState(m); safeSet("qe.rb.1m", m); };
+  const compact = mode !== "full";
   const { data, error } = usePoll<any>("/api/ribbon_split", 3000);
   const indices: string[] = data?.indices ?? ["NIFTY", "BANKNIFTY"];
   const shared: Kpi[] = data?.shared ?? [];
-  const tile = (k: Kpi) => {
-    const m = k.key.match(/^px:(NIFTY|BANKNIFTY)$/);
-    return <KpiTile key={k.key} k={k} compact={compact} onDrill={onDrill}
-      active={!!m && m[1] === focus} onClick={m ? () => setFocus(m[1]) : undefined} />;
+  const pxFocus = (k: Kpi) => { const m = k.key.match(/^px:(NIFTY|BANKNIFTY)$/); return m ? m[1] : null; };
+  const tile = (k: Kpi, key?: string) => {
+    const u = pxFocus(k);
+    return <KpiTile key={key ?? k.key} k={k} compact={compact} onDrill={onDrill}
+      active={!!u && u === focus} onClick={u ? () => setFocus(u) : undefined} />;
   };
+  const toggle = <button className="ghost xs gtoggle" onClick={() => setMode(GMODE_NEXT[mode])} title={GMODE_TIP[mode]}
+    aria-label={GMODE_TIP[mode]}>{mode === "dense" ? "▴" : "▾"}</button>;
+
+  if (mode === "mini") {
+    const items: Kpi[] = [];
+    for (const u of indices) for (const k of data?.per?.[u] ?? []) {
+      if (NA.has(k.status)) continue;
+      if (k.key.startsWith("px:")) items.push(k);
+      else if (k.key === "regime") items.push({ ...k, label: `${IDX_NAME[u] ?? u} regime` });
+    }
+    for (const k of shared) if (MINI_SHARED.has(k.key) && !NA.has(k.status)) items.push(k);
+    return (
+      <div className="gribbon gmini compact" role="region" aria-label="Global intelligence summary">
+        {error && !items.length ? <span className="small neg">Global summary unavailable: {error}</span> :
+          <div className="kpis">{items.map((k) => tile(k, `${k.key}-${k.label}`))}</div>}
+        {toggle}
+      </div>
+    );
+  }
+
+  if (mode === "dense") {
+    const rows = indices.map((u) => ({ u, tiles: withNaTile(data?.per?.[u] ?? [], `na-${u}`, true, (k) => tile(k)) }));
+    const cols = Math.max(1, ...rows.map((r) => r.tiles.length));
+    const sharedTiles = withNaTile(shared, "na-shared", true, (k) => tile(k));
+    return (
+      <div className="gribbon gdense compact" role="region" aria-label="Global intelligence summary">
+        {error && <span className="small neg gerr" title={error}>Global summary unavailable: {error}</span>}
+        {rows.map(({ u, tiles }, i) => (
+          <div key={u} className={`grow ${i === 0 ? "left" : "right"} ${u === focus ? "on" : ""}`} aria-label={IDX_NAME[u] ?? u}>
+            <button type="button" className="gch" onClick={() => setFocus(u)} title={`Make ${IDX_NAME[u] ?? u} the focus index`}>{IDX_NAME[u] ?? u}</button>
+            <div className="kpis" style={{ ["--gcols" as any]: cols, ["--gcols1" as any]: Math.max(1, cols - 1) }}>{tiles}</div>
+          </div>
+        ))}
+        <div className="grow shared" aria-label="Shared, both indices">
+          <span className="gch" title="Shared by both indices">Shared</span>
+          <div className="kpis" style={{ ["--gcols" as any]: Math.max(1, sharedTiles.length) }}>{sharedTiles}</div>
+        </div>
+        {toggle}
+      </div>
+    );
+  }
+
   return (
-    <div className={`gribbon gsplit-wrap ${compact ? "compact" : ""}`} role="region" aria-label="Global intelligence summary">
+    <div className="gribbon gsplit-wrap" role="region" aria-label="Global intelligence summary">
       {error && <span className="small neg">Global summary unavailable: {error}</span>}
       <div className="gsplit">
         {indices.map((u, i) => (
           <section key={u} className={`gcol ${i === 0 ? "left" : "right"} ${u === focus ? "on" : ""}`} aria-label={IDX_NAME[u] ?? u}>
             <button type="button" className="gch" onClick={() => setFocus(u)} title={`Make ${IDX_NAME[u] ?? u} the focus index`}>{IDX_NAME[u] ?? u}</button>
-            <div className="kpis">{withNaTile(data?.per?.[u] ?? [], `na-${u}`, compact, tile)}</div>
+            <div className="kpis">{withNaTile(data?.per?.[u] ?? [], `na-${u}`, false, (k) => tile(k))}</div>
           </section>
         ))}
       </div>
       <section className="gshared" aria-label="Shared">
         <span className="gch">Shared · both indices</span>
-        <div className="kpis">{withNaTile(shared, "na-shared", compact, tile)}</div>
+        <div className="kpis">{withNaTile(shared, "na-shared", false, (k) => tile(k))}</div>
       </section>
-      <button className="ghost xs gtoggle" onClick={() => { setCompact(!compact); safeSet("qe.rb.1b", compact ? "e" : "c"); }}
-        title={compact ? "Show larger tiles with trends" : "Back to compact tiles"}>{compact ? "▾" : "▴"}</button>
+      {toggle}
     </div>
   );
 }
