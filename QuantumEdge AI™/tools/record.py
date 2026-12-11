@@ -17,20 +17,38 @@ if not (SRC / "qe_recorder").is_dir():
     sys.exit(f"Recorder not found at {SRC}. Extract the full QuantumEdge AI zip (it contains the recorder folder).")
 sys.path.insert(0, str(SRC))
 os.chdir(APP)                                   # the recorder reads .env from the current folder
-# Same data folder as the app: <app>/data when it holds sessions, else for a zip build (QuantumEdge-AI-*
-# folder) the shared <parent>/QuantumEdge-data that each new build keeps using (7 Dec 2026).
+# Same data folder as the app (backend/qe/api/main.py _data_dir): QE_DATA_DIR (environment or .env), else the
+# first of <app>/data, <app>/../QuantumEdge-data, <app>/../data, <app>/../recorder/data that holds sessions.
+# 11 Dec 2026: this used to look for ../QuantumEdge-data only when the folder name began with "QuantumEdge-AI",
+# so from Manoj's "QuantumEdge AI™" folder run.bat's recorder wrote to <app>/data, which the app never reads.
+def _env_value(key: str) -> str:
+    try:
+        for line in (APP / ".env").read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
 def _data() -> Path:
-    if (APP / "data" / "sessions").is_dir() or not APP.name.startswith("QuantumEdge-AI"):
-        return APP / "data"
+    v = os.environ.get("QE_DATA_DIR") or _env_value("QE_DATA_DIR")
+    if v:
+        return Path(v)
     shared = APP.parent / "QuantumEdge-data"
-    if shared.exists():
-        return shared
-    olds = sorted((d for d in APP.parent.iterdir() if d != APP and d.name.startswith("QuantumEdge-AI") and (d / "data" / "sessions").is_dir()),
-                  key=lambda d: d.stat().st_mtime, reverse=True)
-    return olds[0] / "data" if olds else shared
+    build = APP.name.startswith("QuantumEdge-AI")
+    olds = []
+    if build:
+        olds = sorted((d / "data" for d in APP.parent.iterdir() if d != APP and d.name.startswith("QuantumEdge-AI")
+                       and (d / "data" / "sessions").is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)[:1]
+    for c in (APP / "data", shared, *olds, APP.parent / "data", APP.parent / "recorder" / "data"):
+        if (c / "sessions").is_dir():
+            return c
+    return shared if build else APP / "data"
 
 
-os.environ.setdefault("QE_DATA_DIR", str(_data()))
+os.environ["QE_DATA_DIR"] = str(_data())
 # DhanHQ sends last-trade time as a real UTC epoch on this account: with the recorder's IST
 # wall-clock reading every trade time came out 5 h 30 m early (measured 4 Dec 2026).
 os.environ.setdefault("QE_LTT_IST_WALLCLOCK", "false")
