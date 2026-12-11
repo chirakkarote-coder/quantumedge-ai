@@ -101,8 +101,9 @@ def test_open_trades_are_saved_as_they_happen_and_survive_a_restart(tmp_path):
     tid = None
     for ts, kind, item in sim.events():
         p.step(ts, kind, item)
-        tid = tid or next((t.trade_id for t in p.trades.values() if t.status == "OPEN"), None)
-        if tid and len([x for x in seen_open if x == tid]) >= 2:
+        # first trade saved twice while still open (does not depend on the ratchet's exit timing)
+        tid = next((x for x in seen_open if seen_open.count(x) >= 2 and p.trades[x].status == "OPEN"), None)
+        if tid:
             break                                          # "restart" while the trade is still open
     assert tid and store.trade(tid)["status"] == "OPEN" and store.trade(tid)["net_pnl"] is None
     cfg = get_config()
@@ -111,5 +112,6 @@ def test_open_trades_are_saved_as_they_happen_and_survive_a_restart(tmp_path):
     after = Book(store, dict(cfg.risk), dict(cfg.contract), current_run="run-2")
     r = after.trade(tid)
     assert r["status"] == "INTERRUPTED" and r["net_pnl"] is None
-    assert after.analytics("live", "all", "2026-12-03", [])["kpi"]["n"] == 0     # open P&L never counted as realised
+    closed = sum(1 for t in p.trades.values() if t.status == "CLOSED")
+    assert after.analytics("live", "all", "2026-12-03", [])["kpi"]["n"] == closed  # open P&L never counted as realised
     assert "status" in (tmp_path / "journal" / "trades.csv").read_text().splitlines()[0]
