@@ -15,11 +15,12 @@ import { Bars, Columns, LineChart, timeFmt } from "./charts";
 import { ManualExitButton, RatchetSteps, TradeChart } from "./journal";
 import { Badge, Card, Empty, Table } from "./ui";
 import { Review360 } from "./review360";
+import { DailyReport } from "./dailyreport";
 
 export type Src = "live" | "replay" | "all";
 export const SRC_LABEL: Record<Src, string> = { live: "Live paper", replay: "Replays", all: "All" };
 const SRC_KEYS: Record<Src, string[]> = { live: ["LIVE_PAPER"], replay: ["REPLAY_RECORDED", "REPLAY_HISTORICAL"], all: ["LIVE_PAPER", "REPLAY_RECORDED", "REPLAY_HISTORICAL"] };
-const TABS = ["Executive", "Analytics", "Trade Review", "360° Review", "Daily check-in", "Formulas", "Schema"] as const;
+const TABS = ["Executive", "Analytics", "Daily Report", "Trade Review", "360° Review", "Daily check-in", "Formulas", "Schema"] as const;
 type Tab = typeof TABS[number];
 const PERIODS = [["today", "Today"], ["week", "This week"], ["month", "This month"], ["30d", "30 days"], ["all", "All"]] as const;
 
@@ -132,6 +133,7 @@ export function JournalHub() {
       {tab === "Executive" && <Executive src={src} onOpen={open} />}
       {tab === "Analytics" && <Analytics src={src} />}
       {tab === "Trade Review" && <TradeReview src={src} id={trade} setId={setTrade} />}
+      {tab === "Daily Report" && <DailyReport src={src} onOpen={open} />}
       {tab === "360° Review" && <Review360 src={src} onOpen={open} />}
       {tab === "Daily check-in" && <DailyCheckIn />}
       {tab === "Formulas" && <Formulas />}
