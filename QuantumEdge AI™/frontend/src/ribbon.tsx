@@ -84,8 +84,12 @@ export function Ribbon({ scope, title, focus, onDrill, level }: { scope: string;
         <button className="ghost xs" onClick={() => { setOpen(!open); safeSet(key, open ? "0" : "1"); }} aria-expanded={open}
           title={open ? "Hide this summary" : "Show this summary"}>{open ? "Hide" : "Show"}</button>
       </header>
-      {open && (error ? <p className="small neg">Summary unavailable: {error}</p> :
-        <div className="kpis row">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={onDrill} compact />)}</div>)}
+      {/* A slow answer keeps the last tiles on screen with a small note (11 Dec 2026: one 20 s timeout blanked the summary). */}
+      {open && (error && !items.length ? <p className="small neg">Summary unavailable: {error}</p> :
+        <>
+          <div className="kpis row">{items.map((k) => <KpiTile key={k.key} k={k} onDrill={onDrill} compact />)}</div>
+          {error && <p className="small muted" title={error}>Showing the last values; the app was slow to answer and the next refresh is on its way.</p>}
+        </>)}
     </section>
   );
 }

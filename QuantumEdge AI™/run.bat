@@ -257,7 +257,17 @@ set "MODE=app"
 exit /b 0
 
 :hastoken
-rem  .env has a non-empty DHAN_ACCESS_TOKEN (the value itself is never printed)
+rem  .env has a non-empty DHAN_ACCESS_TOKEN (the value itself is never printed).
+rem  11 Dec 2026: findstr could not open .env under the TM-sign folder with code page 65001, so options 2
+rem  and 3 said "no DhanHQ token" although the app read it fine. PowerShell gets the path through the
+rem  environment (Unicode) and reads the file as UTF-8.
+if not exist "%APP%.env" exit /b 1
+set "QE_ENVF=%APP%.env"
+powershell -NoProfile -Command "try { $t = Get-Content -LiteralPath $env:QE_ENVF -Encoding UTF8 -ErrorAction Stop | Where-Object { $_ -match '^\s*DHAN_ACCESS_TOKEN\s*=\s*\S' }; if ($t) { exit 0 } else { exit 1 } } catch { exit 2 }" >nul 2>&1
+set "HT=%errorlevel%"
+if "%HT%"=="0" exit /b 0
+if "%HT%"=="1" exit /b 1
+rem  PowerShell missing or blocked: fall back to findstr
 findstr /r /b /c:"DHAN_ACCESS_TOKEN=..*" "%APP%.env" >nul 2>&1
 exit /b %errorlevel%
 

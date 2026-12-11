@@ -141,6 +141,10 @@ class CVMD:
     def _continuity(self, obs: Observation) -> None:
         last = self.last_update.get(obs.instrument_id)
         self.last_update[obs.instrument_id] = obs.exchange_ms
+        # Minute candles fetched for the morning before the recording (4 prints a minute for an index, one for a
+        # future) are spaced 15-60 s apart by design: not feed gaps. On 11 Dec 2026 they showed "Feed gaps 586".
+        if obs.source == "DHAN_1MIN_CANDLE":
+            return
         # Expected update period is not measured yet; use 5 s as the v1 placeholder.
         if last and obs.exchange_ms - last > self.cfg.cvmd["continuity_gap_multiple"] * 5000:
             self.gaps.append({"instrument_id": obs.instrument_id, "from_ms": last,

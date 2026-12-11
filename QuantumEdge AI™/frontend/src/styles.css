@@ -373,6 +373,9 @@ abbr.gl { text-decoration: underline dotted; cursor: help; }
 .scroll-y { overflow-y: auto; }
 .grid.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 @media (max-width: 900px) { .grid.three { grid-template-columns: 1fr; } }
+.grid.four { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1200px) { .grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .grid.four { grid-template-columns: 1fr; } }
 .card-sub { border: 1px solid var(--line, rgba(128,128,128,.25)); border-radius: 8px; padding: 8px 10px; }
 .card-sub .kv span { min-width: 120px; }
 

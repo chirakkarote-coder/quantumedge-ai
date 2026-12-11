@@ -431,7 +431,7 @@ def forecast_analysis(recs: list[dict[str, Any]], today: str | None) -> dict[str
     for eng in ("1M", "3M", "5M", "15M"):
         rs = [r for r in recs if r.get("engine") == eng]
         if eng == "3M" and not rs:
-            out["engines"][eng] = {"status": "NOT COMPUTED", "why": "ORACLE validation issues 1M, 5M and 15M forecasts; no 3M engine", "n": 0}
+            out["engines"][eng] = {"status": "NOT COMPUTED", "why": "No 3M forecasts saved yet: the 3M engine was added to ORACLE validation on 11 Dec 2026 and its first forecasts appear from the next session the app runs", "n": 0}
             continue
         m = ofv_metrics(rs)
         nv = m.get("validated", 0)

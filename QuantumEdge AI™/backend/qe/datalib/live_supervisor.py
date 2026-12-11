@@ -16,9 +16,14 @@ Rules:
   writes data/recorder.stop, which the recorder sees and then saves and exits.
 - At most 3 start attempts a day, at least 3 minutes apart (an expired token fails fast).
 - QE_AUTO_LIVE=0 in .env or the environment turns all of this off.
+- A recorder reads the DhanHQ token once, when it starts. When the token in .env changes while one is
+  running (a refreshed token), the app stops that recorder and starts a new one with the new token.
+  On 11 Dec 2026 the recorder started at 09:10 with an expired token, the token was refreshed at ~10:10,
+  and the old recorder kept failing to connect (about 740 times) with the old one: no live data all morning.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -88,12 +93,81 @@ def recorder_pid(data_dir: Path) -> int | None:
     return pid if pid_alive(pid) else None
 
 
+TOKEN_FILE = "recorder.token"     # fingerprint (not the token) of the token the running recorder started with
+
+
+def token_fingerprint(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16] if token else ""
+
+
+def recorder_token_stale(data_dir: Path, env_path: Path) -> bool:
+    """True when a recorder is running with a token older than the one now in .env.
+    Recorders from this build write recorder.token at start; for an older recorder without it, the .env file
+    being saved after the recorder started (recorder.pid written) is taken as a token change."""
+    data_dir, env_path = Path(data_dir), Path(env_path)
+    tok = dc.read_env(env_path).get("DHAN_ACCESS_TOKEN", "")
+    if not tok:
+        return False
+    try:
+        return (data_dir / TOKEN_FILE).read_text(encoding="utf-8").strip() != token_fingerprint(tok)
+    except OSError:
+        pass
+    try:
+        return env_path.stat().st_mtime > (data_dir / "recorder.pid").stat().st_mtime + 5
+    except OSError:
+        return False
+
+
+NO_DATA_S = 180       # a running recorder that has written no market data for this long in market hours is restarted
+MAX_SILENT_RESTARTS = 3   # no-data restarts a day (a token that is still expired would otherwise loop)
+STOP_GRACE_S = 45     # after asking a recorder to stop, force it to end after this long
+
+
+def kill_pid(pid: int) -> bool:
+    """End a recorder process that did not stop when asked (Windows: taskkill /PID <pid> /F)."""
+    if pid <= 0:
+        return False
+    try:
+        if os.name == "nt":
+            r = subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15,
+                               creationflags=0x08000000)
+            return r.returncode == 0
+        import signal
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def recording_silent_s(session_dir: Path | None, now: float) -> float | None:
+    """Seconds since the recording last received market data (raw feed frames), or None if unknown."""
+    if session_dir is None:
+        return None
+    f = Path(session_dir) / "raw_frames.bin"
+    try:
+        st = f.stat()
+    except OSError:
+        return None
+    if st.st_size == 0:                 # nothing ever arrived: count from when the session started
+        try:
+            return now - (Path(session_dir) / "universe.json").stat().st_mtime
+        except OSError:
+            return None
+    return now - st.st_mtime
+
+
 def _default_spawn(app_root: Path, data_dir: Path, log: Path) -> subprocess.Popen:
     log.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log, "a", encoding="utf-8")
     fh.write(f"\n==== {datetime.now(mh.IST):%Y-%m-%d %H:%M:%S} IST: started by the app (market data only, no orders)\n")
     fh.flush()
     env = {**os.environ, "QE_DATA_DIR": str(data_dir), "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    # The token as it is in .env NOW: this process's environment holds the one read when the app started, and
+    # the recorder lets an inherited variable win over .env (a token edited into .env by hand was ignored).
+    fresh = dc.read_env(Path(app_root) / ".env")
+    for k in dc.KEYS:
+        if fresh.get(k):
+            env[k] = fresh[k]
     flags = 0
     if os.name == "nt":
         flags = 0x08000000 | 0x00000200                # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
@@ -107,7 +181,7 @@ class LiveSupervisor:
                  latest_recording: Callable[[Path], Path | None],
                  spawn: Callable[[Path, Path, Path], Any] = _default_spawn,
                  now: Callable[[], datetime] = lambda: datetime.now(mh.IST), clock: Callable[[], float] = time.time,
-                 interval_s: float = 20.0) -> None:
+                 interval_s: float = 20.0, killer: Callable[[int], bool] = kill_pid) -> None:
         self.app_root, self.data_dir, self.env_path = Path(app_root), Path(data_dir), Path(env_path)
         self.run_info, self.follow, self.latest_recording = run_info, follow, latest_recording
         self.spawn, self.now, self.clock, self.interval_s = spawn, now, clock, interval_s
@@ -120,6 +194,11 @@ class LiveSupervisor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.born = clock()
+        self.restart_pending = False      # stop asked for a recorder with an old token; start a new one once it exits
+        self.restart_asked = 0.0
+        self.restart_why = ""
+        self.silent_restarts: dict[str, int] = {}
+        self.killer = killer
 
     # ------------------------------------------------------------------ helpers
     def enabled(self) -> bool:
@@ -158,11 +237,45 @@ class LiveSupervisor:
             self.proc = None
         if not self.enabled():
             return self._set("DISABLED", "Automatic live start is off (QE_AUTO_LIVE=0).")
+        running = self.proc_alive() or recorder_pid(self.data_dir) is not None
+        if running and self.restart_pending:
+            if self.clock() - self.restart_asked > STOP_GRACE_S:  # did not stop when asked: end it
+                pid = self.proc.pid if self.proc_alive() and hasattr(self.proc, "pid") else recorder_pid(self.data_dir)
+                if pid:
+                    self.killer(pid)
+                self.restart_asked = self.clock()
+            return self._set("RESTARTING", f"{self.restart_why} Stopping the old recorder (it saves its session), "
+                                           "then starting a fresh one.")
+        if running:
+            why = None
+            if recorder_token_stale(self.data_dir, self.env_path):
+                why = "The DhanHQ token in .env is newer than the one the running recorder uses."
+            elif mh.status(self.now()).get("state") == "OPEN" and self.silent_restarts.get(self._day(), 0) < MAX_SILENT_RESTARTS:
+                silent = self._silent(self.latest_recording(self.data_dir))
+                if silent is not None and silent > NO_DATA_S:
+                    why = (f"The running recorder has received no market data for {silent / 60:.0f} min "
+                           "(for example an expired token).")
+                    self.silent_restarts[self._day()] = self.silent_restarts.get(self._day(), 0) + 1
+            if why:
+                self.restart_pending, self.restart_why = True, why
+                self._ask_stop()
+                return self._set("RESTARTING", f"{why} Restarting the recorder.")
         info = self.run_info() or {}
         live_now = info.get("mode") == "live" and info.get("state") in ("RUNNING", "WAITING")
         rec = self.latest_recording(self.data_dir)
         mkt = mh.status(self.now())
+        if rec is not None and not running and mkt.get("state") == "OPEN":
+            silent = self._silent(rec)
+            if silent is not None and silent > NO_DATA_S:
+                # The recorder that wrote this folder is gone (closed window, crash, killed) and left it open:
+                # without this the app showed LIVE on a dead recording all day. Start a fresh recorder below.
+                rec = None
         if rec is not None:
+            if live_now and info.get("label") and rec.name not in str(info["label"]):
+                err = self.follow()            # a newer recording exists (fresh recorder): follow it
+                if err is None:
+                    return self._set("LIVE", f"Switched to the new DhanHQ recording {rec.name} (real time).")
+                return self._set("WAITING", f"Recorder is starting; {err}")
             if live_now:
                 return self._set("LIVE", f"Following the DhanHQ recording {rec.name} in real time.")
             if info.get("auto") or info.get("state") in (None, "IDLE", "FAILED", "STOPPED") or (
@@ -181,6 +294,11 @@ class LiveSupervisor:
             return self._set("NO RECORDER", "The recorder folder is missing. Extract the full QuantumEdge AI zip.")
         if self.proc_alive() or recorder_pid(self.data_dir):
             return self._set("WAITING", "The DhanHQ recorder is connecting; the screens switch to LIVE when it writes data.")
+        if self.restart_pending:          # the old recorder has exited: start the new one now, whatever today's count
+            self.restart_pending = False
+            self.attempts[self.now().date().isoformat()] = 0
+            self.last_attempt = 0.0
+            self.born = self.clock() - OPTION2_GRACE_S
         if (os.environ.get("QE_AUTOSTART", "").strip().lower() == "live"
                 and self.clock() - self.born < OPTION2_GRACE_S):
             # 7 Dec 2026: with option 2 the app waited for the recorder window for ever; when that window
@@ -207,7 +325,25 @@ class LiveSupervisor:
         self.last_error = None
         return self._set("STARTING", "Started the DhanHQ recorder (market data only); the screens switch to LIVE when it writes data.")
 
+    def _day(self) -> str:
+        return self.now().date().isoformat()
+
+    def _silent(self, rec: Path | None) -> float | None:
+        """Seconds without market data in the recording, counted from 09:15 at the earliest (no ticks before the open)."""
+        silent = recording_silent_s(rec, self.clock())
+        if silent is None:
+            return None
+        n = self.now().astimezone(mh.IST)
+        since_open = (n - n.replace(hour=9, minute=15, second=0, microsecond=0)).total_seconds()
+        return min(silent, since_open)
+
+    def _ask_stop(self) -> None:
+        self.restart_asked = self.clock()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "recorder.stop").write_text("token changed: restart with the new token\n", encoding="utf-8")
+
     def stop_recorder(self) -> None:
+        self.restart_pending = False
         self.data_dir.mkdir(parents=True, exist_ok=True)
         (self.data_dir / "recorder.stop").write_text("stop requested by the app\n", encoding="utf-8")
         day = self.now().date().isoformat()
@@ -256,4 +392,5 @@ class LiveSupervisor:
                 "recorder_running": self.proc_alive() or recorder_pid(self.data_dir) is not None,
                 "recorder_started_by_app": self.proc_alive(), "last_error": self.last_error,
                 "attempts_today": self.attempts.get(self.now().date().isoformat(), 0),
+                "restart_pending": self.restart_pending,
                 "log": str(self.log_path()), "log_tail": self.log_tail(), "market": mh.status(self.now())}
