@@ -165,6 +165,25 @@ entry_filters:
   # Skip a trade whose round-trip charges at the approved size exceed this % of the money at risk; 0 = off.
   # (9 Dec live: 13-83% of risk on 1-lot trades vs 2-4% on 8 Dec.) Reason RSK_COSTS_VS_RISK.
   max_cost_to_risk_pct: 15       # Manoj switched it on, 9 Dec 2026 (18:14 IST); 0 = off
+  # 11 Dec 2026 (OFF until Manoj approves; replayed on 7-11 Dec, UNVALIDATED): read from the last closed
+  # 5-minute bar, the numbers the Trade Journal shows at entry. All entry paths (5-min, 10-s re-check, scalps).
+  # Skip when relative volume (futures vs this session's mean bar) is below min_rvol; 0 = off. Reason FLT_LOW_RVOL.
+  min_rvol: 0
+  # Skip when ADX is below min_adx; 0 = off. Reason FLT_LOW_ADX.
+  min_adx: 0
+  # Entry-checklist items that must not FAIL (keys: regime, trend, volume, vwap, pcr, oi, forecast); [] = off.
+  # Reason FLT_CHECKLIST_<KEY>.
+  checklist_block: []
+  # Skip when more than this many checklist items FAIL; null = off. Reason FLT_CHECKLIST_FAILS.
+  checklist_max_fails: null
+  # A value not computed yet (warming up) blocks too when true; false = unknown never blocks.
+  block_unknown: false
+
+geometry:
+  # Index stop distance for strategy trades, clamped to [min_stop_atr, max_stop_atr] x ATR (5-min) around the
+  # structure stop. 0.5 / 1.5 are the original values (11 Dec 2026: made configurable for testing wider stops).
+  min_stop_atr: 0.5
+  max_stop_atr: 1.5
 
 execution:
   fill_model_version: fill-1.0.0
