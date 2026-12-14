@@ -36,6 +36,15 @@ def _download_master(dest: Path) -> Path:
         with open(tmp, "wb") as f:
             for chunk in r.iter_bytes():
                 f.write(chunk)
+    # 14 Dec 2026: a download cut off half way left a file without any index options. Never keep one.
+    with open(tmp, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        f.seek(max(0, size - 1))
+        ends_ok = f.read(1) == b"\n"
+    if not ends_ok or b",OPTIDX," not in tmp.read_bytes():
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"the instrument list download was incomplete ({size / 1e6:.1f} MB)")
     tmp.replace(dest)
     return dest
 

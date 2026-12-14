@@ -20,11 +20,16 @@ def _master_path(data_dir: Path, d: date) -> Path:
 
 def cmd_fetch_master(args) -> int:
     from .config import Settings
-    from .instruments import download_master, parse_master
+    from .instruments import MasterError, download_master, parse_master
 
     s = Settings.from_env(require_credentials=False)
-    p = download_master(_master_path(s.data_dir, datetime.now(IST).date()))
-    insts = parse_master(p.read_text())
+    p = _master_path(s.data_dir, datetime.now(IST).date())
+    try:                               # option 5 always fetches a fresh copy; a failed fetch keeps the old file
+        download_master(p)
+    except MasterError as e:
+        print(f"Instrument master: {e}", file=sys.stderr)
+        return 1
+    insts = parse_master(p.read_text(encoding="utf-8", errors="replace"))
     by = {}
     for i in insts:
         by.setdefault((i.underlying, i.kind), set()).add(i.expiry)
@@ -37,19 +42,17 @@ def cmd_fetch_master(args) -> int:
 def cmd_record(args) -> int:
     from .config import Settings
     from .dq import write_report
-    from .instruments import download_master, parse_master
+    from .instruments import MasterError, load_master
     from .recorder import Recorder
     from .store import SessionStore
 
     s = Settings.from_env()
     today = datetime.now(IST).date()
     mp = _master_path(s.data_dir, today)
-    if not mp.exists():
-        print("Downloading today's instrument master ...")
-        download_master(mp)
-    master = parse_master(mp.read_text())
-    if not master:
-        print("Instrument master parsed to zero NIFTY/BANKNIFTY contracts. Check the CSV columns.", file=sys.stderr)
+    try:
+        master = load_master(mp)
+    except MasterError as e:
+        print(str(e), file=sys.stderr)
         return 2
     until = datetime.combine(today, dtime.fromisoformat(args.until), IST)
     if until <= datetime.now(IST):
