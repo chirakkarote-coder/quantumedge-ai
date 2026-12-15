@@ -23,7 +23,9 @@ def _with(**kw):
 def test_filters_off_by_default_and_block_on():
     cfg = load_config()
     f = cfg["entry_filters"]
-    assert not f["scalp_regime_gates"] and not f["move_spent_enabled"]
+    assert not f["scalp_regime_gates"] and not f["move_spent_enabled"]   # Manoj kept regime gates off, 15 Dec 2026
+    assert f["oracle_veto"] is True and f["oracle_veto_horizons"] == ["3M", "5M"]  # on since 15 Dec 2026
+    assert cfg["session"]["expiry_day_entry_cutoff"] == "12:00"         # was 13:00 until 15 Dec 2026
     assert f["scalp_expiry_cutoff"] is True                              # on since 9 Dec 2026
     assert cfg["supervisor"]["reentry_block_enabled"] is True          # switched on by Manoj, 9 Dec 2026
     p, _ = _platform()
@@ -112,3 +114,46 @@ def test_cost_to_risk_gate():
     big.economics["initial_stop_premium"] = 7.0
     d = rs.approve(big, regime("HIGH"), ms(10, 0))
     assert d["outcome"] in ("APPROVED", "REDUCED") and d["cost_to_risk_pct"] < 15
+
+
+def _forecasts(p, u, recs):
+    """Put rolling ORACLE forecasts (engine, created hh:mm, direction) into the validator's state."""
+    from qe.p06_oracle.validation import _U
+    st = p.ofv.u.setdefault(u, _U())
+    for i, (eng, (hh, mm), d) in enumerate(recs):
+        fid = f"{u}-{eng}-{i}"
+        st.recs[fid] = {"forecast_id": fid, "engine": eng, "created_ms": ms(hh, mm), "predicted_direction": d}
+        st.order.append(fid)
+
+
+def test_oracle_veto_blocks_only_when_all_horizons_disagree():
+    p, _ = _platform(_with(oracle_veto=True, move_spent_enabled=False))
+    # 15 Dec 12:50 S01 long CE: 5M and 3M both DOWN -> vetoed; a long PE at the same time is not
+    _forecasts(p, "NIFTY", [("5M", (12, 50), "DOWN"), ("1M", (12, 50), "UP"), ("3M", (12, 48), "DOWN")])
+    assert p._entry_filter_reasons("NIFTY", 1, None, 25950.0, 20.0, ms(12, 50)) == ["FLT_ORACLE_VETO"]
+    assert p._entry_filter_reasons("NIFTY", -1, None, 25950.0, 20.0, ms(12, 50)) == []
+    # 15 Dec 10:45 SC05 long PE: 3M UP but 5M DOWN -> mixed, no veto
+    p, _ = _platform(_with(oracle_veto=True))
+    _forecasts(p, "NIFTY", [("5M", (10, 45), "DOWN"), ("3M", (10, 45), "UP")])
+    assert p._entry_filter_reasons("NIFTY", -1, None, 25850.0, 20.0, ms(10, 45)) == []
+    # SIDEWAYS never vetoes; a missing horizon never vetoes; other underlying unaffected
+    p, _ = _platform(_with(oracle_veto=True))
+    _forecasts(p, "NIFTY", [("5M", (11, 0), "DOWN"), ("3M", (11, 0), "SIDEWAYS")])
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(11, 1)) == []
+    p, _ = _platform(_with(oracle_veto=True))
+    _forecasts(p, "NIFTY", [("5M", (11, 0), "DOWN")])
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(11, 1)) == []
+    assert p._entry_filter_reasons("BANKNIFTY", 1, None, 26000.0, 20.0, ms(11, 1)) == []
+
+
+def test_oracle_veto_ignores_stale_and_future_forecasts_and_switch_off():
+    p, _ = _platform(_with(oracle_veto=True, oracle_veto_max_age_min=10))
+    _forecasts(p, "NIFTY", [("5M", (11, 0), "DOWN"), ("3M", (11, 0), "DOWN")])
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(11, 5)) == ["FLT_ORACLE_VETO"]
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(11, 11)) == []      # older than 10 min
+    # the newest forecast issued at or before now is used; a later one is ignored
+    _forecasts(p, "NIFTY", [("3M", (11, 3), "UP"), ("5M", (11, 30), "UP")])
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(11, 4)) == []
+    p, _ = _platform(_with(oracle_veto=False))
+    _forecasts(p, "NIFTY", [("5M", (11, 0), "DOWN"), ("3M", (11, 0), "DOWN")])
+    assert p._entry_filter_reasons("NIFTY", 1, None, 26000.0, 20.0, ms(11, 1)) == []
