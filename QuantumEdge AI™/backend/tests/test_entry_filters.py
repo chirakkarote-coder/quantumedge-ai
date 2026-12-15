@@ -23,7 +23,7 @@ def _with(**kw):
 def test_filters_off_by_default_and_block_on():
     cfg = load_config()
     f = cfg["entry_filters"]
-    assert f["scalp_regime_gates"] is True and not f["move_spent_enabled"]   # regime gates on since 15 Dec 2026
+    assert not f["scalp_regime_gates"] and not f["move_spent_enabled"]   # Manoj kept regime gates off, 15 Dec 2026
     assert f["oracle_veto"] is True and f["oracle_veto_horizons"] == ["3M", "5M"]  # on since 15 Dec 2026
     assert cfg["session"]["expiry_day_entry_cutoff"] == "12:00"         # was 13:00 until 15 Dec 2026
     assert f["scalp_expiry_cutoff"] is True                              # on since 9 Dec 2026

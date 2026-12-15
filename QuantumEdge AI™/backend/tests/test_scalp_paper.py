@@ -8,7 +8,7 @@ from qe.sim.synthetic import SimSession
 
 
 def _scalps_any_regime():
-    """The synthetic sideways day is Choppy; scalp regime gates (on since 15 Dec 2026) would block every
+    """The synthetic sideways day is Choppy; scalp regime gates, if switched on, would block every
     scalp, so these mechanics tests switch them off."""
     c = copy.deepcopy(get_config())
     c["entry_filters"]["scalp_regime_gates"] = False

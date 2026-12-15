@@ -146,7 +146,7 @@ supervisor:
 entry_filters:
   # Scalps obey the main engine's regime gates: regime CLASSIFIED (with or without limitations),
   # confidence >= regime.min_confidence_gate, and not Choppy / Whipsaw (code 20). Reasons SCALP_REG_*.
-  scalp_regime_gates: true      # 15 Dec 2026 (Manoj: "implement"): no scalps in Choppy; false to undo
+  scalp_regime_gates: false     # 15 Dec 2026: Manoj chose OFF (9 Dec it would have blocked a +2,484 scalp)
   # "Move already spent": skip an entry in the same direction as an entry on the same underlying in the
   # last move_spent_lookback_min minutes when the index has already moved move_spent_atr x ATR (5-min)
   # in the trade's direction since that entry. Reason FLT_MOVE_SPENT. All entry paths.
