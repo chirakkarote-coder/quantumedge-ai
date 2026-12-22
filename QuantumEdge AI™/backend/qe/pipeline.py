@@ -482,7 +482,11 @@ class Platform:
                         self.alert(e["severity"], f"SCALP_{e['kind']}",
                                    {"underlying": u, "sid": e["sid"], "message": e["message"], "decision_use": False})
                 if self.scalp_paper:
-                    for e in out.get("new_events") or []:
+                    # A trigger is tried once, on its first bar. With entry_filters.scalp_retry_on_upgrade a trigger
+                    # that was not yet eligible then is tried once more when it becomes eligible (e.g. volume arrives).
+                    up = [{"kind": "TRIGGERED", "sid": sid} for sid in out.get("upgraded") or []] \
+                        if (self.cfg.get("entry_filters") or {}).get("scalp_retry_on_upgrade") else []
+                    for e in (out.get("new_events") or []) + up:
                         if e["kind"] != "TRIGGERED":
                             continue
                         setup = next((x for x in out.get("setups") or [] if x.get("sid") == e["sid"]), None)

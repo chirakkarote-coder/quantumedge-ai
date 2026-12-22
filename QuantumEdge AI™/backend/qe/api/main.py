@@ -209,6 +209,11 @@ class Runner:
         _journal_hook(platform, req.mode, req.session, label,
                       bool(load_manifest(sdir).get("modelled_spreads")) if (sdir is not None and req.mode == "replay") else False,
                       bool(load_manifest(sdir).get("simulated")) if sdir is not None else req.mode == "simulate")
+        if req.mode == "live":
+            try:     # loss limits, losing streak and cooldown carry on across an app restart (22 Dec 2026)
+                platform.risk.carry_over(journal_store.trades(), platform.session_date.isoformat())
+            except Exception:  # noqa: BLE001
+                log.exception("saved trades could not be read for the loss limits; they start from zero")
         self.platform = platform
         chain_history.reset()
         self.session_dir = sdir
