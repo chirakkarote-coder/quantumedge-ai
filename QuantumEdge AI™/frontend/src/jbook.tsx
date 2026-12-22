@@ -12,7 +12,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { fmt, inr, post, usePoll } from "./api";
 import { Bars, Columns, LineChart, timeFmt } from "./charts";
-import { ManualExitButton, RatchetSteps, TradeChart } from "./journal";
+import { ManualExitButton, RatchetSteps } from "./journal";
+import { TradeCharts } from "./tradecharts";
 import { Badge, Card, Empty, Table } from "./ui";
 import { Review360 } from "./review360";
 import { DailyReport } from "./dailyreport";
@@ -621,6 +622,43 @@ function MonthlyReport({ a }: { a: any }) {
 }
 
 /* ---------------------------------------------------------------- 3. Trade Review */
+function TradeList({ trades, cur, pick, src }: { trades: any[]; cur: string | null; pick: (id: string) => void; src: Src }) {
+  return (
+    <Card title="Trades" className="jb-list">
+      {!trades.length ? <Empty>No saved trades in "{SRC_LABEL[src]}" yet.</Empty> :
+        <ul className="jb-tlist">{trades.map((x) => (
+          <li key={x.trade_id} className={x.trade_id === cur ? "on" : ""}><button className="link" onClick={() => pick(x.trade_id)}>
+            <span>{dIST(x.entry_ms)} {tIST(x.entry_ms)} · {x.underlying} {x.option_kind ?? ""}</span>
+            <b className={pnlCls(x.net_pnl ?? x.open_pnl)}>{inr(x.net_pnl ?? x.open_pnl)}</b>
+            <small>{x.setup ?? x.strategy_name} {x.grade && x.grade !== "Ungraded" ? `· ${x.grade}` : ""}{x.net_pnl == null ? ` · ${x.status}` : ""}</small>
+          </button></li>))}</ul>}
+    </Card>
+  );
+}
+
+/** Advanced Charts › Trade Charts: the three charts of any saved trade, also after a restart (22 Dec 2026). */
+export function SavedTradeCharts() {
+  const [src, setSrc] = useState<Src>(() => (localStorage.getItem("qe.jb.src2") as Src) || "all");
+  const [id, setId] = useState<string | null>(null);
+  const { data: list, error: listErr } = usePoll<any>(`/api/jbook/trades?source=${src}&period=all`, 15000);
+  const { data: cnt } = usePoll<any>("/api/jbook/counts", 30000);
+  const trades: any[] = list?.trades ?? [];
+  const cur = id && trades.some((x) => x.trade_id === id) ? id : trades[0]?.trade_id ?? null;
+  const { data: t, error } = usePoll<any>(cur ? `/api/jbook/trade/${cur}` : "/api/jbook/reference", 10000);
+  return (
+    <div className="stack jb">
+      <div className="card jb-head"><b>Payoff, P&L and ratchet of each paper trade</b><div className="jb-head-right"><SourcePicker src={src} setSrc={setSrc} counts={cnt?.counts} /><Badge kind="warn">PAPER ONLY</Badge></div></div>
+      <div className="jb-review">
+        <TradeList trades={trades} cur={cur} pick={setId} src={src} />
+        {!t?.trade_id || t.trade_id !== cur ? <Card title="Trade charts"><Empty>{listErr || error ? `Unavailable: ${listErr || error}` : cur ? "Loading…" : list ? "No saved trade yet." : "Loading…"}</Empty></Card> :
+          <Card title={`${dIST(t.entry_ms)} ${tIST(t.entry_ms)} · ${t.underlying} · ${t.legs?.join(" / ")}`} right={<Badge kind={t.net_pnl == null ? "info" : t.net_pnl >= 0 ? "ok" : "bad"}>{t.net_pnl == null ? t.status : `NET ${inr(t.net_pnl)}`}</Badge>}>
+            <TradeCharts tr={t} />
+          </Card>}
+      </div>
+    </div>
+  );
+}
+
 function TradeReview({ src, id, setId }: { src: Src; id: string | null; setId: (s: string) => void }) {
   const { data: list } = usePoll<any>(`/api/jbook/trades?source=${src}&period=all`, 15000);
   const trades: any[] = list?.trades ?? [];
@@ -628,15 +666,7 @@ function TradeReview({ src, id, setId }: { src: Src; id: string | null; setId: (
   const { data: t, error, reload } = usePoll<any>(cur ? `/api/jbook/trade/${cur}` : "/api/jbook/reference", 10000);
   return (
     <div className="jb-review">
-      <Card title="Trades" className="jb-list">
-        {!trades.length ? <Empty>No saved trades in "{SRC_LABEL[src]}" yet.</Empty> :
-          <ul className="jb-tlist">{trades.map((x) => (
-            <li key={x.trade_id} className={x.trade_id === cur ? "on" : ""}><button className="link" onClick={() => setId(x.trade_id)}>
-              <span>{dIST(x.entry_ms)} {tIST(x.entry_ms)} · {x.underlying} {x.option_kind ?? ""}</span>
-              <b className={pnlCls(x.net_pnl ?? x.open_pnl)}>{inr(x.net_pnl ?? x.open_pnl)}</b>
-              <small>{x.setup ?? x.strategy_name} {x.grade && x.grade !== "Ungraded" ? `· ${x.grade}` : ""}{x.net_pnl == null ? ` · ${x.status}` : ""}</small>
-            </button></li>))}</ul>}
-      </Card>
+      <TradeList trades={trades} cur={cur} pick={setId} src={src} />
       <div className="stack">
         {!cur ? <Card title="Trade review"><Empty>Pick a trade.</Empty></Card> :
           !t || !t.trade_id ? <Card title="Trade review"><Empty>{error ? `Unavailable: ${error}` : "Loading…"}</Empty></Card> :
@@ -669,8 +699,7 @@ function TradeDeep({ t, reload }: { t: any; reload: () => void }) {
           <HeatTile label="Execution score" value={rv.execution_score == null ? "—" : `${rv.execution_score}%`} tone={rv.execution_score == null ? "none" : rv.execution_score >= 70 ? "good" : rv.execution_score >= 50 ? "mid" : "bad"} />
           <HeatTile label="Capture efficiency" value={t.efficiency == null ? "—" : pct(100 * t.efficiency, 0)} sub={`potential ${inr(t.potential_pnl)}`} />
         </div>
-        <h4 className="small">Entry to exit (entry, initial stop, ratchet stop, target, exit)</h4>
-        <TradeChart tr={t} height={260} />
+        <TradeCharts tr={t} />
         <h4 className="small">Ratchet history (each stop move and the P&L it locked)</h4>
         <RatchetSteps tr={t} />
       </Card>
@@ -832,7 +861,7 @@ function Shots({ t, reload }: { t: any; reload: () => void }) {
   };
   return (
     <Card title="Screenshots" right={<span className="small muted">saved to journal/screenshots/</span>}>
-      <p className="small muted">The entry-to-exit chart above is drawn by the app from the trade's own 10-second marks (entry, stop, ratchet, target, exit). Add your own screenshots here; paste a file or pick one.</p>
+      <p className="small muted">The three charts above are drawn by the app from the trade's own saved data. Add your own screenshots here; paste a file or pick one.</p>
       <div className="jb-shots">{Object.entries(SHOT_LABEL).map(([k, label]) => (
         <div key={k} className="jb-shot">
           <b className="small">{label}</b>

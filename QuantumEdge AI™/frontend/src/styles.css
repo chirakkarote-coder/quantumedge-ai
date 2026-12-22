@@ -128,6 +128,10 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; }
 .lc .cross { stroke: var(--muted); stroke-dasharray: 2 3; }
 .lc .tk { fill: var(--muted); font-size: 11px; }
 .lc .rl { font-size: 10.5px; }
+.lc .dot { stroke: var(--panel); stroke-width: 2; }
+.lc .dn { fill: #111827; font-size: 9.5px; font-weight: 700; pointer-events: none; }
+.lc .dl { fill: var(--ink); font-size: 11.5px; font-weight: 700; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
+.tc h4 { margin: 10px 0 4px; } .tc p.small { margin: 4px 0 0; }
 .lc .fill-pos { fill: var(--pos); opacity: .14; }
 .lc .fill-neg { fill: var(--neg); opacity: .14; }
 .lc .col-pos { fill: var(--pos); opacity: .8; } .lc .col-neg { fill: var(--neg); opacity: .8; }
