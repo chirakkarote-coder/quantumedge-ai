@@ -149,7 +149,7 @@ export function LiveDesk({ st, go }: { st: any; go: Go }) {
               <td className={`num ${pnlCls(t.net_pnl)}`}>{t.net_pnl == null ? <span className="muted small">see journal</span> : inr(t.net_pnl)}</td>
               <td>{reasonTxt(t.exit_reason)}</td>
               <td>{recBy[t.trade_id] ? <RBadge s={recBy[t.trade_id].overall} title={recBy[t.trade_id].failure_reason} /> : <span className="small muted" title="Simulated sessions are never saved to the journal">not saved{run.mode === "simulate" ? " (simulated)" : ""}</span>}</td>
-              <td>{recBy[t.trade_id] && <button className="link" onClick={() => openInJournal(go, t.trade_id)}>Review</button>}</td>
+              <td>{recBy[t.trade_id] && <button className="link" onClick={() => openInJournal(go, t.trade_id)}>Charts</button>}</td>
             </tr>))}</tbody></table></div>}
       </Card>
     </div>

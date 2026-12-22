@@ -3,48 +3,13 @@
  * to exit with the entry price, initial stop, ratchet stop (stepped), target and the exit. Paper only. */
 import React, { useState } from "react";
 import { fmt, inr, post, usePoll } from "./api";
-import { LineChart, timeFmtS } from "./charts";
+import { TradeCharts, exitReason } from "./tradecharts";
 import { Badge, Card, Empty, Table, Tile } from "./ui";
 
 const t = (iso?: string | null) => (iso ? iso.slice(11, 19) : "—");
 const pnlCls = (v?: number | null) => (v == null ? undefined : v >= 0 ? "pos" : "neg");
-const REASON: Record<string, string> = {
-  EXIT_HARD_STOP: "Initial stop hit", EXIT_RATCHET_STOP: "Ratchet stop hit", EXIT_TARGET: "Target reached",
-  EXIT_TIME: "Time limit", EXIT_MANUAL: "Manual exit", EXIT_TIME_MAX_HOLD: "Time limit", EXIT_REGIME_FLIP: "Regime flipped",
-  EXIT_THESIS_INVALIDATION: "Setup invalidated", EXIT_INVALIDATION: "Setup invalidated", EXIT_EOD: "End of day", EXIT_OUTAGE: "Data outage",
-};
-const reasonTxt = (r?: string | null) => (r ? REASON[r] ?? r.replace(/^EXIT_/, "").replace(/_/g, " ").toLowerCase() : "—");
+const reasonTxt = exitReason;
 const stateTxt = (s: string) => s.replace(/^R\d_/, "").replace(/_/g, " ").toLowerCase();
-
-export function TradeChart({ tr, height = 300 }: { tr: any; height?: number }) {
-  // A trade that closed within seconds has 0-1 ten-second marks: draw it from its entry and exit fills (9 Dec 2026).
-  const m: any[] = [...(tr.marks ?? [])];
-  if (tr.entry_ms && tr.entry_value != null && (!m.length || tr.entry_ms < m[0].t))
-    m.unshift({ t: tr.entry_ms, value: tr.entry_value, stop: tr.initial_stop });
-  if (tr.exit_ms && tr.exit_value != null && tr.exit_ms > m[m.length - 1].t)
-    m.push({ t: tr.exit_ms, value: tr.exit_value, stop: tr.final_stop ?? m[m.length - 1]?.stop ?? tr.initial_stop });
-  if (m.length < 2) return <Empty>Not enough 10-second marks to draw this trade yet.</Empty>;
-  const x0 = tr.entry_ms ?? m[0].t;
-  const x1 = tr.exit_ms ?? m[m.length - 1].t;
-  const pts = (f: (r: any) => number | null) => m.map((r) => ({ x: r.t, y: f(r) }));
-  const xa = Math.min(x0, m[0].t), xb = Math.max(x1, m[m.length - 1].t);
-  const xr = xb + Math.max(20_000, (xb - xa) * 0.16);          // room on the right for the exit label
-  const flat = (y: number) => [{ x: xa, y }, { x: xr, y }];
-  const value = pts((r) => r.value);
-  if (tr.exit_ms && tr.exit_value != null && tr.exit_ms > m[m.length - 1].t) value.push({ x: tr.exit_ms, y: tr.exit_value });
-  const series = [
-    { name: "Position value (bid)", color: "#60a5fa", points: value, width: 2 },
-    { name: "Ratchet stop", color: "#f59e0b", points: pts((r) => r.stop), step: true, width: 2.2 },
-    { name: "Initial stop", color: "#ef4444", points: flat(tr.initial_stop), dash: true, width: 1.4 },
-    { name: "Target", color: "#22c55e", points: flat(tr.target), dash: true, width: 1.4 },
-    { name: "Entry", color: "#a78bfa", points: flat(tr.entry_value), dash: true, width: 1.2 },
-  ];
-  const refs: any[] = [{ x: x0, label: `Entry ${fmt(tr.entry_value, 2)} at ${t(tr.entry_ist)}`, color: "#a78bfa" }];
-  (tr.ratchet_steps ?? []).forEach((s: any, i: number) => refs.push({ x: s.ms, label: `R${i + 1} stop → ${fmt(s.stop_to, 2)}`, color: "#f59e0b" }));
-  if (tr.exit_ms) refs.push({ x: tr.exit_ms, label: `Exit ${tr.exit_value == null ? "" : fmt(tr.exit_value, 2)} · ${reasonTxt(tr.exit_reason)}`, color: (tr.net_pnl ?? 0) >= 0 ? "#22c55e" : "#ef4444", dash: false });
-  return <LineChart series={series} refs={refs} height={height} fullDay={false} xFmt={timeFmtS} yFmt={(v) => fmt(v, 2)}
-    aria={`Trade ${tr.strategy}: value, stops and target from entry to exit`} />;
-}
 
 /** Manual exit of an open PAPER position (Manoj, 8 Dec 2026), next to the ratchet and automatic exits. It places a
  *  paper exit order at once, filled at the executable bid like every other exit. No live order is ever sent. */
@@ -88,8 +53,7 @@ function TradeDetail({ tr }: { tr: any }) {
         <Tile label="Net P&L" value={inr(tr.net_pnl)} cls={pnlCls(tr.net_pnl)} sub={tr.held_min != null ? `held ${fmt(tr.held_min, 1)} min` : ""} />
         <Tile label="Best / worst move" value={`+${fmt(tr.mfe, 2)} / ${fmt(tr.mae, 2)}`} sub="per unit (MFE / MAE)" />
       </div>
-      <h4 className="small">Entry to exit</h4>
-      <TradeChart tr={tr} />
+      <TradeCharts tr={tr} />
       <h4 className="small">Ratchet steps</h4>
       <RatchetSteps tr={tr} />
       {cd.total != null && <p className="small muted">Costs: {Object.entries(cd).filter(([k, v]) => typeof v === "number" && k !== "total").map(([k, v]) => `${k.replace(/_/g, " ")} ${inr(v)}`).join(" · ")}.</p>}

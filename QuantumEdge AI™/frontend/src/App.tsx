@@ -27,7 +27,7 @@ import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { DataFreshness, DataLibrary, LiveCard, LiveStrip } from "./datalib";
-import { JournalHub } from "./jbook";
+import { JournalHub, SavedTradeCharts } from "./jbook";
 import { Decisions, LiveDesk, OrdersFills, Reconciliation } from "./trading";
 import { ReplayBar, ReplayPage } from "./replay";
 import { ReplayTradeAnalysis } from "./replay_analysis";
@@ -143,7 +143,7 @@ const NAV: Section[] = [
     { name: "Smart Overlays", view: () => <MarketWs sub="Market structure" /> },
     { name: "Chart Pattern Analysis (rule-based)", view: (c) => <ChartPatterns focus={c.focus} /> },
     { name: "Forecast Charts", view: () => <RegimeWs sub="ORACLE forecast" /> },
-    { name: "Trade Charts", view: (c) => <ExecutionWs sub="Positions" st={c.st} /> },
+    { name: "Trade Charts", view: (c) => <div className="stack"><SavedTradeCharts /><ExecutionWs sub="Positions" st={c.st} /></div> },
   ] },
   { id: "events", n: "10", icon: "📅", name: "Event Intelligence", items: [
     { name: "Corporate Events", view: NA("Corporate events", "A permitted corporate-actions source. NSE's website terms bar automated collection, so this needs NSE permission, a licensed vendor, or a file you download and import by hand.", "Phase 2", undefined, "NO PERMITTED SOURCE") },
@@ -419,6 +419,10 @@ const CHART_CATEGORIES: GalleryCategory<Ctx>[] = [
   { group: "Strategy & trading", cat: "Positions", note: "Paper positions only, valued at the executable bid.", views: [
     { name: "Positions and today's P&L", open: ["charts", "Trade Charts"], render: (c) => <ExecutionWs sub="Positions" st={c.st} />, charts: [
       ch("Today's P&L (realised + open)", "Line", PAPER), ch("Position value vs entry", "Line", PAPER), ch("Open P&L per position", "Area", PAPER), ch("Position payoff now", "Line", DER)] },
+  ] },
+  { group: "Strategy & trading", cat: "Trade charts", note: "Every saved paper trade, from its own 10-second prices.", views: [
+    { name: "Ratchet, P&L and payoff per trade", open: ["charts", "Trade Charts"], render: () => <SavedTradeCharts />, charts: [
+      ch("Ratchet entry and exit", "Line", PAPER), ch("P&L during the trade", "Area", PAPER), ch("Trade payoff", "Line", DER)] },
   ] },
   { group: "Performance", cat: "P&L", note: "Closed paper trades only.", views: [
     { name: "Equity curve and P&L per trade", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="P&L" />, charts: [

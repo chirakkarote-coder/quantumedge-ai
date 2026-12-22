@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import metrics as M
+from .trade_charts import trade_payoff
 
 SOURCES = {"live": ("LIVE_PAPER",), "replay": ("REPLAY_RECORDED", "REPLAY_HISTORICAL"),
            "all": ("LIVE_PAPER", "REPLAY_RECORDED", "REPLAY_HISTORICAL")}
@@ -252,6 +253,7 @@ class Book:
         r["shots"] = self.store.shots(trade_id)
         r["daily"] = self.store.daily().get(r.get("day") or "") or {}
         r["saved"] = self.store.trade(trade_id) is not None
+        r["payoff"] = trade_payoff(r)
         return r
 
 
