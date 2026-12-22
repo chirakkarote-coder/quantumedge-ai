@@ -536,7 +536,7 @@ class KpiContext:
     def k_risk_util(self) -> dict[str, Any]:
         b = self.p.risk.book
         lim = self.p.risk.limits["daily"]
-        used = max(0.0, -b.realised_today) + sum(o.risk_rupees for o in b.open.values())
+        used = max(0.0, -b.day_pnl) + sum(o.risk_rupees for o in b.open.values())
         u = used / lim if lim else None
         return _k("risk_util", "Risk utilisation", f"{u:.0%}" if u is not None else "—", status="DERIVED", meter=u,
                   tone="pos" if (u or 0) < 0.5 else "warn" if (u or 0) < 0.8 else "neg",

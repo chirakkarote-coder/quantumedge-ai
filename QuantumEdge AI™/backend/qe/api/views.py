@@ -295,7 +295,7 @@ def portfolio(p: Any) -> dict[str, Any]:
                    for t in open_t)
     unreal = p.pnl_series[-1]["unrealised"] if p.pnl_series else None
     lim = p.risk.limits
-    loss = max(0.0, -book["realised_today"])
+    loss = max(0.0, -(book["realised_today"] + book.get("carried_today", 0.0)))
     return {"capital": book["capital"], "capital_reserved": round(reserved, 2),
             "cash_available": round(book["capital"] - reserved, 2), "open_exposure": round(exposure, 2),
             "open_risk": book.get("open_risk"), "realised_today": book["realised_today"], "unrealised": unreal,

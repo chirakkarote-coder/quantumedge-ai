@@ -43,8 +43,9 @@ def _chk(name: str, status: str, detail: str, diff: float | None = None) -> dict
     return {"check": name, "status": status, "detail": detail, "diff": None if diff is None else round(diff, 2)}
 
 
-def from_fills(fills: list[dict[str, Any]], cost_fn: Any = None) -> dict[str, Any]:
-    """Per-leg quantities, gross P&L and (with cost_fn(side, price, qty) -> dict) costs, from fills alone."""
+def from_fills(fills: list[dict[str, Any]], cost_fn: Any = None, per_order: bool = True) -> dict[str, Any]:
+    """per_order=False charges brokerage on every fill slice, the rule used for trades saved before 22 Dec 2026.
+    Per-leg quantities, gross P&L and (with cost_fn(side, price, qty) -> dict) costs, from fills alone."""
     legs: dict[str, dict[str, Any]] = {}
     for f in fills:
         L = legs.setdefault(f["instrument_id"], {"instrument_id": f["instrument_id"], "entry_qty": 0, "exit_qty": 0,
@@ -71,8 +72,13 @@ def from_fills(fills: list[dict[str, Any]], cost_fn: Any = None) -> dict[str, An
     costs = None
     if cost_fn is not None:
         costs = {k: 0.0 for k in COST_KEYS}
-        for f in fills:
-            c = cost_fn(f.get("side"), float(f.get("price") or 0), int(f.get("qty") or 0))
+        groups: dict[Any, list[float]] = {}
+        for i, f in enumerate(fills):
+            g = groups.setdefault((f.get("order_id") or i, f["instrument_id"], f.get("side")) if per_order else (i, None, f.get("side")), [0.0, 0])
+            g[0] += float(f.get("price") or 0) * int(f.get("qty") or 0)
+            g[1] += int(f.get("qty") or 0)
+        for (_, _, side), (val, q) in groups.items():
+            c = cost_fn(side, val / q if q else 0.0, q)
             for k in COST_KEYS:
                 costs[k] += c.get(k) or 0.0
         costs = {k: round(v, 2) for k, v in costs.items()} | {"total": round(sum(costs.values()), 2)}
@@ -89,7 +95,7 @@ def check_trade(t: dict[str, Any], cost_fn: Any = None, cost_version: str | None
     fills = t.get("fills") if isinstance(t.get("fills"), list) else None
     has_fills = bool(fills)
     same_rates = detail is not None and cost_version is not None and detail.get("version") == cost_version
-    led = from_fills(fills, cost_fn if same_rates else None) if has_fills else None
+    led = from_fills(fills, cost_fn if same_rates else None, per_order=(detail or {}).get("brokerage_basis") == "ORDER") if has_fills else None
     closed = net is not None and status not in OPEN_STATES and status != "INTERRUPTED"
     checks: list[dict[str, Any]] = []
 

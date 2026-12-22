@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import Any, Callable
 
 from ..common.clock import in_window
@@ -97,13 +98,26 @@ class RiskBook:
     consecutive_losses: int = 0
     cooldown_until_ms: int = 0
     halted_reason: str | None = None
+    # Saved live paper results from before this run (an app restart today, earlier days this week). They count
+    # towards the loss limits only; realised_today stays this run's own total, which reconciliation checks.
+    carried_today: float = 0.0
+    carried_week: float = 0.0
+
+    @property
+    def day_pnl(self) -> float:
+        return self.realised_today + self.carried_today
+
+    @property
+    def week_pnl(self) -> float:
+        return self.realised_week + self.carried_week
 
     def to_dict(self) -> dict[str, Any]:
         return {"capital": self.capital, "realised_today": round(self.realised_today, 2),
                 "realised_week": round(self.realised_week, 2), "open_positions": len(self.open),
                 "open_risk": round(sum(o.risk_rupees for o in self.open.values()), 2),
                 "consecutive_losses": self.consecutive_losses,
-                "cooldown_until_ms": self.cooldown_until_ms, "halted_reason": self.halted_reason}
+                "cooldown_until_ms": self.cooldown_until_ms, "halted_reason": self.halted_reason,
+                "carried_today": round(self.carried_today, 2), "carried_week": round(self.carried_week, 2)}
 
 
 class RiskService:
@@ -121,13 +135,13 @@ class RiskService:
                 "premium_at_risk": cap * r["aggregate_premium_at_risk_pct"] / 100}
 
     def daily_halted(self) -> bool:
-        return -self.book.realised_today >= self.limits["daily"]
+        return -self.book.day_pnl >= self.limits["daily"]
 
     def precheck(self, underlying: str, now_ms: int | None = None) -> tuple[bool, str | None]:
         r = self.cfg.risk
         if self.daily_halted():
             return False, "RSK_DAILY_LIMIT"
-        if -self.book.realised_week >= self.limits["weekly"]:
+        if -self.book.week_pnl >= self.limits["weekly"]:
             return False, "RSK_WEEKLY_LIMIT"
         if len(self.book.open) >= r["max_concurrent_positions"]:
             return False, "RSK_MAX_POSITIONS"
@@ -146,7 +160,7 @@ class RiskService:
         if not ok:
             reasons.append(why)
         lim = self.limits
-        R_day_rem = lim["daily"] + min(0.0, self.book.realised_today) - sum(o.risk_rupees for o in self.book.open.values())
+        R_day_rem = lim["daily"] + min(0.0, self.book.day_pnl) - sum(o.risk_rupees for o in self.book.open.values())
         R_und_rem = lim["R_trade"] - sum(o.risk_rupees for o in self.book.open.values() if o.underlying == c.underlying)
         L_lot = c.economics.get("max_loss_per_lot")
         m = self.confidence_multiplier(regime.confidence_band)
@@ -199,6 +213,24 @@ class RiskService:
                         version=RISK_VERSION)
 
     # ---- book updates (from P10) ------------------------------------------
+    def carry_over(self, trades: list[dict[str, Any]], today: str) -> None:
+        """Start a live run from the saved journal (22 Dec 2026): closed live paper trades of today and of this
+        week (Monday to today) count towards the daily and weekly loss limits, and today's losing streak and
+        cooldown continue. Before this, every app start reset them, so the weekly limit never spanned two days."""
+        monday = date.fromisoformat(today) - timedelta(days=date.fromisoformat(today).weekday())
+        rows = sorted((t for t in trades if t.get("source") == "LIVE_PAPER" and t.get("status") == "CLOSED"
+                       and t.get("net_pnl") is not None and monday.isoformat() <= str(t.get("day")) <= today),
+                      key=lambda t: t.get("exit_ms") or 0)
+        b, r = self.book, self.cfg.risk
+        b.carried_week = sum(float(t["net_pnl"]) for t in rows)
+        rows = [t for t in rows if t.get("day") == today]
+        b.carried_today = sum(float(t["net_pnl"]) for t in rows)
+        for t in rows:
+            b.consecutive_losses = b.consecutive_losses + 1 if t["net_pnl"] < 0 else 0
+            if b.consecutive_losses >= r["consecutive_losses_cooldown"]:
+                b.cooldown_until_ms = int(t.get("exit_ms") or 0) + r["cooldown_minutes"] * 60_000
+                b.consecutive_losses = 0
+
     def on_open(self, trade_id: str, c: Candidate, risk_rupees: float, premium: float) -> None:
         self.book.open[trade_id] = OpenRisk(trade_id, c.underlying, c.direction, risk_rupees, premium)
 

@@ -3,6 +3,7 @@
 The app keeps all its data as files in ../QuantumEdge-data (CSV and JSON), so the journal does the same:
 
   journal/trades/<day>/<trade_id>.json   full record of one closed paper trade (row + entry snapshot + 10 s marks)
+  journal/backup/<day>.jsonl             second copy of every closed trade, append only (read if a trade file is damaged)
   journal/trades.csv                     one flat row per trade (rebuilt on every save; open in Excel)
   journal/trade_signals.csv              one row per trade per signal at entry (attribution data set)
   journal/annotations.csv                Manoj's manual entries per trade (grade, setup tag, psychology, notes)
@@ -17,6 +18,7 @@ import base64
 import csv
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -42,11 +44,33 @@ def _safe(s: str) -> str:
     return _SAFE.sub("_", str(s))[:80]
 
 
+def _write_atomic(path: Path, text: str, durable: bool = False, tries: int = 1) -> None:
+    """Write beside the file, then swap it in, so a crash or a full disk never leaves a half-written file. durable
+    forces it to disk before the swap; tries > 1 waits briefly for a file another program (antivirus, Excel) holds."""
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+        if durable:
+            fh.flush()
+            os.fsync(fh.fileno())
+    for i in range(tries):
+        try:
+            tmp.replace(path)
+            return
+        except OSError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05)
+
+
 class JournalStore:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self.lock = threading.RLock()
         self._cache: tuple[float, int, list[dict]] | None = None
+        self._csv_pending: dict[str, str] = {}     # CSV name -> why it could not be written (rebuilt by retry_csvs)
+        self._restored: list[str] = []
+        self._unreadable: list[str] = []
 
     # ------------------------------------------------------------------ trades
     def save_trade(self, row: dict[str, Any], source: str, session: str | None, day: str, run_key: str | None = None) -> Path:
@@ -58,12 +82,71 @@ class JournalStore:
         with self.lock:
             d.mkdir(parents=True, exist_ok=True)
             path = d / f"{_safe(row['trade_id'])}.json"
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(rec, default=str), encoding="utf-8")
-            tmp.replace(path)
+            text = json.dumps(rec, default=str)
+            _write_atomic(path, text, durable=True, tries=3)
             self._cache = None
+            if rec.get("status") == "CLOSED":
+                self._append_backup(_safe(day), [text])
             self._write_csvs()
         return path
+
+    def _append_backup(self, day: str, lines: list[str]) -> None:
+        b = self.root / "backup"
+        b.mkdir(parents=True, exist_ok=True)
+        f = b / f"{day}.jsonl"
+        cut = f.exists() and f.stat().st_size > 0 and not f.read_bytes().endswith(b"\n")     # line cut by a power loss
+        with f.open("a", encoding="utf-8") as fh:
+            fh.write("\n" if cut else "")
+            fh.write("".join(x + "\n" for x in lines))
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def refresh(self) -> None:
+        """At the start of a run: back up closed trades that have no second copy yet, and bring the CSVs up to date."""
+        with self.lock:
+            rows = self.trades()
+            if not rows:
+                return
+            by_day: dict[str, list[dict]] = {}
+            for r in rows:
+                if r.get("status") == "CLOSED" and r.get("day"):
+                    by_day.setdefault(_safe(r["day"]), []).append(r)
+            for day, rs in by_day.items():
+                f = self.root / "backup" / f"{day}.jsonl"
+                have = f.read_text(encoding="utf-8", errors="replace") if f.exists() else ""
+                new = [json.dumps(r, default=str) for r in rs if f'"trade_id": "{r["trade_id"]}"' not in have]
+                if new:
+                    self._append_backup(day, new)
+            self._write_csvs()
+
+    def _from_backup(self, f: Path) -> dict[str, Any] | None:
+        """The last saved closed copy of a trade whose own file cannot be read."""
+        b = self.root / "backup" / f"{f.parent.name}.jsonl"
+        found = None
+        try:
+            for line in b.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if _safe(r.get("trade_id")) == f.stem:
+                    found = r
+        except OSError:
+            return None
+        return found
+
+    def health(self) -> dict[str, Any]:
+        """Is every saved trade readable and every CSV up to date?"""
+        with self.lock:
+            self.trades()
+            return {"ok": not (self._csv_pending or self._unreadable), "csv_pending": dict(self._csv_pending),
+                    "restored_from_backup": list(self._restored), "unreadable": list(self._unreadable)}
+
+    def retry_csvs(self) -> None:
+        """Rebuild the CSVs that could not be written earlier (for example while open in Excel)."""
+        if self._csv_pending:
+            with self.lock:
+                self._write_csvs()
 
     def trades(self) -> list[dict[str, Any]]:
         base = self.root / "trades"
@@ -75,11 +158,15 @@ class JournalStore:
             if self._cache and self._cache[0] == stamp and self._cache[1] == len(files):
                 return self._cache[2]
             out = []
+            self._restored, self._unreadable = [], []
             for f in files:
                 try:
                     out.append(json.loads(f.read_text(encoding="utf-8")))
                 except (OSError, ValueError):
-                    continue
+                    b = self._from_backup(f)
+                    (self._unreadable if b is None else self._restored).append(f.name)
+                    if b is not None:
+                        out.append(b)
             out.sort(key=lambda r: r.get("entry_ms") or 0)
             self._cache = (stamp, len(files), out)
             return out
@@ -122,7 +209,7 @@ class JournalStore:
             risk = (r.get("R") or 0) * (r.get("qty") or 0)
             w.writerow({**r, "legs": " / ".join(r.get("legs") or []), "ratchet_steps": len(r.get("ratchet_steps") or []),
                         "r_multiple": round(r["net_pnl"] / risk, 3) if r.get("net_pnl") is not None and risk > 0 else ""})
-        (self.root / "trades.csv").write_text(buf.getvalue(), encoding="utf-8")
+        self._write_csv("trades.csv", buf.getvalue())
         buf = io.StringIO()
         w2 = csv.writer(buf)
         w2.writerow(["trade_id", "day", "group", "signal", "value"])
@@ -137,7 +224,15 @@ class JournalStore:
                 w2.writerow([r.get("trade_id"), r.get("day"), "strategy", "score", s["strategy"]["score"]])
             for eng, o in (s.get("oracle") or {}).items():
                 w2.writerow([r.get("trade_id"), r.get("day"), "oracle", f"{eng}_confidence", o.get("confidence")])
-        (self.root / "trade_signals.csv").write_text(buf.getvalue(), encoding="utf-8")
+        self._write_csv("trade_signals.csv", buf.getvalue())
+
+    def _write_csv(self, name: str, text: str) -> None:
+        """The CSVs are copies built from the trade files, so a failure here never fails the trade's own save."""
+        try:
+            _write_atomic(self.root / name, text)
+            self._csv_pending.pop(name, None)
+        except OSError as e:
+            self._csv_pending[name] = f"{type(e).__name__}: {e}"
 
     # ------------------------------------------------------------------ manual entries
     def _read(self, name: str, key: str) -> dict[str, dict[str, str]]:
