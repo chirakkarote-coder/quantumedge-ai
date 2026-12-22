@@ -130,6 +130,7 @@ class _State:
     bars: list[dict] = field(default_factory=list)
     prev: dict[str, str] = field(default_factory=dict)          # sid -> last state
     armed: dict[str, dict] = field(default_factory=dict)        # sid -> last trigger still in play
+    tried: dict[str, tuple[int, bool]] = field(default_factory=dict)  # sid -> (direction, was eligible) while triggered
     events: deque = field(default_factory=lambda: deque(maxlen=300))
 
 
@@ -169,6 +170,17 @@ class ScalpingEngine:
                         tgt = s["entry"] + s["direction"] * 2 * risk
                         st.shadows.append(Shadow(s["sid"], u, s["direction"], b[-1]["t"], s["entry"], s["stop"], tgt,
                                                  s["score"], risk))
+        ok = {s["sid"]: s["direction"] for s in setups
+              if s["state"] == "TRIGGERED" and s["permission"] == "ELIGIBLE FOR VALIDATION"}
+        # still-triggered setups that turned eligible on this bar, after a first bar that was not eligible
+        out["upgraded"] = [sid for sid, d in ok.items() if st.prev.get(sid) == "TRIGGERED"
+                           and st.tried.get(sid) == (d, False)]
+        for s in setups:
+            if s["state"] != "TRIGGERED":
+                st.tried.pop(s["sid"], None)
+            else:
+                was = st.tried.get(s["sid"])
+                st.tried[s["sid"]] = (s["direction"], s["sid"] in ok or bool(was and was == (s["direction"], True)))
         out["new_events"] = self._events(st, u, b, setups, catching_up)
         out["shadow"] = self.shadow_stats(u)
         st.bars = b
