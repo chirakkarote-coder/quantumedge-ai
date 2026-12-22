@@ -97,6 +97,9 @@ strategy:
   spread_width_strikes: {NIFTY: 2, BANKNIFTY: 8}
   max_move_multiple: 1.2
   min_expected_hold_min: 3
+  # 22 Dec 2026 (OFF until Manoj approves): WAIT_FOR_CONFIRMATION signals become trades when a 5-minute close within
+  # 10 minutes is beyond the signal's level and every gate passes again. Off: a waiting signal never trades.
+  confirm_waits: false
   weights:
     regime_suitability: 15
     forecast_alignment: 15
@@ -172,6 +175,9 @@ entry_filters:
   oracle_veto: true
   oracle_veto_horizons: ["3M", "5M"]
   oracle_veto_max_age_min: 10
+  # 22 Dec 2026 (OFF until Manoj approves): a scalp trigger is tried only on its first bar. When on, one that was
+  # not yet eligible on that bar is tried once more if it becomes eligible while still triggered.
+  scalp_retry_on_upgrade: false
 
 execution:
   fill_model_version: fill-1.0.0

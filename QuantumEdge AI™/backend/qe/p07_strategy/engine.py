@@ -142,6 +142,7 @@ class StrategyService:
         self.cfg = cfg
         self.new_id = new_id
         self._index: dict[tuple, Instrument] = {}
+        self._waits: dict[tuple[str, str], dict[str, Any]] = {}   # (underlying, strategy) -> last waiting signal
 
     # ---- instruments and quotes ------------------------------------------
     def _option_index(self, universe: dict[str, Instrument]) -> dict[tuple, Instrument]:
@@ -603,6 +604,22 @@ class StrategyService:
             vals.append(clip01(share))
         return sum(vals) / len(vals) if vals else None
 
+    def _confirmed(self, c: Candidate, ctx: MarketContext) -> bool:
+        """strategy.confirm_waits (22 Dec 2026, off by default). A waiting candidate records its index level; it is
+        confirmed when a later 5-minute close within 10 minutes is beyond that level in the trade's direction and
+        the candidate passes every gate again. Off: a waiting candidate never becomes a trade, as before."""
+        if not self.cfg.strategy.get("confirm_waits") or ctx.regime.as_of_ms != ctx.now_ms:
+            return False                      # only on a 5-minute close, never on the 10-second re-check
+        spot = ctx.features.ctx.get("close")
+        key = (ctx.underlying, c.strategy_id)
+        w = self._waits.get(key)
+        if w and w["ts"] == ctx.now_ms:       # another engine proposed the same strategy on this bar
+            return w["ok"]
+        ok = bool(w and not w["ok"] and ctx.now_ms - w["ts"] <= 10 * 60_000 + 5_000
+                  and (spot - w["level"]) * c.direction > 0)
+        self._waits[key] = {"ts": ctx.now_ms, "level": spot, "ok": ok}
+        return ok
+
     # ---- ranking and selection (Stage 11) ------------------------------------
     def select(self, cands: list[Candidate], ctx: MarketContext) -> tuple[dict[str, Any], list[Candidate]]:
         passing = [c for c in cands if c.passed and c.score is not None]
@@ -625,10 +642,11 @@ class StrategyService:
                 c.reasons.append("STR_SCORE_BELOW_THRESHOLD")
                 continue
             if s.status == "CONFIRMATION" or ctx.regime.maturity in ("WAIT_FOR_CONFIRMATION", "WAIT_FOR_PULLBACK"):
-                c.state = "WAIT_FOR_CONFIRMATION"
-                c.design["confirmation"] = {"trigger": "next 5-minute close holds beyond the level",
-                                            "expires_ms": ctx.now_ms + 10 * 60_000}
-                continue
+                if not self._confirmed(c, ctx):
+                    c.state = "WAIT_FOR_CONFIRMATION"
+                    c.design["confirmation"] = {"trigger": "next 5-minute close holds beyond the level",
+                                                "expires_ms": ctx.now_ms + 10 * 60_000}
+                    continue
             c.state = "SELECTED"
             proposals.append(c)
         failed = sorted({code for c in cands if not c.passed for code in c.reasons})

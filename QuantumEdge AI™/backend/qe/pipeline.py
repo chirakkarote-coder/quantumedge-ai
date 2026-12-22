@@ -113,6 +113,8 @@ class Platform:
         self.recheck_stats = {"checks": 0, "selected": 0, "entered": 0}   # display only: any-interval chart bars
         self.on_trade_closed = None       # host hook: save each closed paper trade to the journal (8 Dec 2026)
         self.journal_iv_rank = None       # host hook: IV Rank from stored IV history for the entry snapshot
+        self.journal_unsaved: dict[str, str] = {}    # trades whose last save failed, retried every 10 s (22 Dec 2026)
+        self.on_journal_retry = None     # host hook: rebuild CSV files that could not be written
         self.on_trade_update = None       # host hook: save an OPEN / EXITING trade as it happens (8 Dec 2026)
         self.on_event = None              # host hook: save each selection and decision record (9 Dec 2026, display only)
         self._jsaved: dict[str, tuple[int, float]] = {}   # trade id -> (engine ms, wall s) of the last open save
@@ -253,6 +255,7 @@ class Platform:
 
     def _mark_pnl(self) -> None:
         """Every 10 seconds: mark open positions and record the day's P&L curve (display only)."""
+        self._retry_saves()
         unreal = 0.0
         for t in self.trades.values():
             pos = t.position
@@ -482,12 +485,17 @@ class Platform:
                         self.alert(e["severity"], f"SCALP_{e['kind']}",
                                    {"underlying": u, "sid": e["sid"], "message": e["message"], "decision_use": False})
                 if self.scalp_paper:
-                    for e in out.get("new_events") or []:
+                    # A trigger is tried once, on its first bar. With entry_filters.scalp_retry_on_upgrade a trigger
+                    # that was not yet eligible then is tried once more when it becomes eligible (e.g. volume arrives).
+                    up = [{"kind": "TRIGGERED", "sid": sid} for sid in out.get("upgraded") or []] \
+                        if (self.cfg.get("entry_filters") or {}).get("scalp_retry_on_upgrade") else []
+                    for e in (out.get("new_events") or []) + up:
                         if e["kind"] != "TRIGGERED":
                             continue
                         setup = next((x for x in out.get("setups") or [] if x.get("sid") == e["sid"]), None)
                         if setup:
                             self._scalp_trade(u, setup)
+                            self._emit("scalp_attempt", self.scalp_log[-1])   # kept on disk with its reasons
         except Exception:  # noqa: BLE001  identification must never stop the engine
             import logging
             logging.getLogger("qe.scalping").exception("scalping identification failed for %s", u)
@@ -853,10 +861,32 @@ class Platform:
         if not force and last and (self.now_ms - last[0] < 30_000 or now_w - last[1] < 2.0):
             return
         self._jsaved[t.trade_id] = (self.now_ms, now_w)
+        self._save_trade(self.on_trade_update, t)
+
+    def _save_trade(self, hook, t: Trade) -> None:
+        """Save through the host hook. A failure never stops the feed: it raises one alert and the trade is retried
+        every 10 s and at the end of the session until it is on disk."""
         try:
-            self.on_trade_update(t)
+            hook(t)
         except Exception as e:  # noqa: BLE001
-            self.journal_errors = getattr(self, "journal_errors", [])[-9:] + [f"{type(e).__name__}: {e}"]
+            if t.trade_id not in self.journal_unsaved:
+                self.alert("HIGH", "JOURNAL_SAVE_FAILED", {"trade_id": t.trade_id, "error": f"{type(e).__name__}: {e}"})
+            self.journal_unsaved[t.trade_id] = f"{type(e).__name__}: {e}"
+            return
+        if self.journal_unsaved.pop(t.trade_id, None) is not None:
+            self.alert("INFO", "JOURNAL_SAVE_RECOVERED", {"trade_id": t.trade_id})
+
+    def _retry_saves(self) -> None:
+        for tid in list(self.journal_unsaved):
+            t = self.trades[tid]
+            hook = self.on_trade_closed if t.status == "CLOSED" else self.on_trade_update
+            if hook is not None:
+                self._save_trade(hook, t)
+        if self.on_journal_retry is not None:
+            try:
+                self.on_journal_retry()
+            except Exception:  # noqa: BLE001  the store keeps the reason and tries again
+                pass
 
     def manual_exit(self, trade_id: str) -> str | None:
         """Close an open paper position now, at the executable bid, as requested from the screen (Manoj, 8 Dec
@@ -919,10 +949,7 @@ class Platform:
         self.risk.on_close(t.trade_id, rec["net_pnl"], self.now_ms)
         self.publish("reconciled", t.record, "P10", None, t.record["correlation_id"])
         if self.on_trade_closed is not None:     # saved trade journal (set by the app; never stops the feed)
-            try:
-                self.on_trade_closed(t)
-            except Exception as e:  # noqa: BLE001
-                self.journal_errors = getattr(self, "journal_errors", [])[-9:] + [f"{type(e).__name__}: {e}"]
+            self._save_trade(self.on_trade_closed, t)
 
     # ---- end of session -----------------------------------------------------------
     def _ofv_call(self, fn, *a) -> None:
@@ -957,6 +984,7 @@ class Platform:
                 t.position.exit_label = "ESTIMATED_EXIT"
                 t.exit_order.closed = True
                 self._exit(t, t.position.exit_reason or "EXIT_SESSION_END")
+        self._retry_saves()
 
     # ---- read models for the API ---------------------------------------------------
     def trade_records(self) -> list[dict]:

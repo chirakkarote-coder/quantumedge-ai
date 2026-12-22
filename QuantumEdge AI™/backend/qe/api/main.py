@@ -209,6 +209,11 @@ class Runner:
         _journal_hook(platform, req.mode, req.session, label,
                       bool(load_manifest(sdir).get("modelled_spreads")) if (sdir is not None and req.mode == "replay") else False,
                       bool(load_manifest(sdir).get("simulated")) if sdir is not None else req.mode == "simulate")
+        if req.mode == "live":
+            try:     # loss limits, losing streak and cooldown carry on across an app restart (22 Dec 2026)
+                platform.risk.carry_over(journal_store.trades(), platform.session_date.isoformat())
+            except Exception:  # noqa: BLE001
+                log.exception("saved trades could not be read for the loss limits; they start from zero")
         self.platform = platform
         chain_history.reset()
         self.session_dir = sdir
@@ -2996,6 +3001,11 @@ def _journal_hook(platform: Platform, mode: str, session: str | None, label: str
             journal_store.save_trade(row, src, label, platform.session_date.isoformat(), run_key)
     platform.on_trade_closed = save
     platform.on_trade_update = save
+    platform.on_journal_retry = journal_store.retry_csvs
+    try:
+        journal_store.refresh()
+    except OSError:
+        log.exception("the saved trades could not be backed up at the start of the run")
 
     def event(kind: str, rec: dict) -> None:
         journal_store.append_event(platform.session_date.isoformat(),
@@ -3029,7 +3039,10 @@ def _open_rows(source: str) -> list[dict]:
 
 @app.get("/api/jbook/counts")
 def jbook_counts() -> dict:
-    return {"counts": _jbook().counts(), "folder": str(DATA_DIR / "journal")}
+    h = journal_store.health()
+    unsaved = dict(runner.platform.journal_unsaved) if runner.platform is not None else {}
+    return {"counts": _jbook().counts(), "folder": str(DATA_DIR / "journal"),
+            "saving": {**h, "ok": h["ok"] and not unsaved, "unsaved_trades": unsaved}}
 
 
 @app.get("/api/jbook/executive")
