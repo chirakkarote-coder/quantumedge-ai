@@ -3001,6 +3001,11 @@ def _journal_hook(platform: Platform, mode: str, session: str | None, label: str
             journal_store.save_trade(row, src, label, platform.session_date.isoformat(), run_key)
     platform.on_trade_closed = save
     platform.on_trade_update = save
+    platform.on_journal_retry = journal_store.retry_csvs
+    try:
+        journal_store.refresh()
+    except OSError:
+        log.exception("the saved trades could not be backed up at the start of the run")
 
     def event(kind: str, rec: dict) -> None:
         journal_store.append_event(platform.session_date.isoformat(),
@@ -3034,7 +3039,10 @@ def _open_rows(source: str) -> list[dict]:
 
 @app.get("/api/jbook/counts")
 def jbook_counts() -> dict:
-    return {"counts": _jbook().counts(), "folder": str(DATA_DIR / "journal")}
+    h = journal_store.health()
+    unsaved = dict(runner.platform.journal_unsaved) if runner.platform is not None else {}
+    return {"counts": _jbook().counts(), "folder": str(DATA_DIR / "journal"),
+            "saving": {**h, "ok": h["ok"] and not unsaved, "unsaved_trades": unsaved}}
 
 
 @app.get("/api/jbook/executive")

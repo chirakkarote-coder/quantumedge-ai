@@ -35,8 +35,13 @@ def reconcile(cfg: Config, trade_id: str, ledger: FillLedger, legs: list[dict[st
         realised_q = min(eq, xq)
         leg_gross = sign * ((avg_out or 0) - (avg_in or 0)) * realised_q if realised_q else 0.0
         gross += leg_gross
-        for f in lf:
-            costs = costs + order_cost(cfg, f["side"], f["price"], f["qty"])
+        # Brokerage is per order: an order filled in several slices pays it once (22 Dec 2026).
+        by_order: dict[Any, list[dict[str, Any]]] = {}
+        for i, f in enumerate(lf):
+            by_order.setdefault((f.get("order_id") or i, f["side"]), []).append(f)
+        for (_, side), fs in by_order.items():
+            q = sum(f["qty"] for f in fs)
+            costs = costs + order_cost(cfg, side, sum(f["price"] * f["qty"] for f in fs) / q if q else 0.0, q)
         per_leg.append({"instrument_id": iid, "side": leg["side"], "entry_qty": eq, "exit_qty": xq,
                         "open_qty": open_q.get(iid, 0), "avg_entry": avg_in, "avg_exit": avg_out,
                         "gross_pnl": round(leg_gross, 2)})
@@ -48,7 +53,7 @@ def reconcile(cfg: Config, trade_id: str, ledger: FillLedger, legs: list[dict[st
     else:
         status = "CLOSED"
     return {"trade_id": trade_id, "status": status, "legs": per_leg, "gross_pnl": round(gross, 2),
-            "costs": costs.to_dict(), "net_pnl": round(gross - costs.total, 2) if not any_open else None,
+            "costs": {**costs.to_dict(), "brokerage_basis": "ORDER"}, "net_pnl": round(gross - costs.total, 2) if not any_open else None,
             "invariant_ok": all(l["entry_qty"] - l["exit_qty"] == l["open_qty"] for l in per_leg),
             "n_fills": len(fills)}
 
