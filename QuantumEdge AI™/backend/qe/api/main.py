@@ -179,9 +179,9 @@ class Runner:
         elif req.mode == "live":
             # Follow the session the DhanHQ recorder is writing right now (real time).
             from ..p01_acquisition.live_source import follow_session, is_recording, latest_recording
-            sdir = (DATA_DIR / "sessions" / req.session) if req.session else latest_recording(DATA_DIR)
-            if sdir is None or not sdir.is_dir() or not is_recording(sdir):
-                raise HTTPException(409, f"No recording in progress in {DATA_DIR / 'sessions'}. "
+            sdir = (DATA_DIR / "sessions" / req.session) if req.session else latest_recording(DATA_DIR, _today())
+            if sdir is None or not sdir.is_dir() or not sdir.name.startswith(_today()) or not is_recording(sdir):
+                raise HTTPException(409, f"No recording of today in progress in {DATA_DIR / 'sessions'}. "
                                          "Start run.bat option 2 (LIVE) first (it needs DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env).")
             if not (sdir / "universe.json").exists():
                 raise HTTPException(409, "The recorder has not written universe.json yet; try again in a few seconds.")
@@ -2664,7 +2664,7 @@ def _follow_live() -> str | None:
 
 def _latest_recording(d: Path) -> Path | None:
     from ..p01_acquisition.live_source import latest_recording
-    return latest_recording(d)
+    return latest_recording(d, _today())
 
 
 live_supervisor = LiveSupervisor(APP_ROOT, DATA_DIR, ENV_FILE, lambda: runner.info, _follow_live, _latest_recording)
