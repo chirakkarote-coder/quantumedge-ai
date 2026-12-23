@@ -131,7 +131,10 @@ class MasterError(RuntimeError):
     """The instrument master could not be downloaded, or the file is incomplete."""
 
 
-def master_problem(text: str) -> str | None:
+MIN_MASTER_LINES = 100_000   # the full DhanHQ list has ~223,000 lines (Dec 2026); 14 Dec had 108k, 23 Dec ~8.6 MB
+
+
+def master_problem(text: str, min_lines: int = 0) -> str | None:
     """Why this master CSV text cannot be used, or None when it looks complete.
 
     14 Dec 2026: the day's file stopped downloading half way (18 of 38 MB, cut mid-line, every NSE
@@ -141,6 +144,10 @@ def master_problem(text: str) -> str | None:
         return "the file is empty"
     if not text.endswith("\n"):
         return "the file ends in the middle of a line (the download was cut off)"
+    if min_lines:
+        n = text.count("\n")
+        if n < min_lines:
+            return f"it has only {n:,} lines; the full list has over {min_lines:,} (the download was cut off)"
     unds = {i.underlying for i in parse_master(text) if i.kind in ("CE", "PE")}
     missing = sorted(set(UNDERLYINGS) - unds)
     if missing:
@@ -148,7 +155,8 @@ def master_problem(text: str) -> str | None:
     return None
 
 
-def download_master(dest: Path, url: str = MASTER_URL_DETAILED, timeout: float = 60) -> Path:
+def download_master(dest: Path, url: str = MASTER_URL_DETAILED, timeout: float = 60,
+                    min_lines: int = MIN_MASTER_LINES) -> Path:
     """Download to ``<dest>.part`` and move it into place only when it is complete and usable, so a
     cut-off download never leaves a broken file under the day's name. Raises MasterError otherwise."""
     import httpx
@@ -166,7 +174,7 @@ def download_master(dest: Path, url: str = MASTER_URL_DETAILED, timeout: float =
                     got += len(chunk)
         if expected and r.headers.get("content-encoding") in (None, "", "identity") and got != int(expected):
             raise MasterError(f"download incomplete: {got} of {expected} bytes")
-        why = master_problem(tmp.read_text(encoding="utf-8", errors="replace"))
+        why = master_problem(tmp.read_text(encoding="utf-8", errors="replace"), min_lines)
         if why:
             raise MasterError(f"downloaded instrument master is not usable: {why}")
         tmp.replace(dest)
@@ -180,7 +188,7 @@ def download_master(dest: Path, url: str = MASTER_URL_DETAILED, timeout: float =
 
 
 def load_master(dest: Path, *, download=download_master, attempts: int = 3, waits=(5, 20), sleep=None,
-                log=print) -> list[Instrument]:
+                log=print, min_lines: int = MIN_MASTER_LINES) -> list[Instrument]:
     """The day's NIFTY/BANKNIFTY contracts, downloading the master when the file is missing or unusable.
 
     A file already there that is incomplete is renamed to ``<name>.bad`` (kept for checking) and
@@ -190,7 +198,7 @@ def load_master(dest: Path, *, download=download_master, attempts: int = 3, wait
     sleep = sleep or time.sleep
     if dest.exists():
         text = dest.read_text(encoding="utf-8", errors="replace")
-        why = master_problem(text)
+        why = master_problem(text, min_lines)
         if why is None:
             return parse_master(text)
         bad = dest.with_name(dest.name + ".bad")

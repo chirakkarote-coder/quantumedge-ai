@@ -27,6 +27,9 @@ MAX_PER_REQUEST = 1000
 MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master-detailed.csv"   # DhanHQ's public instrument list
 
 
+MIN_MASTER_LINES = 100_000   # the full list has ~223,000 lines; cut-off downloads on 14 and 23 Dec 2026 had far fewer
+
+
 def _download_master(dest: Path) -> Path:
     import httpx
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -42,7 +45,8 @@ def _download_master(dest: Path) -> Path:
         size = f.tell()
         f.seek(max(0, size - 1))
         ends_ok = f.read(1) == b"\n"
-    if not ends_ok or b",OPTIDX," not in tmp.read_bytes():
+    data = tmp.read_bytes()
+    if not ends_ok or b",OPTIDX," not in data or data.count(b"\n") < MIN_MASTER_LINES:
         tmp.unlink(missing_ok=True)
         raise ValueError(f"the instrument list download was incomplete ({size / 1e6:.1f} MB)")
     tmp.replace(dest)

@@ -21,6 +21,17 @@ def test_master_problem():
     assert "middle of a line" in master_problem(CUT)
     assert "no BANKNIFTY" in master_problem(GOOD.splitlines(True)[0] + GOOD.splitlines(True)[1])
     assert master_problem("") == "the file is empty"
+    # 23 Dec 2026: a cut that happens to end on a full line is caught by the size check
+    assert "only 3 lines" in master_problem(GOOD, min_lines=100_000)
+
+
+def test_existing_short_file_is_replaced(tmp_path):
+    dest = tmp_path / "m.csv"
+    dest.write_text(GOOD)                      # complete-looking, but far too short
+    with pytest.raises(MasterError):            # every fresh copy is short too, so it gives up
+        load_master(dest, download=lambda d: (_ for _ in ()).throw(MasterError("short")),
+                    sleep=lambda s: None, log=lambda m: None, min_lines=10)
+    assert (tmp_path / "m.csv.bad").exists()
 
 
 def _writer(texts):
@@ -41,7 +52,7 @@ def test_broken_file_is_set_aside_and_downloaded_again(tmp_path):
     dest = tmp_path / "instruments_2026-12-14.csv"
     dest.write_text(CUT)
     dl, calls = _writer([GOOD])
-    insts = load_master(dest, download=dl, sleep=lambda s: None, log=lambda m: None)
+    insts = load_master(dest, download=dl, sleep=lambda s: None, log=lambda m: None, min_lines=0)
     assert {i.underlying for i in insts} == {"NIFTY", "BANKNIFTY"}
     assert len(calls) == 1
     assert (tmp_path / "instruments_2026-12-14.csv.bad").read_text() == CUT
@@ -51,7 +62,7 @@ def test_good_file_is_reused_without_download(tmp_path):
     dest = tmp_path / "m.csv"
     dest.write_text(GOOD)
     dl, calls = _writer([GOOD])
-    assert len(load_master(dest, download=dl, log=lambda m: None)) == 2
+    assert len(load_master(dest, download=dl, log=lambda m: None, min_lines=0)) == 2
     assert calls == []
 
 
@@ -59,7 +70,7 @@ def test_retries_then_succeeds(tmp_path):
     dest = tmp_path / "m.csv"
     waits = []
     dl, calls = _writer([None, None, GOOD])
-    assert len(load_master(dest, download=dl, sleep=waits.append, log=lambda m: None)) == 2
+    assert len(load_master(dest, download=dl, sleep=waits.append, log=lambda m: None, min_lines=0)) == 2
     assert len(calls) == 3 and waits == [5, 20]
 
 
@@ -87,5 +98,7 @@ def test_download_master_keeps_no_partial_file(tmp_path, monkeypatch):
     assert not dest.exists() and not (tmp_path / "m.csv.part").exists()
 
     _serve(monkeypatch, GOOD)
-    instruments.download_master(dest)
+    with pytest.raises(MasterError, match="only 3 lines"):
+        instruments.download_master(dest)          # complete but far shorter than the real list
+    instruments.download_master(dest, min_lines=0)
     assert dest.read_text() == GOOD
