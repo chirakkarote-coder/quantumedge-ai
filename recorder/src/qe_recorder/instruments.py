@@ -127,16 +127,98 @@ def parse_master(text: str) -> list[Instrument]:
     return out
 
 
-def download_master(dest: Path, url: str = MASTER_URL_DETAILED, timeout: float = 60) -> Path:
+class MasterError(RuntimeError):
+    """The instrument master could not be downloaded, or the file is incomplete."""
+
+
+MIN_MASTER_LINES = 100_000   # the full DhanHQ list has ~223,000 lines (Dec 2026); 14 Dec had 108k, 23 Dec ~8.6 MB
+
+
+def master_problem(text: str, min_lines: int = 0) -> str | None:
+    """Why this master CSV text cannot be used, or None when it looks complete.
+
+    14 Dec 2026: the day's file stopped downloading half way (18 of 38 MB, cut mid-line, every NSE
+    index option missing). The recorder kept re-reading it and quit with "parsed to zero contracts",
+    so there was no live data and no paper trades all day."""
+    if not text.strip():
+        return "the file is empty"
+    if not text.endswith("\n"):
+        return "the file ends in the middle of a line (the download was cut off)"
+    if min_lines:
+        n = text.count("\n")
+        if n < min_lines:
+            return f"it has only {n:,} lines; the full list has over {min_lines:,} (the download was cut off)"
+    unds = {i.underlying for i in parse_master(text) if i.kind in ("CE", "PE")}
+    missing = sorted(set(UNDERLYINGS) - unds)
+    if missing:
+        return f"it has no {' or '.join(missing)} options"
+    return None
+
+
+def download_master(dest: Path, url: str = MASTER_URL_DETAILED, timeout: float = 60,
+                    min_lines: int = MIN_MASTER_LINES) -> Path:
+    """Download to ``<dest>.part`` and move it into place only when it is complete and usable, so a
+    cut-off download never leaves a broken file under the day's name. Raises MasterError otherwise."""
     import httpx
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with httpx.stream("GET", url, timeout=timeout, follow_redirects=True) as r:
-        r.raise_for_status()
-        with open(dest, "wb") as f:
-            for chunk in r.iter_bytes():
-                f.write(chunk)
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        with httpx.stream("GET", url, timeout=timeout, follow_redirects=True) as r:
+            r.raise_for_status()
+            expected = r.headers.get("content-length")
+            got = 0
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_bytes():
+                    f.write(chunk)
+                    got += len(chunk)
+        if expected and r.headers.get("content-encoding") in (None, "", "identity") and got != int(expected):
+            raise MasterError(f"download incomplete: {got} of {expected} bytes")
+        why = master_problem(tmp.read_text(encoding="utf-8", errors="replace"), min_lines)
+        if why:
+            raise MasterError(f"downloaded instrument master is not usable: {why}")
+        tmp.replace(dest)
+    except MasterError:
+        tmp.unlink(missing_ok=True)
+        raise
+    except Exception as e:  # network errors, HTTP errors
+        tmp.unlink(missing_ok=True)
+        raise MasterError(f"download failed: {type(e).__name__}: {e}"[:300]) from e
     return dest
+
+
+def load_master(dest: Path, *, download=download_master, attempts: int = 3, waits=(5, 20), sleep=None,
+                log=print, min_lines: int = MIN_MASTER_LINES) -> list[Instrument]:
+    """The day's NIFTY/BANKNIFTY contracts, downloading the master when the file is missing or unusable.
+
+    A file already there that is incomplete is renamed to ``<name>.bad`` (kept for checking) and
+    downloaded again, up to ``attempts`` times. Raises MasterError when no usable file can be had."""
+    import time
+
+    sleep = sleep or time.sleep
+    if dest.exists():
+        text = dest.read_text(encoding="utf-8", errors="replace")
+        why = master_problem(text, min_lines)
+        if why is None:
+            return parse_master(text)
+        bad = dest.with_name(dest.name + ".bad")
+        log(f"Today's instrument master {dest.name} is not usable ({why}); downloading it again.")
+        dest.replace(bad)
+    err: Exception | None = None
+    for n in range(attempts):
+        if n:
+            sleep(waits[min(n - 1, len(waits) - 1)])
+        try:
+            log("Downloading today's instrument master ..." + (f" (try {n + 1} of {attempts})" if n else ""))
+            download(dest)
+            return parse_master(dest.read_text(encoding="utf-8", errors="replace"))
+        except MasterError as e:
+            err = e
+            log(f"Instrument master: {e}")
+    raise MasterError(f"Could not get a complete DhanHQ instrument master after {attempts} tries ({err}). "
+                      "Without it the recorder cannot find the NIFTY/BANKNIFTY options, so there is no live data "
+                      "and no paper trading. Check the internet connection, then press Start recorder.")
+
 
 
 def strike_step(strikes: list[float]) -> float:
