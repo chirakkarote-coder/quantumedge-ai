@@ -97,6 +97,9 @@ strategy:
   spread_width_strikes: {NIFTY: 2, BANKNIFTY: 8}
   max_move_multiple: 1.2
   min_expected_hold_min: 3
+  # 22 Dec 2026 (OFF until Manoj approves): WAIT_FOR_CONFIRMATION signals become trades when a 5-minute close within
+  # 10 minutes is beyond the signal's level and every gate passes again. Off: a waiting signal never trades.
+  confirm_waits: false
   weights:
     regime_suitability: 15
     forecast_alignment: 15
@@ -165,6 +168,9 @@ entry_filters:
   # Skip a trade whose round-trip charges at the approved size exceed this % of the money at risk; 0 = off.
   # (9 Dec live: 13-83% of risk on 1-lot trades vs 2-4% on 8 Dec.) Reason RSK_COSTS_VS_RISK.
   max_cost_to_risk_pct: 15       # Manoj switched it on, 9 Dec 2026 (18:14 IST); 0 = off
+  # 22 Dec 2026 (OFF until Manoj approves): a scalp trigger is tried only on its first bar. When on, one that was
+  # not yet eligible on that bar is tried once more if it becomes eligible while still triggered.
+  scalp_retry_on_upgrade: false
 
 execution:
   fill_model_version: fill-1.0.0

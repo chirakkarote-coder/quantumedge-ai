@@ -4,8 +4,10 @@ import { fmt, inr } from "./api";
 /* Small dependency-free SVG charts (light and dark via CSS variables). */
 
 export type Pt = { x: number; y: number | null | undefined };
-export type Series = { name: string; color: string; points: Pt[]; dash?: boolean; width?: number; fillZero?: boolean; step?: boolean; bandTo?: string; bandColor?: string };
-export type RefLine = { x?: number; y?: number; label: string; color?: string; dash?: boolean };
+export type Series = { name: string; color: string; points: Pt[]; dash?: boolean; width?: number; fillZero?: boolean; step?: boolean; bandTo?: string; bandColor?: string; /** only stretches the axes */ hidden?: boolean };
+/** A labelled point. small: number inside the marker; below: label under it; end: label ends at the point. */
+export type Dot = { x: number; y: number; label?: string; color: string; title?: string; small?: boolean; below?: boolean; end?: boolean };
+export type RefLine = { x?: number; y?: number; label: string; color?: string; dash?: boolean; /** label left of the line */ left?: boolean };
 
 /* ---------- intraday chart window: market open to close (default) or 09:00 to 16:00 ---------- */
 export type ChartWindow = "session" | "extended";
@@ -36,6 +38,14 @@ function oneDay(x0: number, x1: number): boolean {
 function timeTicks(lo: number, hi: number, n: number): number[] {
   const mins = (hi - lo) / 60_000 / Math.max(1, n);
   const step = ([15, 30, 60, 120].find((m) => m >= mins) ?? 120) * 60_000;
+  const out = [];
+  for (let v = Math.ceil((lo + IST_MS) / step) * step - IST_MS; v <= hi; v += step) out.push(v);
+  return out;
+}
+
+/** Round clock times for a chart shorter than a session (one trade). */
+function shortTimeTicks(lo: number, hi: number, n: number): number[] {
+  const step = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200].map((s) => s * 1000).find((s) => s >= (hi - lo) / Math.max(1, n)) ?? 7200_000;
   const out = [];
   for (let v = Math.ceil((lo + IST_MS) / step) * step - IST_MS; v <= hi; v += step) out.push(v);
   return out;
@@ -90,8 +100,8 @@ function ticks(lo: number, hi: number, n = 5): number[] {
   return out;
 }
 
-export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt = (v) => fmt(v, 0), refs = [], zero = false, yLabel, xLabel, aria, fullDay = true }: {
-  series: Series[]; height?: number; xFmt?: (v: number) => string; yFmt?: (v: number) => string; refs?: RefLine[]; zero?: boolean; yLabel?: string; xLabel?: string; aria?: string;
+export function LineChart({ series: given, dots = [], height = 220, xFmt = (v) => fmt(v, 0), yFmt = (v) => fmt(v, 0), refs = [], zero = false, yLabel, xLabel, aria, fullDay = true }: {
+  series: Series[]; dots?: Dot[]; height?: number; xFmt?: (v: number) => string; yFmt?: (v: number) => string; refs?: RefLine[]; zero?: boolean; yLabel?: string; xLabel?: string; aria?: string;
   /** For intraday time series: span the chart window (market open to close, or 09:00 to 16:00). */
   fullDay?: boolean;
 }) {
@@ -100,8 +110,9 @@ export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt 
   const svg = useRef<SVGSVGElement>(null);
   const [box, W] = useWidth();
   const H = height, L = 58, R = 12, T = 12, B = 26;
-  const all = series.flatMap((s) => s.points.filter((p) => p.y != null && isFinite(p.y as number)));
-  const xs = useMemo(() => Array.from(new Set(series.flatMap((s) => s.points.map((p) => p.x)))).sort((a, b) => a - b), [series]);
+  const series = given.filter((s) => !s.hidden);
+  const all = given.flatMap((s) => s.points.filter((p) => p.y != null && isFinite(p.y as number)));
+  const xs = useMemo(() => Array.from(new Set(series.flatMap((s) => s.points.map((p) => p.x)))).sort((a, b) => a - b), [given]);
   if (all.length < 2) return <div ref={box}><p className="empty">Not enough data to draw yet.</p></div>;
   let x0 = Math.min(...all.map((p) => p.x)), x1 = Math.max(...all.map((p) => p.x));
   let y0 = Math.min(...all.map((p) => p.y as number)), y1 = Math.max(...all.map((p) => p.y as number));
@@ -135,7 +146,7 @@ export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt 
         {ticks(y0, y1).map((v) => (
           <g key={`y${v}`}><line x1={L} x2={W - R} y1={sy(v)} y2={sy(v)} className="grid" /><text x={L - 6} y={sy(v) + 4} className="tk" textAnchor="end">{yFmt(v)}</text></g>
         ))}
-        {(timeAxis ? timeTicks(x0, x1, Math.max(2, Math.floor(W / 70))) : ticks(x0, x1, Math.max(2, Math.floor(W / 110)))).map((v) => <text key={`x${v}`} x={sx(v)} y={H - 8} className="tk" textAnchor="middle">{xFmt(v)}</text>)}
+        {(timeAxis ? timeTicks(x0, x1, Math.max(2, Math.floor(W / 70))) : oneDay(x0, x1) ? shortTimeTicks(x0, x1, Math.max(2, Math.floor(W / 90))) : ticks(x0, x1, Math.max(2, Math.floor(W / 110)))).map((v) => <text key={`x${v}`} x={sx(v)} y={H - 8} className="tk" textAnchor="middle">{xFmt(v)}</text>)}
         {zero && y0 < 0 && y1 > 0 && <line x1={L} x2={W - R} y1={sy(0)} y2={sy(0)} className="zero" />}
         {series.filter((s) => s.bandTo).map((s) => {
           const o = series.find((x) => x.name === s.bandTo);
@@ -162,11 +173,20 @@ export function LineChart({ series, height = 220, xFmt = (v) => fmt(v, 0), yFmt 
           );
         })}
         {refs.map((r, i) => r.x != null ? (
-          <g key={`r${i}`}><line x1={sx(r.x)} x2={sx(r.x)} y1={T} y2={H - B} stroke={r.color ?? "var(--muted)"} strokeDasharray={r.dash === false ? undefined : "4 3"} /><text x={sx(r.x) + 3} y={T + 10 + (i % 3) * 11} className="rl" fill={r.color ?? "var(--muted)"}>{r.label}</text></g>
+          <g key={`r${i}`}><line x1={sx(r.x)} x2={sx(r.x)} y1={T} y2={H - B} stroke={r.color ?? "var(--muted)"} strokeDasharray={r.dash === false ? undefined : "4 3"} /><text x={sx(r.x) + (r.left || sx(r.x) + r.label.length * 6 > W ? -3 : 3)} y={T + 10 + (i % 3) * 11} className="rl" textAnchor={r.left || sx(r.x) + r.label.length * 6 > W ? "end" : undefined} fill={r.color ?? "var(--muted)"}>{r.label}</text></g>
         ) : r.y != null ? (
           <g key={`r${i}`}><line x1={L} x2={W - R} y1={sy(r.y)} y2={sy(r.y)} stroke={r.color ?? "var(--muted)"} strokeDasharray={r.dash === false ? undefined : "4 3"} /><text x={W - R - 3} y={sy(r.y) - 3} className="rl" textAnchor="end" fill={r.color ?? "var(--muted)"}>{r.label}</text></g>
         ) : null)}
         {series.map((s) => <path key={s.name} d={path(s)} fill="none" stroke={s.color} strokeWidth={s.width ?? 2} strokeDasharray={s.dash ? "5 4" : undefined} strokeLinejoin="round" />)}
+        {dots.map((d, i) => (
+          <g key={`d${i}`}>
+            {d.title && <title>{d.title}</title>}
+            <circle cx={sx(d.x)} cy={sy(d.y)} r={d.small ? 7 : 5} fill={d.color} className="dot" />
+            {d.label && (d.small
+              ? <text x={sx(d.x)} y={sy(d.y) + 3.5} className="dn" textAnchor="middle">{d.label}</text>
+              : <text x={sx(d.x)} y={sy(d.y) + (d.below ? 19 : -10)} className="dl" textAnchor={d.end || sx(d.x) > W - 120 ? "end" : sx(d.x) < L + 60 ? "start" : "middle"}>{d.label}</text>)}
+          </g>
+        ))}
         {hover != null && <line x1={sx(hover)} x2={sx(hover)} y1={T} y2={H - B} className="cross" />}
         {hv.map(({ s, p }) => <circle key={s.name} cx={sx(p!.x)} cy={sy(p!.y as number)} r={3.5} fill={s.color} />)}
         {yLabel && <text x={4} y={T + 2} className="tk" dominantBaseline="hanging">{yLabel}</text>}

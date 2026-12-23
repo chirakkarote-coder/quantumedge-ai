@@ -89,7 +89,13 @@ def trade_row(p: Any, t: Any, rat: dict[str, list[dict]]) -> dict[str, Any] | No
         "entry_slippage": slip, "exit_delay_s": exit_delay,
         "entry_delay_s": round((entry_ms - snap["ts_ms"]) / 1000, 1) if snap.get("ts_ms") and entry_ms else None,
         "ratchet_steps": steps,
-        "marks": [{"t": m["t"], "value": m["value"], "stop": round(m["stop"], 2), "target": m.get("target")} for m in pos.marks],
+        "marks": [{"t": m["t"], "value": m["value"], "stop": round(m["stop"], 2), "target": m.get("target"),
+                   "pnl": m.get("pnl"), "spot": m.get("spot"), "quote_age_ms": m.get("quote_age_ms")} for m in pos.marks],
+        # 22 Dec 2026: the plan and the rules the trade was managed by, so it can be re-checked later
+        "scalp_setup": rec.get("scalp_setup"), "economics": getattr(c, "economics", None), "design": getattr(c, "design", None),
+        "exit_rules": {"invalidation_level": pos.invalidation_level, "max_hold_min": pos.max_hold_min,
+                       "ratchet": dict(p.cfg.ratchet)},
+        "risk_decision": t.risk, "config_hash": p.cfg.hash,
         "score": getattr(c, "score", None),
         "entry_snapshot": snap or None,
         # 9 Dec 2026 (Trading rework): the execution evidence is saved with the trade, so Orders & Fills and
