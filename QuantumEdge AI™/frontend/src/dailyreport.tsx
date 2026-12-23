@@ -3,6 +3,7 @@
  * behaviour, warning tags and every trade. Built from the saved trades only (rule-based, nothing estimated). */
 import React, { useState } from "react";
 import { fmt, inr, usePoll } from "./api";
+import { TradeChartsCard } from "./tradecharts";
 import { Badge, Card, Empty, Table } from "./ui";
 
 const pct = (v: any) => (v == null ? "—" : `${fmt(100 * v, 0)}%`);
@@ -95,6 +96,8 @@ export function DailyReport({ src, onOpen }: { src: string; onOpen?: (id: string
             { k: "l", label: "In losers", num: true }, { k: "w", label: "In winners", num: true }, { k: "text", label: "Meaning" },
           ]} rows={tagRows} />
         </Card>}
+        <TradeChartsCard title="Trade charts this day · ratchet, P&L and payoff"
+          trades={(rep.trades || []).map((t: any) => ({ trade_id: t.id.trade_id, label: `${t.timing.entry ?? "—"} ${t.id.underlying} ${t.id.strategy_id}`, pnl: t.outcome.net_pnl, status: t.id.status }))} />
         <Card title="Every trade this day">
           <Table dense cols={[
             { k: "e", label: "In → out", r: (t) => `${t.timing.entry ?? "—"} → ${t.timing.exit ?? "—"}` },

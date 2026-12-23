@@ -3,6 +3,7 @@
  * <data>/journal/review360.csv. Display only: nothing here changes a trading decision. */
 import React, { useState } from "react";
 import { fmt, inr, usePoll } from "./api";
+import { TradeChartsById } from "./tradecharts";
 import { Badge, Card, Empty, Table } from "./ui";
 
 const SECTIONS: [string, string][] = [
@@ -115,7 +116,7 @@ export function Review360({ src, onOpen }: { src: string; onOpen?: (id: string) 
           </span> },
         ]} rows={trades} />
       </Card>
-      {cur && <Card title={`360° — ${cur.id.underlying} ${cur.id.strategy_id} ${cur.id.strategy_name ?? ""} · ${cur.id.day} ${cur.timing.entry ?? ""}`}><Detail t={cur} tags={tags} /></Card>}
+      {cur && <Card title={`360° — ${cur.id.underlying} ${cur.id.strategy_id} ${cur.id.strategy_name ?? ""} · ${cur.id.day} ${cur.timing.entry ?? ""}`}><TradeChartsById key={cur.id.trade_id} id={cur.id.trade_id} /><Detail t={cur} tags={tags} /></Card>}
     </div>
   );
 }

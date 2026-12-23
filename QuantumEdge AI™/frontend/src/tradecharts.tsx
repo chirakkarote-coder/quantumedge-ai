@@ -1,10 +1,10 @@
 /* Charts of one paper trade (Manoj, 22 Dec 2026): ratchet entry/exit, P&L over time, and payoff.
  * Everything comes from the saved trade: its 10-second marks, fills, ratchet steps and entry snapshot. Missing data is
  * said, never filled in. Paper only. */
-import React from "react";
-import { fmt, inr } from "./api";
+import React, { useState } from "react";
+import { fmt, inr, usePoll } from "./api";
 import { Dot, LineChart, RefLine, Series, timeFmtS } from "./charts";
-import { Empty } from "./ui";
+import { Badge, Card, Empty } from "./ui";
 
 const REASON: Record<string, string> = {
   EXIT_HARD_STOP: "Initial stop hit", EXIT_RATCHET_STOP: "Ratchet stop hit", EXIT_TARGET: "Target reached",
@@ -134,15 +134,49 @@ export function TradePayoffChart({ tr, height = 260 }: { tr: any; height?: numbe
   );
 }
 
-/** The three charts together: used in Trade Review and Trade Charts. */
-export function TradeCharts({ tr }: { tr: any }) {
+export type ChartKind = "ratchet" | "pnl" | "payoff";
+const ALL: ChartKind[] = ["ratchet", "pnl", "payoff"];
+
+/** The charts of one trade. All three by default; a Trading sub-tab shows the ones that answer its own question. */
+export function TradeCharts({ tr, show = ALL }: { tr: any; show?: ChartKind[] }) {
+  const part: Record<ChartKind, React.ReactNode> = {
+    ratchet: <section key="r"><h4>Ratchet entry and exit</h4><RatchetChart tr={tr} height={show.length === 2 ? 260 : 320} /></section>,
+    pnl: <section key="p"><h4>P&L during the trade</h4><TradePnlChart tr={tr} /></section>,
+    payoff: <section key="o"><h4>Payoff</h4><TradePayoffChart tr={tr} /></section>,
+  };
+  if (show.length === 1) return <div className="tc">{part[show[0]]}</div>;
+  if (show.length === 2) return <div className="tc grid two tight">{show.map((k) => part[k])}</div>;
+  return <div className="tc">{part.ratchet}<div className="grid two tight">{part.pnl}{part.payoff}</div></div>;
+}
+
+/** Loads one trade (saved, or of the running session) and draws its charts. */
+export function TradeChartsById({ id, show }: { id: string; show?: ChartKind[] }) {
+  const { data: t, error } = usePoll<any>(`/api/jbook/trade/${id}`, 10000);
+  if (!t || t.trade_id !== id) return <Empty>{error ? `Charts unavailable: ${error}` : "Loading…"}</Empty>;
+  return <TradeCharts tr={t} show={show} />;
+}
+
+export type TradePick = { trade_id: string; label: string; pnl?: number | null; status?: string };
+
+/** Card used in the Trading sub-tabs: pick one of the trades on the page and see its charts there. */
+export function TradeChartsCard({ title, trades, show, sel, onSel, empty = "No paper trades on this day." }: {
+  title: string; trades: TradePick[]; show?: ChartKind[]; sel?: string | null; onSel?: (id: string) => void; empty?: string;
+}) {
+  const [own, setOwn] = useState<string | null>(null);
+  const want = sel ?? own;
+  const cur = trades.find((x) => x.trade_id === want) ?? trades[0];
+  const pick = (id: string) => { setOwn(id); onSel?.(id); };
   return (
-    <div className="tc">
-      <section><h4>Ratchet entry and exit</h4><RatchetChart tr={tr} /></section>
-      <div className="grid two tight">
-        <section><h4>P&L during the trade</h4><TradePnlChart tr={tr} /></section>
-        <section><h4>Payoff</h4><TradePayoffChart tr={tr} /></section>
-      </div>
-    </div>
+    <Card title={title} right={<Badge kind="warn">PAPER ONLY</Badge>}>
+      {!cur ? <Empty>{empty}</Empty> : <>
+        <div className="tc-pick" role="group" aria-label="Trade shown">
+          {trades.map((x) => (
+            <button key={x.trade_id} className={x.trade_id === cur.trade_id ? "on" : ""} aria-pressed={x.trade_id === cur.trade_id} onClick={() => pick(x.trade_id)}>
+              {x.label} <b className={x.pnl == null ? "muted" : x.pnl >= 0 ? "pos" : "neg"}>{x.pnl == null ? x.status ?? "" : inr(x.pnl)}</b>
+            </button>))}
+        </div>
+        <TradeChartsById key={cur.trade_id} id={cur.trade_id} show={show} />
+      </>}
+    </Card>
   );
 }
