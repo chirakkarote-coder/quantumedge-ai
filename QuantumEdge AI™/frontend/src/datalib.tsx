@@ -321,10 +321,10 @@ export function LiveStrip() {
   const open = ["OPEN", "PRE-OPEN"].includes(s?.market?.state);
   if (!s || s.state === "LIVE" || s.state === "MARKET CLOSED" || (s.state === "DISABLED" && !open)) return null;
   const act = async (path: string) => { try { await post(path, {}); setMsg(null); reload(); } catch (e) { setMsg(errText(e)); } };
-  const kind = ["STARTING", "WAITING"].includes(s.state) ? "info" : "warn";
+  const kind = ["STARTING", "WAITING"].includes(s.state) ? "info" : s.state === "FAILED" && open ? "bad" : "warn";
   return (
-    <div className={`livestrip ${kind}`} role="status">
-      <b>Live DhanHQ data: {s.state}</b> · {s.reason}
+    <div className={`livestrip ${kind}`} role={kind === "bad" ? "alert" : "status"}>
+      <b>Live DhanHQ data: {s.state}</b>{kind === "bad" && <b> · NO LIVE DATA, SO NO PAPER TRADES TODAY until this is fixed</b>} · {s.reason}
       {s.install_notes?.length > 0 && <span className="small"> · New build: {s.install_notes.join("; ")}</span>}
       {s.state === "RECORDING" && <button className="chip" onClick={() => act("/api/live/follow")}>Follow live</button>}
       {(s.state === "FAILED" || s.state === "ERROR" || (s.state === "WAITING" && !s.recorder_running)) && s.token && <button className="chip" onClick={() => act("/api/live/recorder/start")}>Start recorder</button>}
@@ -338,7 +338,7 @@ export function LiveCard() {
   const [msg, setMsg] = useState<string | null>(null);
   const act = async (path: string) => { try { await post(path, {}); setMsg(null); reload(); } catch (e) { setMsg(errText(e)); } };
   return (
-    <Card title="Live DhanHQ data" right={s ? <Badge kind={s.state === "LIVE" ? "ok" : ["STARTING", "WAITING"].includes(s.state) ? "info" : s.state === "MARKET CLOSED" ? "muted" : "warn"}>{s.state}</Badge> : null}>
+    <Card title="Live DhanHQ data" right={s ? <Badge kind={s.state === "LIVE" ? "ok" : ["STARTING", "WAITING"].includes(s.state) ? "info" : s.state === "MARKET CLOSED" ? "muted" : s.state === "FAILED" ? "bad" : "warn"}>{s.state}</Badge> : null}>
       {!s ? <Empty>Loading…</Empty> : <>
         <p className="small">{s.reason}</p>
         <div className="tiles four">
@@ -365,7 +365,7 @@ export function LiveCard() {
 export function DataFreshness() {
   const { data: f } = usePoll<any>("/api/freshness", 5000);
   if (!f) return <Card title="Data freshness"><Empty>Loading…</Empty></Card>;
-  const kind = (s: string) => s === "OK" ? "ok" : s === "CATCHING UP" ? "info" : s === "OFF" ? "muted" : "warn";
+  const kind = (s: string) => s === "OK" ? "ok" : s === "CATCHING UP" || s === "LAST AVAILABLE" ? "info" : s === "OFF" ? "muted" : "warn";
   const ago = (s: number | null) => s == null ? "—" : s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
   return (
     <Card title="Data freshness" right={<Badge kind={kind(f.overall)}>{f.overall}</Badge>}>

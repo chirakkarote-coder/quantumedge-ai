@@ -37,7 +37,7 @@ def test_replay_day_is_point_in_time():
     assert r["model_ok"] and r["train_days"] == 20
     val = [x for x in r["records"] if x["status"] == "VALIDATED"]
     assert val and all(x["created_ms"] < x["target_ms"] for x in val)
-    assert {x["engine"] for x in r["records"]} == {"1M", "5M", "15M"}
+    assert {x["engine"] for x in r["records"]} == {"1M", "3M", "5M", "15M"}   # 3M rolling engine from 11 Dec 2026
     assert r["open"] is not None
 
 

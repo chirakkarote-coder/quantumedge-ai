@@ -52,6 +52,7 @@ class Observation:
     quality: Quality = Quality.VALID
     quality_reasons: list[str] = field(default_factory=list)
     seq: int | None = None
+    source: str | None = None                # "DHAN_1MIN_CANDLE": rebuilt from a minute candle (not a tick)
 
     @property
     def mid(self) -> float | None:

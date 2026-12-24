@@ -237,7 +237,7 @@ export function ReplayPage({ go }: { go: Go }) {
             <div className="picker">
               <span className="small muted">Watch it play in:</span>
               {([["dashboard", "Executive Overview"], ["dashboard", "Bull / Bear Heatmap"], ["ai", "Forecast Center"], ["ai", "ORACLE Validation (forecast vs actual)"],
-                ["strategy", "AI Strategy Selector"], ["options", "Option Chain Pro"], ["trading", "Paper Trading Workspace"], ["charts", "Chart Workspace"]] as [string, string][]).map(([sec, it]) =>
+                ["strategy", "AI Strategy Selector"], ["options", "Option Chain Pro"], ["trading", "Live Desk"], ["charts", "Chart Workspace"]] as [string, string][]).map(([sec, it]) =>
                 <button key={it} className="ghost sm" onClick={() => go(sec, it)}>{it}</button>)}
             </div>
             <p className="small muted">The controls stay on the strip under the header on every page. Paper trades placed during a replay are research, not live evidence: on HISTORICAL-RECONSTRUCTED days fills use modelled bid/ask.</p>

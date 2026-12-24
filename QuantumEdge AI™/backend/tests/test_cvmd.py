@@ -66,3 +66,15 @@ def test_freshness_uses_arrival_time_not_last_trade_time():
     assert g.ok and g.age_ms == 1000
     assert c.gate("DQ-04", "NSE_IDX_NIFTY", T + 6000).reasons == ["DQ_STALE"]
     assert c.health(T + 1000)["clock"]["median_lag_ms"] == 30_000
+
+
+def test_minute_candle_prints_are_not_feed_gaps(cfg):
+    """11 Dec 2026: the morning rebuilt from DhanHQ minute candles showed 'Feed gaps 586'."""
+    from dataclasses import replace
+    c = CVMD(cfg, universe())
+    idx = "NSE_IDX_NIFTY"
+    for k in range(5):
+        c.ingest(replace(obs(idx, ms(10, k), ltp=24500 + k), source="DHAN_1MIN_CANDLE"))
+    assert c.gaps == []
+    c.ingest(obs(idx, ms(10, 9), ltp=24510))                             # a real tick 5 min later is a gap
+    assert len(c.gaps) == 1

@@ -27,6 +27,9 @@ MAX_PER_REQUEST = 1000
 MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master-detailed.csv"   # DhanHQ's public instrument list
 
 
+MIN_MASTER_LINES = 100_000   # the full list has ~223,000 lines; cut-off downloads on 14 and 23 Dec 2026 had far fewer
+
+
 def _download_master(dest: Path) -> Path:
     import httpx
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -36,6 +39,16 @@ def _download_master(dest: Path) -> Path:
         with open(tmp, "wb") as f:
             for chunk in r.iter_bytes():
                 f.write(chunk)
+    # 14 Dec 2026: a download cut off half way left a file without any index options. Never keep one.
+    with open(tmp, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        f.seek(max(0, size - 1))
+        ends_ok = f.read(1) == b"\n"
+    data = tmp.read_bytes()
+    if not ends_ok or b",OPTIDX," not in data or data.count(b"\n") < MIN_MASTER_LINES:
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"the instrument list download was incomplete ({size / 1e6:.1f} MB)")
     tmp.replace(dest)
     return dest
 
@@ -62,8 +75,15 @@ class RestBoard(Board):
 class RestBoardService:
     def __init__(self, env_path: Path, data_dir: Path, app_root: Path,
                  post: Callable[..., tuple[int, bytes]] = dc._default_post, clock: Callable[[], float] = time.time,
-                 sleep: Callable[[float], None] = time.sleep, download: Callable[[Path], Path] = _download_master):
+                 sleep: Callable[[float], None] = time.sleep, download: Callable[[Path], Path] = _download_master,
+                 background: bool = False, first_wait_s: float = 3.0):
         self.download = download
+        # background=True (the app): a page request never waits for DhanHQ. A stale snapshot is served at once
+        # and refreshed in a thread. Before (11 Dec 2026) every request that needed it could wait several seconds
+        # (two quote calls 1.1 s apart, a 30 MB instrument-list scan on the first call of the day), and the
+        # dashboard summaries gave up after 20 s.
+        self.background, self.first_wait_s = background, first_wait_s
+        self._refreshing: threading.Thread | None = None
         self._dl: dict[str, Any] = {"state": None, "t": 0.0, "error": None}
         self.env_path, self.data_dir, self.app_root = env_path, data_dir, app_root
         self.post, self.clock, self.sleep = post, clock, sleep
@@ -74,15 +94,50 @@ class RestBoardService:
         self._cat_key: tuple | None = None
         self._cat = None
 
-    def get(self) -> tuple[RestBoard | None, dict[str, Any]]:
+    def _stale(self) -> bool:
+        ttl = CACHE_OPEN_S if market_open() else CACHE_CLOSED_S
+        return (not self.status or self.clock() - self.t >= ttl
+                or (self.status.get("status") != "OK" and self.clock() - self.t >= 30))
+
+    def _refresh(self) -> None:
+        board, status = self._build()
+        if board is None:
+            board, status = self._saved(status)
         with self.lock:
-            ttl = CACHE_OPEN_S if market_open() else CACHE_CLOSED_S
-            if not self.status or self.clock() - self.t >= ttl or (self.status.get("status") != "OK" and self.clock() - self.t >= 30):
-                self.board, self.status = self._build()
-                if self.board is None:
-                    self.board, self.status = self._saved(self.status)
+            self.board, self.status, self.t = board, status, self.clock()
+
+    def get(self) -> tuple[RestBoard | None, dict[str, Any]]:
+        if not self.background:
+            with self.lock:
+                if self._stale():
+                    self.board, self.status = self._build()
+                    if self.board is None:
+                        self.board, self.status = self._saved(self.status)
+                    self.t = self.clock()
+                return self.board, self.status
+        with self.lock:
+            stale, first = self._stale(), not self.status
+            th = self._refreshing
+            if stale and (th is None or not th.is_alive()):
+                th = self._refreshing = threading.Thread(target=self._refresh_safe, name="rest-board", daemon=True)
+                th.start()
+            board, status = self.board, self.status
+        if first and th is not None:
+            th.join(self.first_wait_s)                  # first call: wait briefly, then answer with what there is
+            with self.lock:
+                board, status = self.board, self.status
+            if not status:
+                status = {"status": "LOADING", "message": "Fetching the DhanHQ quote snapshot; it appears within a few seconds."}
+        return board, status
+
+    def _refresh_safe(self) -> None:
+        try:
+            self._refresh()
+        except Exception as e:  # noqa: BLE001 - a failed refresh keeps the previous snapshot
+            with self.lock:
                 self.t = self.clock()
-            return self.board, self.status
+                if not self.status:
+                    self.status = {"status": "ERROR", "message": f"DhanHQ quote snapshot failed ({type(e).__name__})"}
 
     def _saved(self, failed: dict[str, Any]) -> tuple[RestBoard | None, dict[str, Any]]:
         """DhanHQ could not be asked: show the newest snapshot saved in data/csv/quotes instead."""

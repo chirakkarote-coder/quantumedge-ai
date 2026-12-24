@@ -43,11 +43,13 @@ def is_recording(session_dir: Path) -> bool:
     return (d / "observations.jsonl").exists() and not load_manifest(d).get("closed")
 
 
-def latest_recording(data_dir: Path) -> Path | None:
+def latest_recording(data_dir: Path, day: str | None = None) -> Path | None:
+    """The newest unfinished recording. With day (YYYY-MM-DD) only that day's count: a recorder that was killed
+    leaves its folder unfinished for ever, and on 23 Dec 2026 the app followed one of 11 Dec as if it were live."""
     root = Path(data_dir) / "sessions"
     if not root.is_dir():
         return None
-    live = [d for d in root.iterdir() if d.is_dir() and is_recording(d)]
+    live = [d for d in root.iterdir() if d.is_dir() and (day is None or d.name.startswith(day)) and is_recording(d)]
     return max(live, key=lambda d: d.name) if live else None
 
 

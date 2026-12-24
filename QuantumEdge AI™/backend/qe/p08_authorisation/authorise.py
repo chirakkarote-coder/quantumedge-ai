@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import Any, Callable
 
 from ..common.clock import in_window
@@ -16,6 +17,7 @@ from ..config import Config
 from ..p03_cvmd.service import CVMD
 from ..p05_regime.classifier import RegimeState
 from ..p07_strategy.catalogue import CATALOGUE
+from ..p07_strategy.costs import round_trip
 from ..p07_strategy.engine import Candidate
 
 RISK_VERSION = "risk-1.0.0"
@@ -96,13 +98,26 @@ class RiskBook:
     consecutive_losses: int = 0
     cooldown_until_ms: int = 0
     halted_reason: str | None = None
+    # Saved live paper results from before this run (an app restart today, earlier days this week). They count
+    # towards the loss limits only; realised_today stays this run's own total, which reconciliation checks.
+    carried_today: float = 0.0
+    carried_week: float = 0.0
+
+    @property
+    def day_pnl(self) -> float:
+        return self.realised_today + self.carried_today
+
+    @property
+    def week_pnl(self) -> float:
+        return self.realised_week + self.carried_week
 
     def to_dict(self) -> dict[str, Any]:
         return {"capital": self.capital, "realised_today": round(self.realised_today, 2),
                 "realised_week": round(self.realised_week, 2), "open_positions": len(self.open),
                 "open_risk": round(sum(o.risk_rupees for o in self.open.values()), 2),
                 "consecutive_losses": self.consecutive_losses,
-                "cooldown_until_ms": self.cooldown_until_ms, "halted_reason": self.halted_reason}
+                "cooldown_until_ms": self.cooldown_until_ms, "halted_reason": self.halted_reason,
+                "carried_today": round(self.carried_today, 2), "carried_week": round(self.carried_week, 2)}
 
 
 class RiskService:
@@ -120,13 +135,13 @@ class RiskService:
                 "premium_at_risk": cap * r["aggregate_premium_at_risk_pct"] / 100}
 
     def daily_halted(self) -> bool:
-        return -self.book.realised_today >= self.limits["daily"]
+        return -self.book.day_pnl >= self.limits["daily"]
 
     def precheck(self, underlying: str, now_ms: int | None = None) -> tuple[bool, str | None]:
         r = self.cfg.risk
         if self.daily_halted():
             return False, "RSK_DAILY_LIMIT"
-        if -self.book.realised_week >= self.limits["weekly"]:
+        if -self.book.week_pnl >= self.limits["weekly"]:
             return False, "RSK_WEEKLY_LIMIT"
         if len(self.book.open) >= r["max_concurrent_positions"]:
             return False, "RSK_MAX_POSITIONS"
@@ -145,7 +160,7 @@ class RiskService:
         if not ok:
             reasons.append(why)
         lim = self.limits
-        R_day_rem = lim["daily"] + min(0.0, self.book.realised_today) - sum(o.risk_rupees for o in self.book.open.values())
+        R_day_rem = lim["daily"] + min(0.0, self.book.day_pnl) - sum(o.risk_rupees for o in self.book.open.values())
         R_und_rem = lim["R_trade"] - sum(o.risk_rupees for o in self.book.open.values() if o.underlying == c.underlying)
         L_lot = c.economics.get("max_loss_per_lot")
         m = self.confidence_multiplier(regime.confidence_band)
@@ -168,6 +183,21 @@ class RiskService:
                 reasons.append("RSK_PREMIUM_AT_RISK")
             lots, qty = new_lots, new_lots * lot_size
             risk_rupees, premium = lots * (L_lot or 0), per_lot * new_lots
+        cost_pct = None
+        lim_cost = float((self.cfg.get("entry_filters") or {}).get("max_cost_to_risk_pct") or 0)
+        if lim_cost > 0 and lots > 0 and risk_rupees > 0:
+            # Optional (9 Dec 2026, off by default): skip a trade whose round-trip charges at the approved size
+            # take more than max_cost_to_risk_pct of the money at risk (tiny stops / tiny size: costs eat the edge).
+            stop_px = (c.economics or {}).get("initial_stop_premium")
+            cost = 0.0
+            for l in c.legs:
+                if l.side == "BUY":
+                    cost += round_trip(self.cfg, l.ref_ask, stop_px if (stop_px and len(c.legs) == 1) else l.ref_bid, qty).total
+                else:
+                    cost += round_trip(self.cfg, l.ref_ask, l.ref_bid, qty).total
+            cost_pct = round(100.0 * cost / risk_rupees, 1)
+            if cost_pct > lim_cost:
+                reasons.append("RSK_COSTS_VS_RISK")
         corr = [o for o in self.book.open.values() if o.underlying != c.underlying and o.direction == c.direction]
         if corr and lots > 0:
             combined = (risk_rupees + sum(o.risk_rupees for o in corr)) * self.cfg.risk["same_direction_correlation_factor"]
@@ -179,10 +209,28 @@ class RiskService:
         return decision(self.new_id, now_ms, "RISK", outcome, reasons,
                         {"candidate_id": c.candidate_id, "confidence_band": regime.confidence_band},
                         "P08-risk", lots=lots, quantity=qty, risk_rupees=round(risk_rupees, 2),
-                        premium_at_risk=round(premium, 2), multiplier=m, limits=lim,
+                        premium_at_risk=round(premium, 2), multiplier=m, limits=lim, cost_to_risk_pct=cost_pct,
                         version=RISK_VERSION)
 
     # ---- book updates (from P10) ------------------------------------------
+    def carry_over(self, trades: list[dict[str, Any]], today: str) -> None:
+        """Start a live run from the saved journal (22 Dec 2026): closed live paper trades of today and of this
+        week (Monday to today) count towards the daily and weekly loss limits, and today's losing streak and
+        cooldown continue. Before this, every app start reset them, so the weekly limit never spanned two days."""
+        monday = date.fromisoformat(today) - timedelta(days=date.fromisoformat(today).weekday())
+        rows = sorted((t for t in trades if t.get("source") == "LIVE_PAPER" and t.get("status") == "CLOSED"
+                       and t.get("net_pnl") is not None and monday.isoformat() <= str(t.get("day")) <= today),
+                      key=lambda t: t.get("exit_ms") or 0)
+        b, r = self.book, self.cfg.risk
+        b.carried_week = sum(float(t["net_pnl"]) for t in rows)
+        rows = [t for t in rows if t.get("day") == today]
+        b.carried_today = sum(float(t["net_pnl"]) for t in rows)
+        for t in rows:
+            b.consecutive_losses = b.consecutive_losses + 1 if t["net_pnl"] < 0 else 0
+            if b.consecutive_losses >= r["consecutive_losses_cooldown"]:
+                b.cooldown_until_ms = int(t.get("exit_ms") or 0) + r["cooldown_minutes"] * 60_000
+                b.consecutive_losses = 0
+
     def on_open(self, trade_id: str, c: Candidate, risk_rupees: float, premium: float) -> None:
         self.book.open[trade_id] = OpenRisk(trade_id, c.underlying, c.direction, risk_rupees, premium)
 
@@ -246,6 +294,12 @@ class Supervisor:
                 records.append(decision(self.new_id, now_ms, "SUPERVISOR", "DUPLICATE_SUPPRESSED", ["SUP_DUPLICATE_RECENT"],
                                         {"candidate_id": keep.candidate_id}, "P08-supervisor"))
                 return records, None
+        if self.reentry_blocked(u, keep.direction, now_ms):
+            keep.state = "SUPERVISOR_REJECTED"
+            records.append(decision(self.new_id, now_ms, "SUPERVISOR", "NO_TRADE", ["SUP_REENTRY_BLOCK"],
+                                    {"candidate_id": keep.candidate_id,
+                                     "block_min": self.cfg.supervisor.get("reentry_block_min")}, "P08-supervisor"))
+            return records, None
         if open_directions.get(u) == keep.direction:
             records.append(decision(self.new_id, now_ms, "SUPERVISOR", "REJECTED", ["SUP_NO_PYRAMIDING"],
                                     {"candidate_id": keep.candidate_id}, "P08-supervisor"))
@@ -256,11 +310,23 @@ class Supervisor:
             return records, None
         return records, keep
 
+    def reentry_blocked(self, underlying: str, direction: int, now_ms: int) -> bool:
+        """Same-direction re-entry block (8 Dec 2026, off by default): True when an entry in the same
+        direction on the same underlying was authorised less than reentry_block_min minutes ago,
+        whatever its expiry or engine. Used by every entry path, scalps included."""
+        s = self.cfg.supervisor
+        if not s.get("reentry_block_enabled"):
+            return False
+        window = float(s.get("reentry_block_min") or 0) * 60_000
+        return any(r["underlying"] == underlying and r["direction"] == direction and 0 <= now_ms - r["ts_ms"] < window
+                   for r in self.recent)
+
     def authorise(self, keep: Candidate, risk_dec: dict[str, Any], now_ms: int) -> dict[str, Any]:
         rec = decision(self.new_id, now_ms, "SUPERVISOR", "AUTHORISED_FOR_PAPER", [],
                        {"candidate_id": keep.candidate_id, "risk_decision": risk_dec["decision_id"]},
                        "P08-supervisor", version=SUPERVISOR_VERSION, operating_mode="PAPER")
         self.recent.append({"underlying": keep.underlying, "direction": keep.direction, "ts_ms": now_ms,
-                            "expiry": keep.legs[0].expiry if keep.legs else None})
+                            "expiry": keep.legs[0].expiry if keep.legs else None,
+                            "spot": (keep.economics or {}).get("spot")})
         self.recent = [r for r in self.recent if now_ms - r["ts_ms"] < 3600_000]
         return rec

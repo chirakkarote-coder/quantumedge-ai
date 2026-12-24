@@ -85,8 +85,8 @@ export function OracleValidation({ focus }: { focus: string }) {
       </Card>
 
       <Card title="Rolling ORACLE engines" className="span2">
-        <div className="grid three">
-          {["1M", "5M", "15M"].map((e) => {
+        <div className="grid four">
+          {["1M", "3M", "5M", "15M"].map((e) => {
             const L = E[e]?.latest;
             const m = E[e]?.metrics ?? {};
             return <div key={e} className={`card-sub ${e === eng ? "sc-picked" : ""}`} onClick={() => setEng(e)} style={{ cursor: "pointer" }}>
@@ -106,7 +106,7 @@ export function OracleValidation({ focus }: { focus: string }) {
 
       <Card title="Multi-horizon summary (each horizon scored on its own)" className="span2">
         <MetricsTable rows={[
-          ...["1M", "5M", "15M"].map((e) => ({ name: `Rolling ${e}`, m: E[e]?.metrics ?? {} })),
+          ...["1M", "3M", "5M", "15M"].map((e) => ({ name: `Rolling ${e}`, m: E[e]?.metrics ?? {} })),
           ...["1", "5", "15"].filter((h) => v.opening_metrics?.[h]).map((h) => ({ name: `Opening ${h}m path`, m: v.opening_metrics[h] })),
         ]} />
         <p className="small muted">"Base" = always predicting the direction that was most common in the history. A model only adds something when it beats the base and has a lower Brier score. One day is not evidence: grades stay INSUFFICIENT EVIDENCE until many sessions are scored.</p>
@@ -134,7 +134,7 @@ export function OracleValidation({ focus }: { focus: string }) {
       </Card>
 
       <Card title={`ORACLE-${eng} forecast vs actual`} className="span2"
-        right={<div className="seg" role="group" aria-label="Engine">{["1M", "5M", "15M"].map((e) => <button key={e} className={e === eng ? "on" : ""} aria-pressed={e === eng} onClick={() => setEng(e)}>{e}</button>)}</div>}>
+        right={<div className="seg" role="group" aria-label="Engine">{["1M", "3M", "5M", "15M"].map((e) => <button key={e} className={e === eng ? "on" : ""} aria-pressed={e === eng} onClick={() => setEng(e)}>{e}</button>)}</div>}>
         <LineChart height={220} xFmt={(x) => istTime(x)} yFmt={(y) => fmt(y, 0)} aria={`${u} ORACLE-${eng} predicted against actual`}
           series={[
             { name: "Actual", color: "var(--c1)", points: (v.actual_path ?? []).map((p: any) => ({ x: p.t, y: p.c })) },
@@ -180,7 +180,7 @@ export function OracleValidation({ focus }: { focus: string }) {
           { k: "e", label: "Engine" }, { k: "validated", label: "Checked", num: true },
           { k: "v", label: "Root cause", r: (x: any) => Object.entries(x.verdicts ?? {}).map(([k, n]: any) => `${k} ${n}`).join(" · ") || "—" },
           { k: "c", label: "Error classes", r: (x: any) => Object.entries(x.classes ?? {}).filter(([, n]: any) => n).map(([k, n]: any) => `${k} ${n}`).join(" · ") || "—" },
-        ]} rows={["1M", "5M", "15M"].map((e) => ({ e, ...(v.errors[e] ?? {}) }))} />
+        ]} rows={["1M", "3M", "5M", "15M"].map((e) => ({ e, ...(v.errors[e] ?? {}) }))} />
         <p className="small muted">Rule-based, per spec 22.4–22.5: a miss with a reasonable probability on the actual outcome is "unlikely outcome", not a bad indicator. Not computed yet: {Object.keys(v.errors["1M"]?.not_computed ?? {}).join(", ")}.</p>
       </Card>}
 

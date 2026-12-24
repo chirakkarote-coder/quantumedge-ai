@@ -283,7 +283,10 @@ class ExitManager:
             return "EXIT_TARGET", events
         # Priority 6: time exit.
         held_min = (now_ms - pos.opened_ms) / 60_000
-        if held_min >= pos.max_hold_min:
+        # Optional (9 Dec 2026, off by default): once the ratchet protects the trade, let the ratchet manage it
+        # past the maximum hold time (square-off still applies).
+        protected = self.cfg.ratchet.get("extend_hold_when_protected") and pos.ratchet != "R0_INACTIVE"
+        if held_min >= pos.max_hold_min and not protected:
             return "EXIT_TIME_MAX_HOLD", events
         if ms_to_ist(now_ms).time() >= parse_hhmm(s["square_off"]):
             return "EXIT_TIME_SQUARE_OFF", events
@@ -302,6 +305,16 @@ class ExitManager:
             pos.value_bars[-1] = V
             pos.value_highs[-1] = max(pos.value_highs[-1], V)
             pos.value_lows[-1] = min(pos.value_lows[-1], V)
+
+    def _keep_share(self, peak_R: float) -> float:
+        """Share of the (stepped) peak gain the stepped trail keeps. keep_share_tiers (9 Dec 2026, empty = off):
+        [[peak_R, share], ...]; the highest tier whose peak_R is reached wins, else step_keep_share."""
+        rc = self.cfg.ratchet
+        share = float(rc.get("step_keep_share", 0.5))
+        for lvl, sh in sorted(rc.get("keep_share_tiers") or []):
+            if peak_R + 1e-9 >= float(lvl):
+                share = max(share, float(sh))
+        return share
 
     def _ratchet(self, pos: Position, V: float, now_ms: int) -> list[dict]:
         """R0–R7 state machine. The stop is monotonic: never lowered."""
@@ -326,7 +339,7 @@ class ExitManager:
             stepped = math.floor(peak_R / step + 1e-9) * step
             if stepped >= rc["activate_r"]:
                 new_stop = max(new_stop, pos.entry_value + pos.round_trip_cost_per_unit,
-                               pos.entry_value + rc.get("step_keep_share", 0.5) * stepped * R)
+                               pos.entry_value + self._keep_share(stepped) * stepped * R)
         if pos.ratchet in ("R3_PROFIT_LOCKED", "R4_PROFIT_EXTENDING") and gain_R > rc["lock_r"]:
             patr = self._premium_atr(pos)
             if patr is not None:

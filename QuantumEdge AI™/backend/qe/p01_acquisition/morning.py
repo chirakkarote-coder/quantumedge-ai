@@ -146,7 +146,7 @@ def dhan_minutes(env_path: Path, day: date, universe: dict[str, Instrument], unt
 
         def mk(ms: int, **kw: Any) -> Observation:
             return Observation(instrument_id=iid, exchange_ms=ms, receive_ms=ms, process_ms=ms,
-                               provenance=Provenance.REAL, **kw)
+                               provenance=Provenance.REAL, source="DHAN_1MIN_CANDLE", **kw)
         n = 0
         for i, t in enumerate(ts):
             base = int(t) * 1000

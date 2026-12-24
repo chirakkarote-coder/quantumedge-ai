@@ -3,7 +3,7 @@ import { GlossaryPage, Reg } from "./glossary";
 import { fmt, inr, istTime, post, usePoll } from "./api";
 import { Badge, Card, Codes, GapStatus, Unavailable } from "./ui";
 import {
-  AnalyticsWs, ExecutionWs, LearningWs, MarketWs, RegimeWs, RunPanel, SettingsView, StrategyWs, pickFeatured,
+  AnalyticsWs, ExecutionWs, LearningWs, MarketWs, RegimeWs, RunPanel, SettingsView, PaperCapitalCard, StrategyWs, pickFeatured,
 } from "./views";
 import {
   AlertsView, ApiList, AuditPage, DailyActivity, Dashboard, DecisionTrace, DhanHQ, ExecutionAnalytics, ExecutionOverview, Go, IndianMarkets,
@@ -27,7 +27,8 @@ import { BreadthCard, MarketsBoard, OptionBoard } from "./board";
 import { BacktestPage, EventRisk, LogsPage, MistakePage, RulesPage, SignalValidationPage, StrategyBuilder, TradeResearch } from "./research";
 import { ChartList, GalleryCategory, ChartSpec, GallerySummary, INDICATORS, IndicatorCatalogue } from "./gallery";
 import { DataFreshness, DataLibrary, LiveCard, LiveStrip } from "./datalib";
-import { TradeJournal } from "./journal";
+import { JournalHub, SavedTradeCharts } from "./jbook";
+import { Decisions, LiveDesk, OrdersFills, Reconciliation } from "./trading";
 import { ReplayBar, ReplayPage } from "./replay";
 import { ReplayTradeAnalysis } from "./replay_analysis";
 import { ChartWindowToggle } from "./charts";
@@ -110,26 +111,21 @@ const NAV: Section[] = [
     { name: "Strategy Research", view: () => <BacktestPage /> },
     { name: "Strategy Decision", view: () => <StrategyWs sub="Decision log" /> },
   ] },
+  // 9 Dec 2026 (Manoj approved): 12 sub-tabs consolidated into five; DhanHQ lives in System › DhanHQ Administration.
   { id: "trading", n: "06", icon: "💹", name: "Trading", items: [
-    { name: "Paper Trading Workspace", view: (c) => <PaperTradingWorkspace focus={c.focus} go={c.go} /> },
-    { name: "Trading Journal", view: () => <TradeJournal />, split: false },
-    { name: "Execution Overview", view: (c) => <ExecutionOverview st={c.st} /> },
-    { name: "Order Management", view: (c) => <ExecutionWs sub="Orders" st={c.st} /> },
-    { name: "AI Entry", view: (c) => <ExecutionWs sub="Decisions" dtype="ENTRY" st={c.st} /> },
-    { name: "AI Exit", view: (c) => <ExecutionWs sub="Exits & ratchet" st={c.st} /> },
-    { name: "Open Positions", view: (c) => <ExecutionWs sub="Open positions" st={c.st} /> },
-    { name: "Closed Positions", view: (c) => <ExecutionWs sub="Closed positions" st={c.st} /> },
-    { name: "Execution Analytics", view: () => <ExecutionAnalytics /> },
-    { name: "DhanHQ Integration", view: (c) => <DhanHQ st={c.st} /> },
-    { name: "Paper Execution History", view: (c) => <ExecutionWs sub="Fills" st={c.st} /> },
-    { name: "Trade Reconciliation", view: () => stack(<AnalyticsWs sub="Trade ledger" />, <AnalyticsWs sub="Costs" />) },
+    { name: "Live Desk", view: (c) => <LiveDesk st={c.st} go={c.go} />, split: false },
+    { name: "Orders & Fills", view: () => <OrdersFills />, split: false },
+    { name: "Entry & Exit Decisions", view: () => <Decisions />, split: false },
+    { name: "Trading Journal", view: () => <JournalHub />, split: false },
+    { name: "Reconciliation", view: () => <Reconciliation />, split: false },
   ] },
   { id: "risk", n: "07", icon: "🛡", name: "Portfolio & Risk", items: [
+    { name: "Paper Capital", top: () => <div className="grid two"><PaperCapitalCard /></div>, view: () => <></>, split: false },
     { name: "Portfolio Dashboard", view: () => stack(<PortfolioSummary />, <AnalyticsWs sub="P&L" />) },
     { name: "Risk Engine", view: (c) => <ExecutionWs sub="Decisions" dtype="RISK" st={c.st} /> },
     { name: "Position Sizing", view: (c) => <PositionSizing st={c.st} /> },
     { name: "Portfolio Optimizer", view: () => <PortfolioOptimizer /> },
-    { name: "Risk Limits", view: (c) => <ExecutionWs sub="Risk limits" st={c.st} /> },
+    { name: "Risk Limits", top: () => <div className="grid two"><PaperCapitalCard /></div>, view: (c) => <ExecutionWs sub="Risk limits" st={c.st} /> },
     { name: "Supervisory Coordination", view: (c) => <ExecutionWs sub="Decisions" dtype="SUPERVISOR" st={c.st} /> },
     { name: "Safety Controls", view: (c) => <SafetyPanel st={c.st} /> },
   ] },
@@ -147,7 +143,7 @@ const NAV: Section[] = [
     { name: "Smart Overlays", view: () => <MarketWs sub="Market structure" /> },
     { name: "Chart Pattern Analysis (rule-based)", view: (c) => <ChartPatterns focus={c.focus} /> },
     { name: "Forecast Charts", view: () => <RegimeWs sub="ORACLE forecast" /> },
-    { name: "Trade Charts", view: (c) => <ExecutionWs sub="Positions" st={c.st} /> },
+    { name: "Trade Charts", view: (c) => <div className="stack"><SavedTradeCharts /><ExecutionWs sub="Positions" st={c.st} /></div> },
   ] },
   { id: "events", n: "10", icon: "📅", name: "Event Intelligence", items: [
     { name: "Corporate Events", view: NA("Corporate events", "A permitted corporate-actions source. NSE's website terms bar automated collection, so this needs NSE permission, a licensed vendor, or a file you download and import by hand.", "Phase 2", undefined, "NO PERMITTED SOURCE") },
@@ -191,7 +187,8 @@ const NAV: Section[] = [
     { name: "Context Data Sources", view: () => <ContextSources /> },
     { name: "Market Session", view: () => stack(<ScheduleVersions />, <div className="grid two"><HolidayCalendar /><SourceRegister /></div>) },
     { name: "API Management", view: () => <ApiList /> },
-    { name: "Application Configuration", view: () => <SettingsView /> },
+    { name: "Paper Capital", top: () => <div className="grid two"><PaperCapitalCard /></div>, view: () => <></>, split: false },
+    { name: "Application Configuration", top: () => <div className="grid two"><PaperCapitalCard /></div>, view: () => <SettingsView /> },
   ] },
   { id: "system", n: "15", icon: "🖥", name: "System Health & Governance", items: [
     { name: "Data Quality Workspace", view: (c) => <DataQualityWorkspace go={c.go} /> },
@@ -422,6 +419,10 @@ const CHART_CATEGORIES: GalleryCategory<Ctx>[] = [
   { group: "Strategy & trading", cat: "Positions", note: "Paper positions only, valued at the executable bid.", views: [
     { name: "Positions and today's P&L", open: ["charts", "Trade Charts"], render: (c) => <ExecutionWs sub="Positions" st={c.st} />, charts: [
       ch("Today's P&L (realised + open)", "Line", PAPER), ch("Position value vs entry", "Line", PAPER), ch("Open P&L per position", "Area", PAPER), ch("Position payoff now", "Line", DER)] },
+  ] },
+  { group: "Strategy & trading", cat: "Trade charts", note: "Every saved paper trade, from its own 10-second prices.", views: [
+    { name: "Ratchet, P&L and payoff per trade", open: ["charts", "Trade Charts"], render: () => <SavedTradeCharts />, charts: [
+      ch("Ratchet entry and exit", "Line", PAPER), ch("P&L during the trade", "Area", PAPER), ch("Trade payoff", "Line", DER)] },
   ] },
   { group: "Performance", cat: "P&L", note: "Closed paper trades only.", views: [
     { name: "Equity curve and P&L per trade", open: ["learning", "Performance Analytics"], render: () => <AnalyticsWs sub="P&L" />, charts: [

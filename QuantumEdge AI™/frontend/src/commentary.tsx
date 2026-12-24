@@ -14,6 +14,7 @@ export const COMMENTARY_TOPIC: Record<string, string> = {
   "Greeks Dashboard": "options", "PCR Analytics": "pcr", "Max Pain": "options", "IV Analytics": "options", "Liquidity Analytics": "options",
   "Best Opportunities": "strategy", "AI Strategy Selector": "strategy", "Strategy Evaluation": "strategy", "Strategy Comparison": "strategy",
   "Strategy Decision": "strategy", "Strategy Marketplace": "strategy",
+  "Live Desk": "execution", "Orders & Fills": "execution", "Entry & Exit Decisions": "execution", "Reconciliation": "performance",
   "Execution Overview": "execution", "Order Management": "execution", "AI Entry": "execution", "AI Exit": "execution",
   "Open Positions": "execution", "Closed Positions": "execution", "Paper Execution History": "execution", "Trade Charts": "execution",
   "Portfolio Summary": "risk", "Risk Engine": "risk", "Position Sizing": "risk", "Risk Limits": "risk", "Supervisory Coordination": "risk",
@@ -69,7 +70,7 @@ function Lines({ topic, u, ms, label }: { topic: string; u: string; ms: number; 
     <div>
       {label && <h4 className="cm-u">{u === "BANKNIFTY" ? "BANK NIFTY" : u}</h4>}
       <p className="muted small" style={{ margin: "0 0 6px" }}>
-        {data ? <>data as of {!live && data.mode === "replay" && data.as_of_ms ? `${new Date(data.as_of_ms).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" })} ` : ""}{istTime(data.as_of_ms)} IST{live ? <> · <Badge kind="ok">LIVE</Badge></> : data.mode ? <> · <Badge kind="muted">{({ simulate: "SIMULATED", replay: "PAST DAY (DhanHQ)" } as any)[data.mode] ?? String(data.mode).toUpperCase()}</Badge></> : null}</> : error ? `unavailable: ${error}` : "loading…"}
+        {data ? <>data as of {!live && data.mode === "replay" && data.as_of_ms ? `${new Date(data.as_of_ms).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" })} ` : ""}{istTime(data.as_of_ms)} IST{error ? <span title={error}> · showing the last reading (the app was slow to answer; retrying)</span> : null}{live ? <> · <Badge kind="ok">LIVE</Badge></> : data.mode ? <> · <Badge kind="muted">{({ simulate: "SIMULATED", replay: "PAST DAY (DhanHQ)" } as any)[data.mode] ?? String(data.mode).toUpperCase()}</Badge></> : null}</> : error ? `unavailable: ${error}` : "loading…"}
       </p>
       {data && <ul className="cm-lines">{data.lines.map((l: any, i: number) => {
         const [kind, mark] = TONE[l.tone] ?? TONE.neutral;

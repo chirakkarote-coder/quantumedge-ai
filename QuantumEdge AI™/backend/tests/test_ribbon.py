@@ -97,3 +97,21 @@ def test_blocked_data_line_explains_why(plat):
     t = _data_text("BANKNIFTY", {"result": "BLOCKED", "reasons": ["DQ_NO_DATA"], "ticks_accepted": 0, "ticks_rejected": 12,
                                  "reject_reasons": {"DQ_OFF_TICK_LTP": 12}})
     assert "no valid index tick" in t and "DQ_OFF_TICK_LTP 12" in t
+
+
+def test_volatility_state_from_history_while_the_classifier_warms_up(plat, monkeypatch):
+    """11 Dec 2026: VOLATILITY STATE read Unknown until 14 five-minute bars existed."""
+    from datetime import timedelta
+    from qe.p06_oracle.validation import Day
+    s = plat.candles.get("NSE_IDX_NIFTY", 1)
+    n = len(s.closed)
+    days = []
+    for i, scale in enumerate([0.5, 0.6, 0.7, 0.8, 0.9, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7]):
+        c = [24000.0] * 375
+        days.append(Day(plat.session_date - timedelta(days=20 - i), c, [x + scale for x in c], [x - scale for x in c], c))
+    monkeypatch.setattr(plat.ofv, "history", lambda u: days, raising=False)
+    monkeypatch.setitem(plat.latest_regime, "NIFTY", {**plat.latest_regime["NIFTY"],
+                        "dimensions": {**plat.latest_regime["NIFTY"]["dimensions"], "volatility": "UNKNOWN"}})
+    k = K.KpiContext(plat, {"mode": "simulate"}, "NIFTY").get("vol_state")
+    assert n >= 10 and k["status"] == "DERIVED" and k["value"] in ("Low", "Normal", "High", "Abnormal")
+    assert "percentile" in k["hint"] and "12 trading days" in k["hint"]
