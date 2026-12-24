@@ -4,6 +4,8 @@
  *   Entry & Exit Decisions why the engine entered, was rejected or found no setup; exits and ratchet as a timeline
  *   Trading Journal        the saved history (jbook.tsx, unchanged features)
  *   Reconciliation         independent checks of each trade against its saved fills, and of the session total
+ * Each sub-tab also draws the trade charts that fit it (Manoj, 23 Dec 2026): Live Desk all three, Orders & Fills the
+ *   entry/exit prices and P&L, Decisions the payoff (why enter) and ratchet (why exit), Reconciliation the P&L to net.
  * Orders & Fills, Decisions and Reconciliation read what the app saves to the journal folder, so they still show earlier
  * runs after a restart. Anything with no source says so. Paper trading only; live execution stays locked. */
 import React, { useEffect, useMemo, useState } from "react";
@@ -11,6 +13,7 @@ import { fmt, inr, istTime, usePoll } from "./api";
 import { Bars, Columns, LineChart, timeFmt, timeFmtS } from "./charts";
 import { HeatTile, SourcePicker, Src, StatusBadge, Tone, toneSign } from "./jbook";
 import { UNDERLYINGS } from "./pages";
+import { TradeChartsById, TradeChartsCard } from "./tradecharts";
 import { Badge, Card, Empty, reasonText } from "./ui";
 import { PnlChart, PositionRow, RealtimeCheck } from "./views";
 
@@ -67,6 +70,7 @@ export function LiveDesk({ st, go }: { st: any; go: Go }) {
   const { data: mk } = usePoll<any>("/api/market/status/all", 15000);
   const { data: rec } = usePoll<any>("/api/jbook/reconciliation?source=all&period=today", 15000);
   const [showRt, setShowRt] = useState(false);
+  const [chart, setChart] = useState<string | null>(null);
   if (!ex) return <Card title="Live Desk"><Empty>{error ?? "Loading…"}</Empty></Card>;
   const run = st?.run ?? {};
   const pos: any[] = ex.positions ?? [];
@@ -137,6 +141,10 @@ export function LiveDesk({ st, go }: { st: any; go: Go }) {
         </div>}
       </Card>
 
+      <div id="td-live-charts"><TradeChartsCard title="Trade charts · ratchet, P&L and payoff" sel={chart} onSel={setChart} empty="No paper trade in this session yet."
+        trades={[...open.map((p) => ({ trade_id: p.trade_id, label: `${istTime(p.opened_ms).slice(0, 5)} ${nm(p.underlying)} ${p.strategy_id}`, status: p.status })),
+          ...closedToday.map((t: any) => ({ trade_id: t.trade_id, label: `${istTime(t.opened_ms).slice(0, 5)} ${nm(t.underlying)} ${t.strategy.split(" ")[0]}`, pnl: t.net_pnl, status: "CLOSED" }))]} /></div>
+
       <Card title={`Closed today (${closedToday.length})`} right={<span className="small muted">session summary · full history in Trading Journal</span>}>
         {!closedToday.length ? <Empty>No closed paper trades today.</Empty> :
           <div className="table-wrap"><table className="dense"><thead><tr>
@@ -149,7 +157,8 @@ export function LiveDesk({ st, go }: { st: any; go: Go }) {
               <td className={`num ${pnlCls(t.net_pnl)}`}>{t.net_pnl == null ? <span className="muted small">see journal</span> : inr(t.net_pnl)}</td>
               <td>{reasonTxt(t.exit_reason)}</td>
               <td>{recBy[t.trade_id] ? <RBadge s={recBy[t.trade_id].overall} title={recBy[t.trade_id].failure_reason} /> : <span className="small muted" title="Simulated sessions are never saved to the journal">not saved{run.mode === "simulate" ? " (simulated)" : ""}</span>}</td>
-              <td>{recBy[t.trade_id] && <button className="link" onClick={() => openInJournal(go, t.trade_id)}>Charts</button>}</td>
+              <td><button className="link" onClick={() => { setChart(t.trade_id); document.getElementById("td-live-charts")?.scrollIntoView({ behavior: "smooth", block: "center" }); }}>Charts</button>
+                {recBy[t.trade_id] && <> · <button className="link" onClick={() => openInJournal(go, t.trade_id)}>Review</button></>}</td>
             </tr>))}</tbody></table></div>}
       </Card>
     </div>
@@ -196,6 +205,13 @@ export function OrdersFills() {
   const fills: any[] = useMemo(() => (d?.orders ?? []).flatMap((o: any) => o.fills).sort((a: any, b: any) => (a.fill_ms ?? 0) - (b.fill_ms ?? 0)), [d]);
   const k = d?.kpi ?? {};
   const orders: any[] = (d?.orders ?? []).filter((o: any) => !q || `${o.order_id} ${o.trade_id} ${o.instruments.join(" ")} ${o.underlying} ${o.strategy}`.toLowerCase().includes(q.toLowerCase()));
+  // one entry per trade that has fills on this day, newest first, plus older trades saved without orders
+  const charted = useMemo(() => {
+    const m = new Map<string, any>();
+    for (const o of d?.orders ?? []) if (o.purpose === "ENTRY" && o.fills.length) m.set(o.trade_id, { trade_id: o.trade_id, ms: o.fills[0].fill_ms, label: `${istTime(o.fills[0].fill_ms).slice(0, 5)} ${o.instruments.map(iid).join(" / ")}` });
+    for (const t of d?.no_evidence ?? []) m.set(t.trade_id, { trade_id: t.trade_id, ms: t.entry_ist ? Date.parse(t.entry_ist) : 0, label: `${t.entry_ist?.slice(11, 16) ?? ""} ${nm(t.underlying)}`, pnl: t.net_pnl });
+    return [...m.values()].sort((a, b) => b.ms - a.ms);
+  }, [d]);
   const hist = useMemo(() => {
     const xs = fills.map((f) => f.slippage_pts).filter((v) => v != null) as number[];
     const b = [["≤ 0 (at or better than mid)", (v: number) => v <= 0], ["0 – 0.25", (v: number) => v > 0 && v <= 0.25], ["0.25 – 0.5", (v: number) => v > 0.25 && v <= 0.5],
@@ -235,6 +251,8 @@ export function OrdersFills() {
             <p className="small muted">The limit is a monitoring reference. A quote under it is not proof the price was valid.</p>
           </Card>
         </div>
+
+        <TradeChartsCard title="Entry and exit of each trade" show={["ratchet", "pnl"]} trades={charted} />
 
         <Card title={`Order and fill ledger · ${dLabel(d.day)}`} right={<input placeholder="Search order, trade, contract…" value={q} onChange={(e) => setQ(e.target.value)} />}>
           {!orders.length ? <Empty>No paper orders saved for this day{d.no_evidence?.length ? "" : "."}</Empty> :
@@ -347,6 +365,9 @@ export function Decisions() {
           {rows.length > 400 && <p className="small muted">Showing the newest 400 of {rows.length}. Use the outcome filter or search to narrow.</p>}
         </Card>
 
+        <TradeChartsCard title="Why it entered and how it exited" show={["payoff", "ratchet"]} sel={openT} onSel={setOpenT}
+          trades={(d.exits ?? []).map((t: any) => ({ trade_id: t.trade_id, label: `${istTime(t.entry_ms).slice(0, 5)} ${nm(t.underlying)} ${t.strategy}`, pnl: t.net_pnl, status: t.status }))} />
+
         <div className="g12">
           <Card title="Ratchet settings in use" className="c4" right={<span className="small muted">read from the app settings</span>}>
             <div className="kv small">
@@ -452,7 +473,7 @@ export function Reconciliation() {
           {stat !== "ALL" && <button className="link" onClick={() => setStat("ALL")}>Show all</button>}
           <a className="link" href={`/api/jbook/reconciliation.csv?source=${src}&period=${period}`}>Download reconciliation.csv</a></span>}>
           {!trades.length ? <Empty>No trades.</Empty> :
-            <div className="table-wrap"><table className="dense"><thead><tr>
+            <div className="table-wrap td-rec"><table className="dense"><thead><tr>
               <th></th><th>Day</th><th>Time</th><th>Trade</th><th>Instrument</th><th className="num">Gross</th><th className="num">Costs</th><th className="num">Net</th>
               <th>Quantity</th><th>Price</th><th>Costs</th><th>Ledger</th><th>Status</th><th className="num">Difference</th>
             </tr></thead><tbody>{trades.map((t) => {
@@ -467,6 +488,7 @@ export function Reconciliation() {
                   <td className={`num ${t.difference ? "neg" : ""}`}>{t.difference == null ? "—" : inr(t.difference)}</td>
                 </tr>
                 {openR[t.trade_id] && <tr className="td-child"><td></td><td colSpan={13}>
+                  <TradeChartsById id={t.trade_id} show={["pnl"]} />
                   <table className="dense"><thead><tr><th>Check</th><th>Result</th><th>Evidence</th><th className="num">Difference</th></tr></thead><tbody>
                     {t.checks.map((x: any) => <tr key={x.check}><td>{x.check}</td><td><RBadge s={x.status} /></td><td className="small">{x.detail}</td><td className="num">{x.diff == null ? "—" : fmt(x.diff, 2)}</td></tr>)}
                   </tbody></table>

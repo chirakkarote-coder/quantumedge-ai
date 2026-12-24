@@ -131,6 +131,9 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; }
 .lc .dot { stroke: var(--panel); stroke-width: 2; }
 .lc .dn { fill: #111827; font-size: 9.5px; font-weight: 700; pointer-events: none; }
 .lc .dl { fill: var(--ink); font-size: 11.5px; font-weight: 700; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
+.tc-pick { display: flex; flex-wrap: wrap; gap: 6px; max-height: 108px; overflow-y: auto; margin-bottom: 6px; }
+.tc-pick button { border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.tc-pick button.on { background: var(--info-bg); border-color: var(--info); }
 .tc h4 { margin: 10px 0 4px; } .tc p.small { margin: 4px 0 0; }
 .lc .fill-pos { fill: var(--pos); opacity: .14; }
 .lc .fill-neg { fill: var(--neg); opacity: .14; }
@@ -948,6 +951,9 @@ pre.jb-pre { font-size: 11.5px; max-height: 520px; overflow: auto; background: v
 @media (max-width: 800px) { .jb-tiles.td-ten { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .td-ledger .td-parent, .td .td-parent { cursor: pointer; }
 .td .td-parent:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+/* the charts in an expanded row stay as wide as the visible part of the table */
+.td-rec { container-type: inline-size; }
+.td-rec .td-child .tc { width: calc(100cqw - 48px); position: sticky; left: 24px; }
 .td .td-child > td { background: var(--bg); padding: 8px 10px; }
 .td-cal { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
 .td-calday { border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
