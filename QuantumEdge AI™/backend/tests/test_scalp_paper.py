@@ -1,4 +1,5 @@
 """Manoj 4 Dec 2026: scalping triggers may place PAPER trades, labelled UNVALIDATED, through the normal gates."""
+import copy
 from datetime import date
 
 from qe.config import get_config
@@ -6,13 +7,21 @@ from qe.pipeline import Platform
 from qe.sim.synthetic import SimSession
 
 
+def _scalps_any_regime():
+    """The synthetic sideways day is Choppy; scalp regime gates, if switched on, would block every
+    scalp, so these mechanics tests switch them off."""
+    c = copy.deepcopy(get_config())
+    c["entry_filters"]["scalp_regime_gates"] = False
+    return c
+
+
 def test_scalp_triggers_place_unvalidated_paper_trades(monkeypatch):
     monkeypatch.setenv("QE_SCALP_PAPER", "0")
     sim = SimSession(date(2026, 12, 4), seed=4, script="sideways")
-    p = Platform(get_config(), sim.universe, date(2026, 12, 4), deterministic_seed="t", allow_synthetic=True)
+    p = Platform(_scalps_any_regime(), sim.universe, date(2026, 12, 4), deterministic_seed="t", allow_synthetic=True)
     assert p.scalp_paper is False
     monkeypatch.setenv("QE_SCALP_PAPER", "1")
-    p = Platform(get_config(), sim.universe, date(2026, 12, 4), deterministic_seed="t", allow_synthetic=True)
+    p = Platform(_scalps_any_regime(), sim.universe, date(2026, 12, 4), deterministic_seed="t", allow_synthetic=True)
     assert p.scalp_paper and p.lock.engaged                     # live execution stays locked
     for ts, k, it in sim.events():
         p.step(ts, k, it)

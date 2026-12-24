@@ -640,6 +640,8 @@ class Platform:
         if flt.get("block_unsuitable") and regime is not None and \
                 (getattr(regime, "dimensions", None) or {}).get("options_suitability") == "UNSUITABLE":
             out.append("FLT_OPTIONS_UNSUITABLE")
+        if flt.get("oracle_veto") and direction and self._oracle_vetoes(u, direction, now_ms, flt):
+            out.append("FLT_ORACLE_VETO")
         if not flt.get("move_spent_enabled") or not direction:
             return out
         look = float(flt.get("move_spent_lookback_min") or 60) * 60_000
@@ -653,6 +655,34 @@ class Platform:
                 (getattr(regime, "dimensions", None) or {}).get("momentum") == "WEAKENING":
             out.append("FLT_MOMENTUM_WEAKENING")
         return out
+
+    def _oracle_vetoes(self, u: str, direction: int, now_ms: int, flt: dict) -> bool:
+        """ORACLE veto (15 Dec 2026, entry_filters.oracle_veto): True when every horizon in oracle_veto_horizons
+        (default 3M and 5M) has a forecast issued within oracle_veto_max_age_min minutes and all of them point
+        against the trade (DOWN for a long call, UP for a long put). SIDEWAYS or a missing/stale forecast never
+        vetoes. Uses the newest rolling ORACLE forecast per horizon issued at or before now."""
+        horizons = [str(h) for h in (flt.get("oracle_veto_horizons") or ["3M", "5M"])]
+        max_age = float(flt.get("oracle_veto_max_age_min") or 10) * 60_000
+        against = "DOWN" if direction > 0 else "UP"
+        try:
+            st = self.ofv.u.get(u)
+        except Exception:  # noqa: BLE001
+            st = None
+        if st is None or not horizons:
+            return False
+        latest: dict[str, dict] = {}
+        for fid in reversed(st.order):
+            r = st.recs.get(fid) or {}
+            eng = r.get("engine")
+            if eng in horizons and eng not in latest and (r.get("created_ms") or 0) <= now_ms:
+                latest[eng] = r
+                if len(latest) == len(horizons):
+                    break
+        for h in horizons:
+            r = latest.get(h)
+            if r is None or now_ms - (r.get("created_ms") or 0) > max_age or r.get("predicted_direction") != against:
+                return False
+        return True
 
     def _ctx_stub(self, u: str) -> MarketContext:
         return MarketContext(u, self.now_ms, None, None, [], {}, {}, self.universe, self.session_date)  # type: ignore[arg-type]

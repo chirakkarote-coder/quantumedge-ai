@@ -25,7 +25,7 @@ session:
   close: "15:30"
   no_entry_before: "09:20"
   no_entry_after: "15:00"
-  expiry_day_entry_cutoff: "13:00"
+  expiry_day_entry_cutoff: "12:00"   # 15 Dec 2026 (Manoj: "implement"): was 13:00; no new entries after 12:00 on the expiry day of the option bought
   square_off: "15:15"
   outage_close: "15:20"
 
@@ -149,7 +149,7 @@ supervisor:
 entry_filters:
   # Scalps obey the main engine's regime gates: regime CLASSIFIED (with or without limitations),
   # confidence >= regime.min_confidence_gate, and not Choppy / Whipsaw (code 20). Reasons SCALP_REG_*.
-  scalp_regime_gates: false
+  scalp_regime_gates: false     # 15 Dec 2026: Manoj chose OFF (9 Dec it would have blocked a +2,484 scalp)
   # "Move already spent": skip an entry in the same direction as an entry on the same underlying in the
   # last move_spent_lookback_min minutes when the index has already moved move_spent_atr x ATR (5-min)
   # in the trade's direction since that entry. Reason FLT_MOVE_SPENT. All entry paths.
@@ -168,6 +168,13 @@ entry_filters:
   # Skip a trade whose round-trip charges at the approved size exceed this % of the money at risk; 0 = off.
   # (9 Dec live: 13-83% of risk on 1-lot trades vs 2-4% on 8 Dec.) Reason RSK_COSTS_VS_RISK.
   max_cost_to_risk_pct: 15       # Manoj switched it on, 9 Dec 2026 (18:14 IST); 0 = off
+  # 15 Dec 2026 (Manoj: "implement"): skip any entry (5-minute signal, 10-second re-check, scalp) when the
+  # ORACLE forecasts for every horizon listed all point against the trade (DOWN for a long call, UP for a
+  # long put). SIDEWAYS, a missing forecast or one older than oracle_veto_max_age_min never vetoes.
+  # Reason FLT_ORACLE_VETO. Set false to undo.
+  oracle_veto: true
+  oracle_veto_horizons: ["3M", "5M"]
+  oracle_veto_max_age_min: 10
   # 22 Dec 2026 (OFF until Manoj approves): a scalp trigger is tried only on its first bar. When on, one that was
   # not yet eligible on that bar is tried once more if it becomes eligible while still triggered.
   scalp_retry_on_upgrade: false
