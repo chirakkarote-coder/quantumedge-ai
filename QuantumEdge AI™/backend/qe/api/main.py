@@ -132,7 +132,9 @@ class Runner:
         self.lock = threading.RLock()
         self.platform: Platform | None = None
         self.thread: threading.Thread | None = None
-        self.stop_flag = threading.Event()
+        self.start_lock = threading.RLock()      # one start at a time (autostart, supervisor and screen can overlap)
+        self.stop_wait_s = 5.0
+        self.stop_flag = threading.Event()       # belongs to one run: a new run gets a new one
         self.info: dict[str, Any] = {"state": "IDLE"}
         self.ctl: dict[str, Any] = {"paused": False, "speed": 0.0, "target_ms": None, "after_target": "pause", "epoch": 0}
         self.session_dir: Path | None = None     # recorder session behind the run (None when simulated)
@@ -145,7 +147,12 @@ class Runner:
             self.bus.subscribe(self.store)
 
     def start(self, req: RunRequest) -> dict[str, Any]:
+        with self.start_lock:
+            return self._start(req)
+
+    def _start(self, req: RunRequest) -> dict[str, Any]:
         self.stop()
+        self.stop_flag = threading.Event()
         cfg = get_config()
         self.bus.clear()
         sdir = None
@@ -179,9 +186,9 @@ class Runner:
         elif req.mode == "live":
             # Follow the session the DhanHQ recorder is writing right now (real time).
             from ..p01_acquisition.live_source import follow_session, is_recording, latest_recording
-            sdir = (DATA_DIR / "sessions" / req.session) if req.session else latest_recording(DATA_DIR)
-            if sdir is None or not sdir.is_dir() or not is_recording(sdir):
-                raise HTTPException(409, f"No recording in progress in {DATA_DIR / 'sessions'}. "
+            sdir = (DATA_DIR / "sessions" / req.session) if req.session else latest_recording(DATA_DIR, _today())
+            if sdir is None or not sdir.is_dir() or not sdir.name.startswith(_today()) or not is_recording(sdir):
+                raise HTTPException(409, f"No recording of today in progress in {DATA_DIR / 'sessions'}. "
                                          "Start run.bat option 2 (LIVE) first (it needs DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env).")
             if not (sdir / "universe.json").exists():
                 raise HTTPException(409, "The recorder has not written universe.json yet; try again in a few seconds.")
@@ -214,24 +221,29 @@ class Runner:
                 platform.risk.carry_over(journal_store.trades(), platform.session_date.isoformat())
             except Exception:  # noqa: BLE001
                 log.exception("saved trades could not be read for the loss limits; they start from zero")
-        self.platform = platform
         chain_history.reset()
         self.session_dir = sdir
         self.board = Board(sdir) if sdir is not None else None
-        self.stop_flag.clear()
         if req.mode != "live":
             self.feed = {}
         self.rate = FeedRate()
-        self.info = {"state": "RUNNING", "label": label, "mode": req.mode, "speed": req.speed,
-                     "started_wall": time.time()}
+        info = {"state": "RUNNING", "label": label, "mode": req.mode, "speed": req.speed, "started_wall": time.time()}
         # Replay controls (play / pause / speed / step / jump). Live follows real time and ignores them.
         self.ctl = {"paused": bool(req.paused) and req.mode != "live", "speed": req.speed, "target_ms": None,
                     "after_target": "pause", "epoch": 0}
         if req.start_at_ms and req.mode != "live":
             self.ctl.update(target_ms=int(req.start_at_ms), after_target="pause" if req.paused else "play", paused=False)
-        self.thread = threading.Thread(target=self._loop, args=(events, req.speed), daemon=True)
+        return self._launch(platform, events, req.speed, info)
+
+    def _launch(self, platform: Platform, events, speed: float, info: dict[str, Any]) -> dict[str, Any]:
+        """Run the engine in its own thread. The thread keeps its own stop flag and info: an earlier engine that was
+        too busy to stop in time still stops, and never touches the new run (23 Dec 2026: two engines ran at once)."""
+        if self.stop_flag.is_set():
+            self.stop_flag = threading.Event()
+        self.platform, self.info = platform, info
+        self.thread = threading.Thread(target=self._loop, args=(platform, events, speed, info, self.stop_flag), daemon=True)
         self.thread.start()
-        return self.info
+        return info
 
     def control(self, action: str, speed: float | None = None, target_ms: int | None = None) -> dict[str, Any]:
         """Replay controls: play, pause, speed, step / seek (run as fast as possible up to target_ms, then
@@ -256,14 +268,13 @@ class Runner:
         c["epoch"] += 1
         return dict(c)
 
-    def _wait_paused(self) -> None:
-        while self.ctl.get("paused") and not self.stop_flag.is_set():
-            self.info["paused"] = True
+    def _wait_paused(self, info: dict[str, Any], stop: threading.Event) -> None:
+        while self.ctl.get("paused") and not stop.is_set():
+            info["paused"] = True
             time.sleep(0.05)
-        self.info["paused"] = False
+        info["paused"] = False
 
-    def _loop(self, events, speed: float) -> None:
-        p = self.platform
+    def _loop(self, p: Platform, events, speed: float, info: dict[str, Any], stop: threading.Event) -> None:
         first_ts = wall0 = None
         epoch = self.ctl.get("epoch", 0)
         n = 0
@@ -278,7 +289,7 @@ class Runner:
                     c["paused"] = c.get("after_target") == "pause"
                     c["epoch"] += 1
                 if c.get("paused"):
-                    self._wait_paused()
+                    self._wait_paused(info, stop)
                 if c.get("epoch", 0) != epoch:             # speed changed, paused or jumped: re-anchor the clock
                     epoch, first_ts = c.get("epoch", 0), None
                 speed = 0.0 if c.get("target_ms") is not None else float(c.get("speed", speed) or 0)
@@ -289,12 +300,12 @@ class Runner:
                     # 20 times a second so every waiting request gets the lock.
                     time.sleep(0.003)
                     yielded = time.monotonic()
-                if self.stop_flag.is_set():
+                if stop.is_set():
                     break
                 if kind == "catchup":           # live mode started mid-session: replaying the morning
                     with self.lock:
                         p.catching_up = bool(item)
-                    self.info["catching_up"] = bool(item)
+                    info["catching_up"] = bool(item)
                     continue
                 self.rate.add(kind, ts)
                 if kind == "universe":          # live mode: recorder re-centred strikes
@@ -307,13 +318,13 @@ class Runner:
                         first_ts, wall0 = ts, time.monotonic()
                     due = wall0 + (ts - first_ts) / 1000 / speed
                     # Sleep in short slices so pause, speed, step and stop take effect at once.
-                    while not self.stop_flag.is_set():
+                    while not stop.is_set():
                         delay = due - time.monotonic()
                         if delay <= 0 or self.ctl.get("epoch", 0) != epoch:
                             break
                         time.sleep(min(delay, 0.2))
                     if self.ctl.get("paused"):
-                        self._wait_paused()
+                        self._wait_paused(info, stop)
                     if self.ctl.get("epoch", 0) != epoch:
                         epoch, first_ts = self.ctl.get("epoch", 0), None
                 with self.lock:
@@ -326,22 +337,22 @@ class Runner:
                         log.exception("last chain save failed")
             with self.lock:
                 p.end_of_session()
-            self.info["state"] = "STOPPED" if self.stop_flag.is_set() else "FINISHED"
-            if self.info["state"] == "FINISHED" and isinstance(self.info.get("label"), str):
-                self.info["label"] = self.info["label"].replace("replaying to its end at Max speed.", "replayed to its end.")
-            if self.info.get("replay_day") and self.info["state"] == "FINISHED" and not self.info.get("auto"):
+            info["state"] = "STOPPED" if stop.is_set() else "FINISHED"
+            if info["state"] == "FINISHED" and isinstance(info.get("label"), str):
+                info["label"] = info["label"].replace("replaying to its end at Max speed.", "replayed to its end.")
+            if info.get("replay_day") and info["state"] == "FINISHED" and not info.get("auto"):
                 try:
                     _export_replay_analysis()
                 except Exception:  # noqa: BLE001
                     log.exception("replay analysis CSV export failed")
         except Exception as exc:  # noqa: BLE001
             log.exception("run failed")
-            self.info.update(state="FAILED", error=str(exc))
+            info.update(state="FAILED", error=str(exc))
 
     def stop(self) -> None:
         if self.thread and self.thread.is_alive():
             self.stop_flag.set()
-            self.thread.join(timeout=5)
+            self.thread.join(timeout=self.stop_wait_s)
 
     def p(self) -> Platform:
         if self.platform is None:
@@ -374,7 +385,10 @@ def _autostart_live(wait_s: float = 180.0, step_s: float = 3.0, clock=time.monot
     end = clock() + wait_s
     while clock() < end:
         try:
-            runner.start(RunRequest(mode="live"))
+            with runner.start_lock:
+                if runner.info.get("mode") == "live" and runner.info.get("state") == "RUNNING":
+                    return True                  # the supervisor got there first: do not restart its run
+                runner.start(RunRequest(mode="live"))
             return True
         except HTTPException:
             sleep(step_s)
@@ -2654,17 +2668,24 @@ from ..datalib.live_supervisor import LiveSupervisor  # noqa: E402
 
 
 def _follow_live() -> str | None:
-    try:
-        runner.start(RunRequest(mode="live"))
-    except HTTPException as e:
-        return str(e.detail)
-    runner.info["auto"] = True
+    """Follow today's newest recording. When the app already follows it, nothing is restarted: a restart would drop
+    the engine's open paper positions."""
+    with runner.start_lock:                       # waits for a start that is still in progress
+        rec = _latest_recording(DATA_DIR)
+        i = runner.info
+        if rec is not None and i.get("mode") == "live" and i.get("state") == "RUNNING" and runner.session_dir == rec:
+            return None
+        try:
+            runner.start(RunRequest(mode="live"))
+        except HTTPException as e:
+            return str(e.detail)
+        runner.info["auto"] = True
     return None
 
 
 def _latest_recording(d: Path) -> Path | None:
     from ..p01_acquisition.live_source import latest_recording
-    return latest_recording(d)
+    return latest_recording(d, _today())
 
 
 live_supervisor = LiveSupervisor(APP_ROOT, DATA_DIR, ENV_FILE, lambda: runner.info, _follow_live, _latest_recording)
