@@ -584,7 +584,7 @@ async def lifespan(_app: FastAPI):
     if auto != "0":
         threading.Thread(target=_lastday_watch, args=(_lastday_stop,), name="last-day", daemon=True).start()
     live_supervisor.start()  # goes live by itself in market hours when .env has a DhanHQ token
-    if (env("QE_CSV_EXPORT", "1") or "1") != "0":
+    if _csv_export_on():
         csv_exporter.start()     # CSV copies of closed recorded sessions (data/csv/sessions)
     if (env("QE_CONTEXT_FEEDS", "1") or "1") != "0":
         context.start()      # Yahoo, FRED and RSS polling (display only)
@@ -1884,6 +1884,13 @@ from ..datalib import history as hist  # noqa: E402
 from ..datalib import market_hours  # noqa: E402
 
 csv_exporter = csvx.Exporter(DATA_DIR)
+
+
+def _csv_export_on() -> bool:
+    """QE_CSV_EXPORT=0 turns off every automatic CSV copy (the export buttons still work)."""
+    return (env("QE_CSV_EXPORT", "1") or "1") != "0"
+
+
 history_jobs = hist.HistoryJobs(ENV_FILE, DATA_DIR)
 CSV_KINDS = ("sessions", "quotes", "history", "options_history")
 
@@ -2231,7 +2238,8 @@ def _replay_wait_and_launch(job_id: str, day: str, speed: float, paused: bool, s
     _replay_pending.update(state="BUILDING", errors=errs[-6:])
     try:
         try:
-            csv_exporter.run_once()       # CSV copy of the fetched history days (data/csv/sessions)
+            if _csv_export_on():
+                csv_exporter.run_once()   # CSV copy of the fetched history days (data/csv/sessions)
         except Exception:  # noqa: BLE001
             logging.getLogger("qe.api").exception("csv export after replay fetch")
         note = None

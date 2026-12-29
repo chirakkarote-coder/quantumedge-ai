@@ -3,6 +3,7 @@ fetch-on-demand from DhanHQ history and MODELLED Greeks on history days."""
 import time
 from datetime import date, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from qe.datalib import replay_calendar as RC
@@ -137,6 +138,22 @@ def test_fetch_on_demand_builds_and_opens_the_day(tmp_path, monkeypatch):
         r = c.post("/api/replay/start", json={"day": day.isoformat(), "underlyings": ["NIFTY"], "speed": 0}).json()
         assert r["started"]
         c.post("/api/stop")
+
+
+@pytest.mark.parametrize("setting, exports", [("0", 0), ("1", 1)])
+def test_replay_fetch_follows_the_csv_export_setting(tmp_path, monkeypatch, setting, exports):
+    """QE_CSV_EXPORT=0 must hold after a history fetch too: run_once() copies every session, not just the new one."""
+    from qe.api import main as M
+    _env(monkeypatch, M, tmp_path)
+    monkeypatch.setenv("QE_CSV_EXPORT", setting)
+    ran, launched = [], []
+    monkeypatch.setattr(M.csv_exporter, "run_once", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(M, "_replay_launch", lambda *a, **k: launched.append(a))
+    M._replay_pending.clear()
+    M._replay_wait_and_launch("no-such-job", "2026-12-02", 0, True, None)
+    assert len(ran) == exports
+    assert len(launched) == 1 and M._replay_pending["state"] == "STARTED"
+    M._replay_pending.clear()
 
 
 def test_model_greeks_only_when_missing():
