@@ -355,7 +355,7 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
       <div className="chips">
         <MarketStatusRibbon onOpen={() => go("market", "Market Session")} />
         <ChartWindowToggle />
-        <Badge kind={run.mode === "live" ? "ok" : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? (run.state === "RUNNING" ? "LIVE" : "LIVE ENDED") : run.mode === "replay" ? `${run.last_available ? "LAST MARKET DAY" : "REPLAY"}${run.replay_day ? ` ${new Date(`${run.replay_day}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" })}` : ""}` : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
+        <Badge kind={run.mode === "live" ? liveBadge(run.state).kind : run.mode === "replay" ? "info" : run.mode === "simulate" ? "synthetic" : "muted"} title={run.label}>DhanHQ data: {run.mode === "live" ? liveBadge(run.state).text : run.mode === "replay" ? `${run.last_available ? "LAST MARKET DAY" : "REPLAY"}${run.replay_day ? ` ${new Date(`${run.replay_day}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" })}` : ""}` : run.mode === "simulate" ? "SIMULATED" : "NONE"}</Badge>
         <Badge kind={allPass ? "ok" : anyH ? "warn" : "muted"} title={UNDERLYINGS.map((u) => `${u} ${health[u]?.result ?? "—"}`).join(", ")}>Data {allPass ? "VALID" : anyH ? "DEGRADED" : "—"}</Badge>
         <FeedCounter />
         <Badge kind={nReg ? "ok" : "muted"} title="Regime classifier and ORACLE (uncalibrated)">AI {nReg ? "ACTIVE" : "WAITING"}</Badge>
@@ -369,6 +369,14 @@ function GlobalHeader({ st, focus, setFocus, go, copilot, setCopilot, theme, set
       {open && <RunPanel onClose={() => setOpen(false)} />}
     </header>
   );
+}
+
+/** The live badge says what is really happening: waiting before the recording exists is not "ended". */
+function liveBadge(state?: string): { text: string; kind: "ok" | "warn" | "bad" | "muted" } {
+  if (state === "RUNNING") return { text: "LIVE", kind: "ok" };
+  if (state === "FAILED") return { text: "LIVE FAILED", kind: "bad" };
+  if (state === "FINISHED" || state === "STOPPED") return { text: "LIVE ENDED", kind: "muted" };
+  return { text: "WAITING FOR LIVE DATA", kind: "warn" };
 }
 
 /* ---------------- Chart gallery: every chart in the app, grouped by category ---------------- */
